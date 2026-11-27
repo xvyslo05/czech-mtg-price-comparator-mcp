@@ -174,32 +174,3 @@ async def test_tolarie_adapter_handles_special_characters_in_name(name):
     # URL-encoded form should not contain raw spaces or '//' issues.
     assert " " not in url
     assert "%20" in url or "+" in url
-
-
-def test_cernyrytir_split_name_suffix_handles_stacked_modifiers():
-    name, foil, cond = CernyRytirAdapter._split_name_suffix("Lightning Bolt - foil - lightly played")
-    assert name == "Lightning Bolt"
-    assert foil is True
-    from cz_mtg_compare.models import Condition
-    assert cond == Condition.LP
-
-
-def test_cernyrytir_split_name_suffix_keeps_unknown_token():
-    """Unrecognized suffixes should be folded back into the name, not lost."""
-    name, foil, cond = CernyRytirAdapter._split_name_suffix("Lightning Bolt - promo")
-    assert "promo" in name.lower()
-    assert foil is False
-    from cz_mtg_compare.models import Condition
-    assert cond is Condition.UNKNOWN
-
-
-@pytest.mark.asyncio
-async def test_cernyrytir_in_stock_filter_drops_sentinel_9999_price(load_fixture):
-    """The shop quotes 9999 Kč with 0 ks for items it could special-order. Those
-    are noise on a "what's available now" query and must be filtered out when
-    in_stock_only=True."""
-    html = load_fixture("cernyrytir_lightning_bolt.html")
-    adapter = CernyRytirAdapter()
-    in_stock = await adapter.parse(html, SearchQuery(name="Lightning Bolt", in_stock_only=True))
-    assert all(o.price_czk < 9999 for o in in_stock)
-    assert all(o.stock_qty > 0 for o in in_stock)

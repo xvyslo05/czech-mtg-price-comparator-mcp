@@ -1,11 +1,13 @@
-"""FastAPI app exposing the read-only service surface over HTTP.
+"""FastAPI delivery surface for card comparison and user accounts.
 
 What's here:
 - ``GET  /v1/health``                 — liveness probe
 - ``GET  /v1/shops``                  — configured shops + last-call status
 - ``GET  /v1/shops/capabilities``     — per-shop login/cart/watchlist flags
 - ``GET  /v1/cards/search``           — single-card cross-shop search
+- ``GET  /v1/cards/compare``          — offers plus per-shop status
 - ``GET  /v1/cards/lookup``           — Scryfall card resolution
+- ``GET  /v1/cards/autocomplete``     — Scryfall card-name suggestions
 - ``POST /v1/decklists/optimize``     — full decklist optimization
 
 What's deliberately not here yet:
@@ -13,8 +15,7 @@ What's deliberately not here yet:
   so users can authenticate against shops without pasting passwords into
   request bodies. Until the vault lands, account features stay MCP-only
   (env-var credentials).
-- Auth (B1). Endpoints are open right now; rate-limiting and per-user API
-  keys come in G1/G2.
+- Shop-account writes and per-user API keys remain separate follow-up work.
 - Async job queue for ``/decklists/optimize`` (A4). Today it runs inline
   in the handler; a 100-card list fans out to ~600 upstream requests and
   takes seconds. Acceptable for the first MVP slice, must move to a queue
@@ -27,8 +28,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import logging
 import secrets
 from urllib.parse import urlsplit
+
+import httpx
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -39,7 +43,7 @@ from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import OAuthIdentity, User
-from ..models import Offer, ShopId, ShopStatus
+from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..optimizer import DecklistOptimization
 from ..scryfall import CardInfo
 from ..service import CardCompareService, default_service
@@ -50,6 +54,7 @@ from .auth_schemas import (
     SignupRequest,
     VerifyConfirmRequest,
 )
+from .catalog import shop_catalog
 from .email_verification import (
     consume_token,
     issue_token,
@@ -65,8 +70,17 @@ from .oauth_google import (
     OAuthExchangeError,
 )
 from .passwords import hash_password, needs_rehash, verify_password
-from .schemas import OptimizeDecklistRequest
+from .rate_limit import RateLimitMiddleware, RateLimitSettings
+from .schemas import AutocompleteResponse, OptimizeDecklistRequest
 from .sessions import attach_cookies, clear_cookies, create_session, delete_session
+
+log = logging.getLogger(__name__)
+
+# Mirrors SearchQuery's limit so overlong names fail as a clean 422 before
+# reaching the service layer.
+MAX_NAME_LENGTH = 120
+AUTOCOMPLETE_MIN_LENGTH = 2
+AUTOCOMPLETE_LIMIT = 10
 
 
 def create_app(
@@ -76,6 +90,7 @@ def create_app(
     mailer: Mailer | None = None,
     google_oauth_settings: GoogleOAuthSettings | None = None,
     google_oauth_client: GoogleOAuthClient | None = None,
+    rate_limit_settings: RateLimitSettings | None = None,
 ) -> FastAPI:
     svc = service or default_service
     settings = db_settings or DatabaseSettings.from_env()
@@ -102,7 +117,7 @@ def create_app(
 
     app = FastAPI(
         title="cz-mtg-compare",
-        version="0.6.0",
+        version="0.7.0",
         description=(
             "Czech MTG price aggregator. Read-only HTTP surface over the same "
             "engine that powers the MCP server (search_card, optimize_decklist, "
@@ -115,6 +130,11 @@ def create_app(
     # AFTER SessionLoader so the CSRF check can read request.state.session.
     app.add_middleware(CSRFMiddleware, settings=auth)
     app.add_middleware(SessionLoaderMiddleware, settings=auth)
+    # Reject excessive traffic before session DB reads or upstream requests.
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings=rate_limit_settings or RateLimitSettings.from_env(),
+    )
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
@@ -137,6 +157,19 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/v1/config", tags=["meta"])
+    def public_config() -> dict[str, Any]:
+        """Public feature availability, never provider credentials or secrets."""
+        return {
+            "auth": {"email_password": True, "google": google_client is not None},
+            "billing": {"enabled": False},
+            "search": {"free": True, "max_name_length": MAX_NAME_LENGTH},
+        }
+
+    @app.get("/v1/shops/catalog", tags=["shops"])
+    def list_shop_catalog():
+        return shop_catalog(svc.aggregator.shop_ids)
+
     @app.get("/v1/shops", response_model=list[ShopStatus], tags=["shops"])
     def list_shops() -> list[ShopStatus]:
         return svc.list_shops()
@@ -147,7 +180,7 @@ def create_app(
 
     @app.get("/v1/cards/search", response_model=list[Offer], tags=["cards"])
     async def search_card(
-        name: str = Query(min_length=1),
+        name: str = Query(min_length=1, max_length=200),
         edition: str | None = None,
         in_stock_only: bool = True,
         include_non_playable: bool = False,
@@ -163,12 +196,53 @@ def create_app(
             exclude_shops=exclude_shops,
         )
 
+    @app.get("/v1/cards/compare", response_model=SearchResult, tags=["cards"])
+    async def compare_card(
+        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        edition: str | None = Query(default=None, max_length=MAX_NAME_LENGTH),
+        in_stock_only: bool = True,
+        include_non_playable: bool = False,
+        shops: list[ShopId] | None = Query(default=None),
+        exclude_shops: list[ShopId] | None = Query(default=None),
+    ) -> SearchResult:
+        """Offers and diagnostics from this request, including failed shops."""
+        return await svc.compare_card(
+            name=name,
+            edition=edition,
+            in_stock_only=in_stock_only,
+            include_non_playable=include_non_playable,
+            shops=shops,
+            exclude_shops=exclude_shops,
+        )
+
     @app.get("/v1/cards/lookup", response_model=CardInfo | None, tags=["cards"])
     async def lookup_card(
-        name: str = Query(min_length=1),
+        name: str = Query(min_length=1, max_length=200),
         exact: bool = False,
     ) -> CardInfo | None:
         return await svc.lookup_card(name, exact=exact)
+
+    @app.get(
+        "/v1/cards/autocomplete",
+        response_model=AutocompleteResponse,
+        tags=["cards"],
+    )
+    async def autocomplete_card(
+        q: str = Query(min_length=AUTOCOMPLETE_MIN_LENGTH, max_length=MAX_NAME_LENGTH),
+    ) -> AutocompleteResponse | JSONResponse:
+        """Card-name suggestions for a search box; never more than 10."""
+        query = q.strip()
+        if len(query) < AUTOCOMPLETE_MIN_LENGTH:
+            return AutocompleteResponse(suggestions=[])
+        try:
+            suggestions = await svc.scryfall.autocomplete(query, limit=AUTOCOMPLETE_LIMIT)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("scryfall autocomplete failed: %s", type(exc).__name__)
+            return JSONResponse(
+                status_code=502,
+                content={"detail": "Autocomplete unavailable"},
+            )
+        return AutocompleteResponse(suggestions=suggestions)
 
     @app.post(
         "/v1/decklists/optimize",
@@ -220,6 +294,34 @@ def create_app(
         if session is None or session.user_id is None:
             return {"authenticated": False, "user_id": None}
         return {"authenticated": True, "user_id": session.user_id}
+
+    @app.get("/v1/auth/me", response_model=AuthenticatedUser, tags=["auth"])
+    async def account_profile(request: Request) -> JSONResponse:
+        """The current account only; no identifier supplied by the client."""
+        headers = {"Cache-Control": "no-store"}
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "authentication required"},
+                headers=headers,
+            )
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "authentication required"},
+                    headers=headers,
+                )
+            return JSONResponse(
+                content=AuthenticatedUser(
+                    user_id=user.id,
+                    email=user.email,
+                    email_verified=user.email_verified,
+                ).model_dump(),
+                headers=headers,
+            )
 
     @app.post(
         "/v1/auth/signup",

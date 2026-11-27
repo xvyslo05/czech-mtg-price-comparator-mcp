@@ -1,0 +1,573 @@
+{
+ "items": [
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/alpha/red",
+   "itemPath": "lightning-bolt-alpha",
+   "wishListQueryParams": null,
+   "itemId": 19376244,
+   "itemNumber": "29163",
+   "displayName": "Lightning Bolt",
+   "displayName2": "Alpha",
+   "imageAlt": "Lightning Bolt",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/29163/small/29163.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/29163/medium/29163.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 3000.0,
+     "price1": 3000,
+     "price2": "00",
+     "priceInHundreds": 300000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1900,
+      "weekDayName": "Mandag",
+      "weekNumber": 1,
+      "monthName": "Januar",
+      "orderByStr": "1900-01-01"
+     },
+     "name": "Near Mint",
+     "barcode": "940457",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 3000.0,
+      "price1": 3000,
+      "price2": "00",
+      "priceInHundreds": 300000
+     },
+     "price": {
+      "price": 3000.0,
+      "price1": 3000,
+      "price2": "00",
+      "priceInHundreds": 300000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 171709
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/jumpstart/red",
+   "itemPath": "lightning-bolt-jumpstart",
+   "wishListQueryParams": null,
+   "itemId": 19480011,
+   "itemNumber": "MTG44032",
+   "displayName": "Lightning Bolt",
+   "displayName2": "Jumpstart",
+   "imageAlt": "Lightning Bolt",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/MTG44032/small/MTG44032.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/MTG44032/medium/MTG44032.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 15.0,
+     "price1": 15,
+     "price2": "00",
+     "priceInHundreds": 1500
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1900,
+      "weekDayName": "Mandag",
+      "weekNumber": 1,
+      "monthName": "Januar",
+      "orderByStr": "1900-01-01"
+     },
+     "name": "Near Mint",
+     "barcode": "988588",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 15.0,
+      "price1": 15,
+      "price2": "00",
+      "priceInHundreds": 1500
+     },
+     "price": {
+      "price": 15.0,
+      "price1": 15,
+      "price2": "00",
+      "priceInHundreds": 1500
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 190856
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/strixhaven/mysticalarchive",
+   "itemPath": "lightning-bolt-strixhaven-mystical-archive",
+   "wishListQueryParams": null,
+   "itemId": 30079670,
+   "itemNumber": "MTG47111",
+   "displayName": "Lightning Bolt",
+   "displayName2": "Strixhaven Mystical Archive",
+   "imageAlt": "Lightning Bolt",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/MTG47111/small/MTG47111.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/MTG47111/medium/MTG47111.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 25.0,
+     "price1": 25,
+     "price2": "00",
+     "priceInHundreds": 2500
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1753,
+      "weekDayName": "Mandag",
+      "weekNumber": 1,
+      "monthName": "Januar",
+      "orderByStr": "1753-01-01"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 25.0,
+      "price1": 25,
+      "price2": "00",
+      "priceInHundreds": 2500
+     },
+     "price": {
+      "price": 25.0,
+      "price1": 25,
+      "price2": "00",
+      "priceInHundreds": 2500
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 208386
+  }
+ ],
+ "totalItemsCount": 3,
+ "pageCount": 0,
+ "pageSize": 96,
+ "filter": null,
+ "onlyUsedItems": true,
+ "hasUsedItems": true,
+ "hasUsedComics": false,
+ "hasUsedGames": true,
+ "hasUsedCar": false,
+ "hasUsedRollespil": false,
+ "sortOrderPrice": 0,
+ "sortOrderStatus": 0,
+ "sortOrderSupplier": 0,
+ "sortOrderAttributes": 0
+}

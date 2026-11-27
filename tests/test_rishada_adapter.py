@@ -71,3 +71,13 @@ async def test_edition_filter(load_fixture, adapter: RishadaAdapter):
     )
     assert offers
     assert all("shadowmoor" in (o.edition or "").lower() for o in offers)
+
+
+@pytest.mark.asyncio
+async def test_all_bolts_zero_stock_2026_11_26(load_fixture, adapter: RishadaAdapter):
+    """Live capture: 18 Lightning Bolt rows, stock column '0' on every row (genuinely sold out)."""
+    html = load_fixture("rishada_lightning_bolt_2026-11-26.html")
+    all_offers = await adapter.parse(html, SearchQuery(name="Lightning Bolt", in_stock_only=False))
+    assert len(all_offers) == 18
+    assert all(o.stock_qty == 0 for o in all_offers)
+    assert await adapter.parse(html, SearchQuery(name="Lightning Bolt", in_stock_only=True)) == []

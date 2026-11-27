@@ -337,3 +337,19 @@ only non-trivial bits are the EUR→CZK plumbing (copy cardmarket), the
 `<select>`/`data-max` variant expansion (mechanical), and the README updates. No
 login/cart, no detail fetch, no encoding quirks (UTF-8), no pagination in v1.
 Risk is low; the main judgement call is the documented used-copies coverage gap.
+
+## 14. Status note, 2026-11-26: origin returning 502 (not an adapter/markup problem)
+
+Live search for "Lightning Bolt" raised `HTTPStatusError` (~100 ms). Evidence:
+
+- `GET https://boutique.magiccorporation.com/recherche?q=Lightning+Bolt` via the adapter:
+  **502**, `server: nginx`, body `<title>502 Bad Gateway</title>` (150 bytes, no Cloudflare,
+  no challenge header).
+- curl with a Chrome UA and with the project UA: identical 502. Also 502 for
+  `boutique.../`, `/robots.txt`, `/cartes`, `/recherche?q=Sol+Ring` and
+  `https://www.magiccorporation.com/robots.txt`. Both hostnames resolve to `51.77.146.0`.
+  Retried over ~1 minute, still 502. The whole origin is down/misbehaving, so no markup or
+  URL change can be observed.
+
+Decision: adapter left untouched; nothing to fix or capture. Re-run once the shop is back
+and only then compare against `tests/fixtures/magiccorporation_*.html`.

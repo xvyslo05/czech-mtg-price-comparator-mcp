@@ -1,0 +1,1824 @@
+{
+ "items": [
+  {
+   "menuPath": "/games/braetspil/j-k-l/lordoftheringslcg/grundspil",
+   "itemPath": "lord-of-the-rings-the-card-game-grundspil-til-lord-of-the-rings--the-card-game-revised-edition",
+   "wishListQueryParams": null,
+   "itemId": 30073686,
+   "itemNumber": "841333113476",
+   "displayName": "Lord of the Rings - The Card Game",
+   "displayName2": "Grundspil til Lord of the Rings: The Card Game - Revised Edition",
+   "imageAlt": "Lord of the Rings - The Card Game",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/841333113476/small/841333113476.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/841333113476/medium/841333113476.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": true,
+    "isSoldOut": false,
+    "isOutOfPrint": false,
+    "isUsed": false,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 10,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 479.0,
+     "price1": 479,
+     "price2": "00",
+     "priceInHundreds": 47900
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 95.8,
+     "price1": 95,
+     "price2": "80",
+     "priceInHundreds": 9580
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 10,
+      "location": "online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 5,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "odense",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "århus",
+      "onlyOnline": false
+     },
+     {
+      "stock": 1,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": true,
+    "canBePutToBasket": true
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": false,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": null,
+   "usedGameVersions": null,
+   "searchListInfo": null,
+   "calculatedSortOrder": 135834
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/teenagemutantninjaturtleseternal/artifact",
+   "itemPath": "sol-ring-59-teenage-mutant-ninja-turtles-eternal",
+   "wishListQueryParams": null,
+   "itemId": 30294143,
+   "itemNumber": "TMC0059",
+   "displayName": "Sol Ring",
+   "displayName2": "Teenage Mutant Ninja Turtles Eternal",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/TMC0059/small/TMC0059.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/TMC0059/medium/TMC0059.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 10.0,
+     "price1": 10,
+     "price2": "00",
+     "priceInHundreds": 1000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "odense",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 25,
+      "month": 2,
+      "year": 2026,
+      "weekDayName": "Onsdag",
+      "weekNumber": 9,
+      "monthName": "Februar",
+      "orderByStr": "2026-02-25"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": -1,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "price": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "odense",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 25,
+      "month": 2,
+      "year": 2026,
+      "weekDayName": "Onsdag",
+      "weekNumber": 9,
+      "monthName": "Februar",
+      "orderByStr": "2026-02-25"
+     },
+     "name": "Near Mint",
+     "barcode": "MTG018539",
+     "available": 0,
+     "foil": true,
+     "note": "Surge Foil",
+     "compositeNote": "Foil / Surge Foil",
+     "bestPrice": {
+      "price": 25.0,
+      "price1": 25,
+      "price2": "00",
+      "priceInHundreds": 2500
+     },
+     "price": {
+      "price": 25.0,
+      "price1": 25,
+      "price2": "00",
+      "priceInHundreds": 2500
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 162891
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/revisededition/artifact",
+   "itemPath": "sol-ring-revised-edition",
+   "wishListQueryParams": null,
+   "itemId": 19377401,
+   "itemNumber": "30174",
+   "displayName": "Sol Ring",
+   "displayName2": "Revised Edition",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/30174/small/30174.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/30174/medium/30174.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 70.0,
+     "price1": 70,
+     "price2": "00",
+     "priceInHundreds": 7000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 22,
+      "month": 7,
+      "year": 2026,
+      "weekDayName": "Onsdag",
+      "weekNumber": 30,
+      "monthName": "Juli",
+      "orderByStr": "2026-07-22"
+     },
+     "name": "Heavily Played",
+     "barcode": "979049",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 70.0,
+      "price1": 70,
+      "price2": "00",
+      "priceInHundreds": 7000
+     },
+     "price": {
+      "price": 70.0,
+      "price1": 70,
+      "price2": "00",
+      "priceInHundreds": 7000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 15,
+      "month": 7,
+      "year": 2026,
+      "weekDayName": "Onsdag",
+      "weekNumber": 29,
+      "monthName": "Juli",
+      "orderByStr": "2026-07-15"
+     },
+     "name": "Slightly Played",
+     "barcode": "978456",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 110.0,
+      "price1": 110,
+      "price2": "00",
+      "priceInHundreds": 11000
+     },
+     "price": {
+      "price": 110.0,
+      "price1": 110,
+      "price2": "00",
+      "priceInHundreds": 11000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 30,
+      "month": 10,
+      "year": 2026,
+      "weekDayName": "Fredag",
+      "weekNumber": 44,
+      "monthName": "Oktober",
+      "orderByStr": "2026-10-30"
+     },
+     "name": "Moderately Played",
+     "barcode": "978457",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 120.0,
+      "price1": 120,
+      "price2": "00",
+      "priceInHundreds": 12000
+     },
+     "price": {
+      "price": 120.0,
+      "price1": 120,
+      "price2": "00",
+      "priceInHundreds": 12000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": true,
+     "isOnSale": false,
+     "cgc": "",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1900,
+      "weekDayName": "Mandag",
+      "weekNumber": 1,
+      "monthName": "Januar",
+      "orderByStr": "1900-01-01"
+     },
+     "name": "Near Mint",
+     "barcode": "939447",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 200.0,
+      "price1": 200,
+      "price2": "00",
+      "priceInHundreds": 20000
+     },
+     "price": {
+      "price": 200.0,
+      "price1": 200,
+      "price2": "00",
+      "priceInHundreds": 20000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 5,
+      "month": 8,
+      "year": 2024,
+      "weekDayName": "Mandag",
+      "weekNumber": 32,
+      "monthName": "August",
+      "orderByStr": "2024-08-05"
+     },
+     "name": "Slightly Played",
+     "barcode": "MTG012117",
+     "available": 0,
+     "foil": true,
+     "note": "Judge Foil",
+     "compositeNote": "Foil / Judge Foil",
+     "bestPrice": {
+      "price": 1750.0,
+      "price1": 1750,
+      "price2": "00",
+      "priceInHundreds": 175000
+     },
+     "price": {
+      "price": 1750.0,
+      "price1": 1750,
+      "price2": "00",
+      "priceInHundreds": 175000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 205662
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/secretsofstrixhavencommander/artifact",
+   "itemPath": "sol-ring-128-secrets-of-strixhaven-commander",
+   "wishListQueryParams": null,
+   "itemId": 30298850,
+   "itemNumber": "SOC0128",
+   "displayName": "Sol Ring",
+   "displayName2": "Secrets of Strixhaven Commander",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/SOC0128/small/SOC0128.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/SOC0128/medium/SOC0128.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 20.0,
+     "price1": 20,
+     "price2": "00",
+     "priceInHundreds": 2000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 3,
+      "month": 6,
+      "year": 2026,
+      "weekDayName": "Onsdag",
+      "weekNumber": 23,
+      "monthName": "Juni",
+      "orderByStr": "2026-06-03"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 20.0,
+      "price1": 20,
+      "price2": "00",
+      "priceInHundreds": 2000
+     },
+     "price": {
+      "price": 20.0,
+      "price1": 20,
+      "price2": "00",
+      "priceInHundreds": 2000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 160768
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/murdersatkarlovmanorcommander/artifact",
+   "itemPath": "sol-ring-237-murders-at-karlov-manor-commander",
+   "wishListQueryParams": null,
+   "itemId": 30164226,
+   "itemNumber": "MKC237",
+   "displayName": "Sol Ring",
+   "displayName2": "Murders at Karlov Manor Commander",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/MKC237/small/MKC237.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/MKC237/medium/MKC237.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 10.0,
+     "price1": 10,
+     "price2": "00",
+     "priceInHundreds": 1000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 16,
+      "month": 2,
+      "year": 2024,
+      "weekDayName": "Fredag",
+      "weekNumber": 7,
+      "monthName": "Februar",
+      "orderByStr": "2024-02-16"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "price": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 200834
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/duskmournhouseofhorrorcommander/artifact",
+   "itemPath": "sol-ring-94-duskmourn--house-of-horror-commander",
+   "wishListQueryParams": null,
+   "itemId": 30229276,
+   "itemNumber": "DSC0094",
+   "displayName": "Sol Ring",
+   "displayName2": "Duskmourn: House of Horror Commander",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/DSC0094/small/DSC0094.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/DSC0094/medium/DSC0094.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 10.0,
+     "price1": 10,
+     "price2": "00",
+     "priceInHundreds": 1000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 16,
+      "month": 9,
+      "year": 2024,
+      "weekDayName": "Mandag",
+      "weekNumber": 38,
+      "monthName": "September",
+      "orderByStr": "2024-09-16"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "price": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 167533
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/tarkirdragonstormcommander/artifact",
+   "itemPath": "sol-ring-106-tarkir--dragonstorm-commander",
+   "wishListQueryParams": null,
+   "itemId": 30257664,
+   "itemNumber": "TDC0106",
+   "displayName": "Sol Ring",
+   "displayName2": "Tarkir: Dragonstorm Commander",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/TDC0106/small/TDC0106.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/TDC0106/medium/TDC0106.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 10.0,
+     "price1": 10,
+     "price2": "00",
+     "priceInHundreds": 1000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 14,
+      "month": 7,
+      "year": 2025,
+      "weekDayName": "Mandag",
+      "weekNumber": 29,
+      "monthName": "Juli",
+      "orderByStr": "2025-07-14"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "price": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 163960
+  },
+  {
+   "menuPath": "/games/kortspil/magicenkeltkort/fallout/artifact",
+   "itemPath": "sol-ring-239-fallout",
+   "wishListQueryParams": null,
+   "itemId": 30167045,
+   "itemNumber": "PIP0239",
+   "displayName": "Sol Ring",
+   "displayName2": "Fallout",
+   "imageAlt": "Sol Ring",
+   "smallImagePath": "https://images.faraos.dk/ItemImages/PIP0239/small/PIP0239.jpg",
+   "imagePath": "https://images.faraos.dk/ItemImages/PIP0239/medium/PIP0239.jpg",
+   "imagePath2": null,
+   "youtubeKey": null,
+   "vimeoKey": null,
+   "status": {
+    "isOk": false,
+    "isSoldOut": true,
+    "isOutOfPrint": false,
+    "isUsed": true,
+    "isMaster": false,
+    "onlyInShop": false,
+    "isVariantParent": false,
+    "isVariant": false,
+    "isSuperItem": false,
+    "isSuperItemWithVariants": false,
+    "isNews": false,
+    "isOnSale": false,
+    "discount": null,
+    "canBePreOrdered": false,
+    "preOrderDeliveryDateStr": null,
+    "isPreOrderSoldOut": false,
+    "deliveryTerms": "2-7 hverdage",
+    "stock": 0,
+    "hasFewInStock": false,
+    "normalPrice": {
+     "price": 10.0,
+     "price1": 10,
+     "price2": "00",
+     "priceInHundreds": 1000
+    },
+    "onSalePrice": null,
+    "vat": {
+     "price": 0.0,
+     "price1": 0,
+     "price2": "00",
+     "priceInHundreds": 0
+    },
+    "onSalePriceVat": null,
+    "variantNormalPricesDiffer": false,
+    "variantOnSalePricesDiffer": false,
+    "inventories": [
+     {
+      "stock": 0,
+      "location": "Online",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "københavn",
+      "onlyOnline": false
+     },
+     {
+      "stock": 0,
+      "location": "lyngby",
+      "onlyOnline": false
+     }
+    ],
+    "canBeBough": false,
+    "canBePutToBasket": false
+   },
+   "isAtWishList": false,
+   "isFavorite": false,
+   "isBestseller": false,
+   "isUsedComic": false,
+   "isUsedGame": true,
+   "isUsedCar": false,
+   "isUsedRollespil": false,
+   "usedComicEditions": null,
+   "usedConditions": [
+    {
+     "newsDate": {
+      "day": 5,
+      "month": 3,
+      "year": 2024,
+      "weekDayName": "Tirsdag",
+      "weekNumber": 10,
+      "monthName": "Marts",
+      "orderByStr": "2024-03-05"
+     },
+     "name": "Near Mint",
+     "barcode": "NM",
+     "available": 0,
+     "foil": false,
+     "note": null,
+     "compositeNote": "",
+     "bestPrice": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "price": {
+      "price": 10.0,
+      "price1": 10,
+      "price2": "00",
+      "priceInHundreds": 1000
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    },
+    {
+     "newsDate": {
+      "day": 5,
+      "month": 3,
+      "year": 2024,
+      "weekDayName": "Tirsdag",
+      "weekNumber": 10,
+      "monthName": "Marts",
+      "orderByStr": "2024-03-05"
+     },
+     "name": "Near Mint",
+     "barcode": "MTG009999",
+     "available": 0,
+     "foil": true,
+     "note": null,
+     "compositeNote": "Foil",
+     "bestPrice": {
+      "price": 15.0,
+      "price1": 15,
+      "price2": "00",
+      "priceInHundreds": 1500
+     },
+     "price": {
+      "price": 15.0,
+      "price1": 15,
+      "price2": "00",
+      "priceInHundreds": 1500
+     },
+     "vat": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "language": null,
+     "isNews": false,
+     "isOnSale": false,
+     "cgc": "9,4",
+     "inventories": [
+      {
+       "stock": 0,
+       "location": "Online",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "københavn",
+       "onlyOnline": false
+      },
+      {
+       "stock": 0,
+       "location": "lyngby",
+       "onlyOnline": false
+      }
+     ],
+     "bonusPoints": {
+      "bonusPointRate": 0.0,
+      "bonusPointOrigin": 0,
+      "bonusPointType": 0
+     },
+     "bonusPointsOriginal": {
+      "price": 0.0,
+      "price1": 0,
+      "price2": "00",
+      "priceInHundreds": 0
+     },
+     "gamesInventoryTooltip": null
+    }
+   ],
+   "usedGameVersions": [
+    {
+     "id": 0,
+     "number": 1,
+     "cgc": null,
+     "text": "Engelsk",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 2,
+     "cgc": null,
+     "text": "Foil",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 3,
+     "cgc": null,
+     "text": "Andre sprog",
+     "selected": false,
+     "isNew": true
+    },
+    {
+     "id": 0,
+     "number": 4,
+     "cgc": null,
+     "text": "Andet",
+     "selected": false,
+     "isNew": true
+    }
+   ],
+   "searchListInfo": null,
+   "calculatedSortOrder": 185431
+  }
+ ],
+ "totalItemsCount": 8,
+ "pageCount": 0,
+ "pageSize": 96,
+ "filter": null,
+ "onlyUsedItems": false,
+ "hasUsedItems": true,
+ "hasUsedComics": false,
+ "hasUsedGames": true,
+ "hasUsedCar": false,
+ "hasUsedRollespil": false,
+ "sortOrderPrice": 0,
+ "sortOrderStatus": 0,
+ "sortOrderSupplier": 0,
+ "sortOrderAttributes": 0
+}

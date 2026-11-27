@@ -47,6 +47,7 @@ class CardInfo(BaseModel):
     oracle_text: str | None = None
     image_url: str | None = None
     scryfall_uri: str | None = None
+    layout: str | None = None  # Scryfall layout: normal, split, transform, ...
     printed_names: dict[str, str] = {}  # locale_code -> printed_name when known
 
 
@@ -79,6 +80,7 @@ def _to_card_info(payload: dict[str, Any]) -> CardInfo:
         oracle_text=payload.get("oracle_text"),
         image_url=image_url,
         scryfall_uri=payload.get("scryfall_uri"),
+        layout=payload.get("layout"),
         printed_names=printed_names,
     )
 
@@ -146,6 +148,25 @@ class ScryfallClient:
         payload = resp.json()
         self._write_cache(cache_path, payload)
         return _to_card_info(payload)
+
+    async def autocomplete(self, query: str, *, limit: int = 10) -> list[str]:
+        """Card-name suggestions for a partial name; not cached on disk.
+
+        Scryfall returns up to 20 names; we cap at ``limit``. Raises
+        ``httpx.HTTPError`` on transport or upstream failures so callers can
+        surface a generic error.
+        """
+        await self._throttle()
+        client = await get_client()
+        async with host_slot("api.scryfall.com"):
+            resp = await client.get(
+                f"{API_BASE}/cards/autocomplete",
+                params={"q": query},
+                headers={"Accept": "application/json"},
+            )
+        resp.raise_for_status()
+        data = resp.json().get("data") or []
+        return [name for name in data if isinstance(name, str)][:limit]
 
     async def resolve_many(self, names: list[str], *, exact: bool = False) -> dict[str, CardInfo | None]:
         async def one(n: str) -> tuple[str, CardInfo | None]:

@@ -8,14 +8,27 @@ implementation power multiple delivery surfaces without coupling.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
-from .models import Offer, SearchQuery, ShopId, ShopStatus
+from .models import Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .optimizer import DecklistOptimization, DecklistOptimizer, Strategy
 from .scryfall import CardInfo, ScryfallClient
+
+
+log = logging.getLogger(__name__)
+
+# Scryfall layouts whose shops list the card under the front-face name only.
+# Split and aftermath cards are listed under the full "A // B" name.
+FRONT_FACE_LAYOUTS = frozenset(
+    {"transform", "modal_dfc", "double_faced_token", "reversible_card", "flip", "adventure"}
+)
+SCRYFALL_LOOKUP_TIMEOUT_S = 5.0
+FACE_SEPARATOR = " // "
 
 
 class CardCompareService:
@@ -44,7 +57,55 @@ class CardCompareService:
             in_stock_only=in_stock_only,
             include_non_playable=include_non_playable,
         )
-        return await self.aggregator.search(query, shops=shops, exclude_shops=exclude_shops)
+        return await self.aggregator.search(
+            query,
+            shops=shops,
+            exclude_shops=exclude_shops,
+            extra_names=await self._front_face_names(name),
+        )
+
+    async def compare_card(
+        self,
+        name: str,
+        edition: str | None = None,
+        in_stock_only: bool = True,
+        shops: list[ShopId] | None = None,
+        exclude_shops: list[ShopId] | None = None,
+        include_non_playable: bool = False,
+    ) -> SearchResult:
+        """Return offers plus query-scoped per-shop status for web clients."""
+        query = SearchQuery(
+            name=name,
+            edition=edition,
+            in_stock_only=in_stock_only,
+            include_non_playable=include_non_playable,
+        )
+        return await self.aggregator.search_with_status(
+            query,
+            shops=shops,
+            exclude_shops=exclude_shops,
+            extra_names=await self._front_face_names(name),
+        )
+
+    async def _front_face_names(self, name: str) -> list[str]:
+        """Front-face name to query in addition to ``name``, or ``[]``.
+
+        Only names containing " // " trigger a Scryfall lookup; any Scryfall
+        failure falls back to the single full-name query.
+        """
+        if FACE_SEPARATOR not in name:
+            return []
+        try:
+            card = await asyncio.wait_for(
+                self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S
+            )
+        except Exception as exc:
+            log.warning("scryfall layout lookup failed: %s", type(exc).__name__)
+            return []
+        if card is None or card.layout not in FRONT_FACE_LAYOUTS:
+            return []
+        front = name.split(FACE_SEPARATOR, 1)[0].strip()
+        return [front] if front else []
 
     def list_shops(self) -> list[ShopStatus]:
         return self.aggregator.status()

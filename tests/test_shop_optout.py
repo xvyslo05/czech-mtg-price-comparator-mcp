@@ -21,12 +21,15 @@ UNCONDITIONAL_SHOPS = {
     "axionnow",
     "mtgspot",
     "magiccorporation",
-    "jkentertainment",
     "bazaarofmagic",
     "spellenwinkel",
     "traderonline",
-    "magicmadhouse",
     "magicstore",
+    "arcanainn",
+    "threeforone",
+    "faraos",
+    "manaleak",
+    "playin",
 }
 
 
@@ -176,3 +179,12 @@ def test_disabled_shops_env_unknown_name_does_not_break(monkeypatch: pytest.Monk
     assert "tolarie" not in shops
     # Other shops still present.
     assert "najada" in shops
+
+
+def test_dead_shops_not_in_default_set(monkeypatch: pytest.MonkeyPatch):
+    """magicmadhouse (Cloudflare blocks the client) and jkentertainment (no MTG
+    singles) are disabled by default; their adapter classes stay importable."""
+    monkeypatch.delenv("CZ_MTG_DISABLED_SHOPS", raising=False)
+    shops = {a.shop_id for a in build_default_adapters()}
+    assert "magicmadhouse" not in shops
+    assert "jkentertainment" not in shops

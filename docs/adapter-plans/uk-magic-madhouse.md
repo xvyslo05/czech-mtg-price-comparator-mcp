@@ -406,3 +406,23 @@ requires JS/headless or auth, and the crux `product-attributes` call is proven w
 with a plain httpx form POST. Template `blacklotus.py` (HTML + embedded JSON + enrich
 fan-out) is a close structural match. The main schedule risk is the UA/Cloudflare 403
 (§10) — a header tweak, but confirm early.
+
+## 14. Status note, 2026-11-26: blocked by Cloudflare managed challenge
+
+Live search for "Lightning Bolt" raised `HTTPStatusError` (~100 ms). Evidence:
+
+- `GET https://magicmadhouse.co.uk/search.php?search_query=Lightning+Bolt` via the adapter
+  (httpx, `BROWSER_USER_AGENT` Chrome/126 already sent, h2): **403**, `cf-mitigated: challenge`,
+  `server: cloudflare`, body `<title>Just a moment...</title>`, CSP allowing
+  `challenges.cloudflare.com`.
+- Reproduced with plain httpx, UA + `Accept`/`Accept-Language` added, HTTP/2 and HTTP/1.1:
+  all 403 `cf-mitigated: challenge`. So neither the UA header (§10 mitigation) nor extra
+  headers clear it any more.
+- `curl` (system TLS stack) to the same URL, browser UA and even the project UA: **200**,
+  747 KB, contains `var BODL`. Markup/endpoint are unchanged; the gate keys on the Python
+  client's TLS/HTTP fingerprint, not the User-Agent.
+
+Decision: adapter left untouched. Only ways through are fingerprint impersonation, a
+headless browser or clearance cookies, which are bypasses and out of policy. Re-check
+periodically; if Cloudflare relaxes the rule the adapter works as-is (fixtures still match
+the markup observed via curl).

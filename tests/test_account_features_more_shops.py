@@ -1,8 +1,9 @@
 """Account-feature tests for the four shops added on top of the najada/tolarie
-PR: blacklotus, cernyrytir, rishada, untap. Login is implemented for all four;
-add_to_cart / view_cart / clear_cart are wired for blacklotus, rishada, and
-cernyrytir. untap implements cart against the API but sessions don't persist
-between logins, so the capability flag is deliberately False."""
+PR: blacklotus, cernyrytir, rishada, untap. Login is implemented for blacklotus,
+rishada and untap; add_to_cart / view_cart / clear_cart are wired for blacklotus
+and rishada. cernyrytir supports neither (Keycloak not ported). untap implements
+cart against the API but sessions don't persist between logins, so the capability
+flag is deliberately False."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import pytest
 import respx
 
 from cz_mtg_compare import credentials
+from cz_mtg_compare.adapters.arcanainn import ArcanaInnAdapter
 from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
 from cz_mtg_compare.adapters.base import AccountFeatureNotSupported
 from cz_mtg_compare.adapters.bazaargames import BazaarGamesAdapter
@@ -23,16 +25,17 @@ from cz_mtg_compare.adapters.blacklotus import (
     LOGIN_URL as BL_LOGIN_URL,
     BlackLotusAdapter,
 )
-from cz_mtg_compare.adapters.cernyrytir import (
-    LOGIN_URL as CR_LOGIN_URL,
-    CernyRytirAdapter,
-)
+from cz_mtg_compare.adapters.cernyrytir import CernyRytirAdapter
 from cz_mtg_compare.adapters.rishada import LOGIN_URL as RI_LOGIN_URL, RishadaAdapter
+from cz_mtg_compare.adapters.faraos import FaraosAdapter
 from cz_mtg_compare.adapters.jkentertainment import JkEntertainmentAdapter
 from cz_mtg_compare.adapters.magiccorporation import MagicCorporationAdapter
 from cz_mtg_compare.adapters.magicmadhouse import MagicMadhouseAdapter
 from cz_mtg_compare.adapters.magicstore import MagicStoreAdapter
+from cz_mtg_compare.adapters.manaleak import ManaleakAdapter
 from cz_mtg_compare.adapters.mtgspot import MtgspotAdapter
+from cz_mtg_compare.adapters.playin import PlayinAdapter
+from cz_mtg_compare.adapters.threeforone import ThreeForOneAdapter
 from cz_mtg_compare.adapters.traderonline import TraderOnlineAdapter
 from cz_mtg_compare.adapters.untap import (
     ACCOUNT_URL,
@@ -58,8 +61,10 @@ def _isolated_creds(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_capability_flags_per_shop() -> None:
-    """The four new adapters expose the right capability flags. blacklotus,
-    rishada, and cernyrytir support cart; untap is login-only because its
+    """The four new adapters expose the right capability flags. blacklotus
+    and rishada support cart; cernyrytir exposes neither login nor cart since
+    its storefront moved to a Keycloak-backed SPA (legacy PHP flows are not
+    ported); untap is login-only because its
     cart implementation works against the Prestashop API but doesn't persist
     across sessions (each adapter login starts a fresh checkout), so the
     feature is deliberately disabled at the capability layer to avoid
@@ -71,7 +76,7 @@ def test_capability_flags_per_shop() -> None:
     assert (ut.supports_login, ut.supports_cart, ut.supports_watchlist) == (True, False, False)
 
     cr = CernyRytirAdapter()
-    assert (cr.supports_login, cr.supports_cart, cr.supports_watchlist) == (True, True, False)
+    assert (cr.supports_login, cr.supports_cart, cr.supports_watchlist) == (False, False, False)
 
     ri = RishadaAdapter()
     assert (ri.supports_login, ri.supports_cart, ri.supports_watchlist) == (True, True, False)
@@ -84,6 +89,11 @@ def test_capability_flags_per_shop() -> None:
         TraderOnlineAdapter(),
         MagicMadhouseAdapter(),
         MagicStoreAdapter(),
+        ArcanaInnAdapter(),
+        ThreeForOneAdapter(),
+        FaraosAdapter(),
+        ManaleakAdapter(),
+        PlayinAdapter(),
         BazaarGamesAdapter(
             shop_id="bazaarofmagic",
             base_url="https://www.bazaarofmagic.eu",
@@ -430,57 +440,7 @@ async def test_untap_search_captures_id_product_into_shop_ref(load_fixture) -> N
         assert o.shop_ref.isdigit()
 
 
-# --- cernyrytir + rishada (login flow only) ---------------------------------
-
-
-@pytest.mark.asyncio
-async def test_cernyrytir_login_confirms_via_account_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CZ_MTG_CERNYRYTIR_USER", "bob")
-    monkeypatch.setenv("CZ_MTG_CERNYRYTIR_PASS", "bobpass")
-    adapter = CernyRytirAdapter()
-
-    captured: dict[str, str] = {}
-
-    def _login(request: httpx.Request) -> httpx.Response:
-        captured.update(dict(p.split("=", 1) for p in request.content.decode().split("&")))
-        return httpx.Response(200, text="ok")
-
-    async with respx.mock(assert_all_called=True) as mock:
-        mock.post(CR_LOGIN_URL).mock(side_effect=_login)
-        # Account-page probe: must include an "Odhlásit" / "Odhlášení" hint
-        # to count as logged in.
-        mock.get(CR_LOGIN_URL).mock(
-            return_value=httpx.Response(
-                200,
-                content="<html>vítejte, <a>Odhlášení</a></html>".encode("windows-1250"),
-            )
-        )
-        await adapter.login()
-
-    assert captured["uzivjmeno"] == "bob"
-    assert captured["uzivheslo"] == "bobpass"
-    assert "login" in captured  # hidden flag is included
-    assert adapter._authenticated is True
-
-
-@pytest.mark.asyncio
-async def test_cernyrytir_login_failure_without_logout_link(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("CZ_MTG_CERNYRYTIR_USER", "bob")
-    monkeypatch.setenv("CZ_MTG_CERNYRYTIR_PASS", "wrong")
-    adapter = CernyRytirAdapter()
-
-    async with respx.mock(assert_all_called=True) as mock:
-        mock.post(CR_LOGIN_URL).mock(return_value=httpx.Response(200, text="ok"))
-        mock.get(CR_LOGIN_URL).mock(
-            return_value=httpx.Response(
-                200,
-                content="<html>Přihlášení: <form>...</form></html>".encode("windows-1250"),
-            )
-        )
-        with pytest.raises(credentials.CredentialError, match="logged-in account page"):
-            await adapter.login()
+# --- rishada (login flow only) ----------------------------------------------
 
 
 @pytest.mark.asyncio

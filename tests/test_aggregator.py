@@ -12,12 +12,15 @@ NEW_SHOPS = {
     "axionnow",
     "mtgspot",
     "magiccorporation",
-    "jkentertainment",
     "bazaarofmagic",
     "spellenwinkel",
     "traderonline",
-    "magicmadhouse",
     "magicstore",
+    "arcanainn",
+    "threeforone",
+    "faraos",
+    "manaleak",
+    "playin",
 }
 
 

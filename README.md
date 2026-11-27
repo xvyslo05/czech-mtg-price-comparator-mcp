@@ -1,6 +1,6 @@
 # cz-mtg-compare-mcp
 
-A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and nine additional European shop ids, optionally falling back to Cardmarket (16 shop ids total). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
+A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and twelve additional European shop ids (18 enabled by default), plus one opt-in id (Cardmarket) and two ids disabled by default (Magic Madhouse and JK Entertainment; 21 shop ids total). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
 
 ```
 You:    Find me the cheapest in-stock Lightning Bolt across the Czech shops.
@@ -39,11 +39,11 @@ Claude: (calls search_card)
 
 This is an MCP server. MCP is the protocol Claude Desktop (and other clients) use to call external tools. Once configured, Claude can:
 
-- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, the Netherlands, and Italy.
+- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, the Netherlands, Italy, Romania, Austria, and Denmark.
 - **Optimize a Commander/Standard/Modern decklist** — paste the list in chat, get back either the cheapest cross-shop split (default) or a plan that consolidates into the fewest distinct shops (`strategy="fewest_shops"`, within a 10% price tolerance), plus each shop's solo total.
 - **Resolve card names** through Scryfall (canonical name, set/collector#, oracle text, multilingual printed names).
 - **Fall back to Cardmarket** for European pricing when CZ shops don't carry a card (optional, requires API credentials).
-- **(Optional) Log into a shop and manage your cart** for shops where account features are implemented. Currently: `najada` / `blacklotus` / `tolarie` / `rishada` / `cernyrytir` (full — login + add/view/clear cart) and `untap` (login only). See [Account features](#optional-account-features-login--cart). Credentials may be plain strings *or* `op://...` 1Password references.
+- **(Optional) Log into a shop and manage your cart** for shops where account features are implemented. Currently: `najada` / `blacklotus` / `tolarie` / `rishada` (full — login + add/view/clear cart) and `untap` (login only). Černý rytíř login/cart is currently disabled (see [Limitations](#limitations)). See [Account features](#optional-account-features-login--cart). Credentials may be plain strings *or* `op://...` 1Password references.
 
 It does **not** place orders or send notifications — cart contents must still be checked out manually on each shop's website.
 
@@ -53,21 +53,26 @@ It does **not** place orders or send notifications — cart contents must still 
 
 | Shop                 | Mechanism                              | Covered fields                                |
 |----------------------|----------------------------------------|------------------------------------------------|
-| `tolarie.cz`         | HTML scrape (server-rendered table)    | name, edition, condition, foil, stock, price |
+| `tolarie.cz`         | HTML scrape (server-rendered rows)     | name, edition, condition, foil, stock, price |
 | `najada.cz` / `najada.games` | JSON API (`wizardshop.cz`)     | name, edition, set code, condition, language, foil, stock count, price |
 | `blacklotus.cz`      | HTML scrape (Shoptet) + detail-page enrichment | name, edition, condition, foil, stock, price |
-| `cernyrytir.cz`      | HTML scrape (windows-1250, POST search) | name, edition, set code, condition, foil, stock, price |
+| `cernyrytir.cz`      | JSON API (`eshop-api.cernyrytir.eu`, anonymous `POST /api/public/card/list`) | name, edition, set code, condition, foil, stock, price |
 | `rishada.cz`         | HTML scrape (custom-PHP, tabular)      | name, edition, condition, foil (incl. judge / etched), stock, price |
 | `untap.cz`           | HTML scrape (Prestashop)               | name, edition, set code, condition + foil from product reference, stock, price |
 | `axionnow.com`       | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, set code, condition, foil, binary stock, price (GBP→CZK) |
 | `mtgspot.pl`         | JSON API (`gateway.mtgspot.pl`)        | name, edition, condition, language, foil, stock count, price (PLN→CZK) |
 | `boutique.magiccorporation.com` | HTML scrape (Laravel variant forms) | name, edition, NM condition, language (VO/VF), foil, stock count, price (EUR→CZK) |
-| `jk-entertainment.de` | HTML scrape (Shopware GA4 dataLayer + aligned product DOM) | name, edition, condition, language, foil, stock count, price (EUR→CZK); default variant per listing |
+| `jk-entertainment.de` | HTML scrape (Shopware GA4 dataLayer + aligned product DOM) — **disabled by default** (shop dropped MTG singles) | name, edition, condition, language, foil, stock count, price (EUR→CZK); default variant per listing |
 | `bazaarofmagic.eu`   | HTML scrape (Bazaar Games singles tiles) + optional JSON-LD detail | name, edition, NM condition, foil, binary stock, price (EUR→CZK) |
 | `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; currently no MTG singles catalog, so searches legitimately return no offers |
 | `trader-online.de`   | HTML scrape (OXID single-card tiles)    | name, edition, set code, NM-default condition, language, foil, binary stock, price (EUR→CZK); buylist rows excluded |
-| `magicmadhouse.co.uk` | BigCommerce BODL JSON island + optional variant enrichment | name, edition, set code, condition when enriched, language, foil, stock, price (GBP→CZK). ⚠️ **currently blocked live** — see [Limitations](#limitations) |
+| `magicmadhouse.co.uk` | BigCommerce BODL JSON island + optional variant enrichment — **disabled by default** (Cloudflare blocks the client's TLS fingerprint, every search errors) | name, edition, set code, condition when enriched, language, foil, stock, price (GBP→CZK). See [Limitations](#limitations) |
 | `magicstore.it`      | HTML scrape (custom-PHP result rows)    | Italian name and edition, NM-default condition, foil, stock count, price (EUR→CZK) |
+| `arcanainn.ro`       | Shopify JSON (`suggest.json`)          | name, edition, foil, binary stock, price (RON→CZK); NM assumed |
+| `shop.threeforonetrading.com` | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, condition, foil, boolean stock, price (EUR→CZK); the shop rate-limits product fetches (HTTP 429) |
+| `faraos.dk`          | JSON API (`shopws.faraos.dk`)          | name, edition, condition, foil, stock, price (DKK→CZK) |
+| `manaleak.com`       | HTML scrape (OpenCart) + bounded detail-page fetches | name, edition, condition, foil, stock, price (GBP→CZK) |
+| `play-in.com`        | Next.js server action + detail pages | name, edition, condition, language, foil, stock, price (EUR→CZK) |
 | `cardmarket.com`     | OAuth1 API (opt-in, **untested live**) | aggregate priceGuide (TREND/AVG/LOW + foil), EUR→CZK — see [Cardmarket section](#optional-enable-cardmarket) |
 
 ---
@@ -378,7 +383,7 @@ This is **opt-in per shop**. The server has no credentials by default and never 
 | `blacklotus`  | ✅    | ✅                        | ❌        |
 | `tolarie`     | ✅    | ✅                        | ❌ (planned) |
 | `untap`       | ✅    | ⛔ disabled (each login starts a fresh checkout — items don't persist) | ❌ |
-| `cernyrytir`  | ✅    | ✅                        | ❌        |
+| `cernyrytir`  | ⛔ disabled (new site uses Keycloak browser login; not ported) | ⛔ disabled | ❌ |
 | `rishada`     | ✅    | ✅                        | ❌        |
 | `axionnow`    | ❌    | ❌                        | ❌        |
 | `mtgspot`     | ❌    | ❌                        | ❌        |
@@ -389,6 +394,11 @@ This is **opt-in per shop**. The server has no credentials by default and never 
 | `traderonline` | ❌   | ❌                        | ❌        |
 | `magicmadhouse` | ❌  | ❌                        | ❌        |
 | `magicstore` | ❌     | ❌                        | ❌        |
+| `arcanainn` | ❌ | ❌ | ❌ |
+| `threeforone` | ❌ | ❌ | ❌ |
+| `faraos` | ❌ | ❌ | ❌ |
+| `manaleak` | ❌ | ❌ | ❌ |
+| `playin` | ❌ | ❌ | ❌ |
 | `cardmarket`  | ❌    | ❌                        | ❌        |
 
 Each shop's account flow has to be reverse-engineered separately, so the supported set grows shop-by-shop. The `shop_account_capabilities` MCP tool reports this matrix at runtime including whether credentials are currently configured — ask Claude *"which shops can I log into?"*.
@@ -419,8 +429,6 @@ Shop ids match those used everywhere else (`najada`, `tolarie`, …). Example us
         "CZ_MTG_UNTAP_PASS": "your-untap-password",
         "CZ_MTG_TOLARIE_USER": "alice",
         "CZ_MTG_TOLARIE_PASS": "your-tolarie-password",
-        "CZ_MTG_CERNYRYTIR_USER": "alice",
-        "CZ_MTG_CERNYRYTIR_PASS": "your-cernyrytir-password",
         "CZ_MTG_RISHADA_USER": "alice",
         "CZ_MTG_RISHADA_PASS": "your-rishada-password"
       }
@@ -466,7 +474,7 @@ Under the hood Claude calls:
 
 - `shop_account_capabilities()` — discover what's supported and what's configured
 - `shop_login(shop="najada")` — eager-login if needed; otherwise the cart tools log in lazily
-- `add_to_cart(shop, shop_ref, count=N)` — `shop_ref` is the per-shop product/article id that appears on every `Offer` returned by `search_card` / `optimize_decklist`. Pass it through verbatim (it's a UUID for najada, a numeric id for tolarie / rishada / cernyrytir). If you don't have a `shop_ref` yet, run `search_card` first. For rishada and cernyrytir, `count` is clamped to the row's available stock by the server, so a request for more than is available silently adds the maximum the shop has.
+- `add_to_cart(shop, shop_ref, count=N)` — `shop_ref` is the per-shop product/article id that appears on every `Offer` returned by `search_card` / `optimize_decklist`. Pass it through verbatim (it's a UUID for najada, a numeric id for tolarie / rishada). If you don't have a `shop_ref` yet, run `search_card` first. For rishada, `count` is clamped to the row's available stock by the server, so a request for more than is available silently adds the maximum the shop has.
 - `view_cart(shop)` — return the shop's current cart contents
 - `clear_cart(shop)` — delete every item from the shop's cart (returns `{"removed_items": N}`)
 - `add_to_watchlist(shop, shop_ref)` — only on shops that support it (none today; placeholder for follow-up PRs)
@@ -494,6 +502,8 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_EUR_TO_CZK`           | Manual EUR → CZK override — when set, disables the live CNB rate for that currency | unset (CNB; static fallback `24.5`) |
 | `CZ_MTG_GBP_TO_CZK`           | Manual GBP → CZK override — when set, disables the live CNB rate for that currency | unset (CNB; static fallback `28.5`) |
 | `CZ_MTG_PLN_TO_CZK`           | Manual PLN → CZK override — when set, disables the live CNB rate for that currency | unset (CNB; static fallback `5.8`) |
+| `CZ_MTG_RON_TO_CZK`           | Manual RON → CZK override — when set, disables the live CNB rate for that currency | unset (CNB; static fallback `4.6`) |
+| `CZ_MTG_DKK_TO_CZK`           | Manual DKK → CZK override — when set, disables the live CNB rate for that currency | unset (CNB; static fallback `3.3`) |
 | `CZ_MTG_FX_CACHE`             | Override daily CNB-rate on-disk cache directory    | `~/.cache/cz-mtg-compare/fx/` |
 | `CZ_MTG_SCRYFALL_CACHE`       | Override Scryfall on-disk cache directory          | `~/.cache/cz-mtg-compare/scryfall/` |
 | `CZ_MTG_DISABLED_SHOPS`       | Comma-separated, case-insensitive list of shop IDs to drop at startup (e.g. `blacklotus,untap`) | unset |
@@ -503,7 +513,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_BLACKLOTUS_USER` / `CZ_MTG_BLACKLOTUS_PASS` | Blacklotus account credentials for login + cart | unset (login disabled for blacklotus) |
 | `CZ_MTG_UNTAP_USER` / `CZ_MTG_UNTAP_PASS`           | Untap (Prestashop) account credentials for login + cart | unset (login disabled for untap) |
 | `CZ_MTG_TOLARIE_USER` / `CZ_MTG_TOLARIE_PASS`       | Tolarie account credentials for login + cart | unset (login disabled for tolarie) |
-| `CZ_MTG_CERNYRYTIR_USER` / `CZ_MTG_CERNYRYTIR_PASS` | Černý rytíř account credentials for login + cart | unset (login disabled for cernyrytir) |
+| `CZ_MTG_CERNYRYTIR_USER` / `CZ_MTG_CERNYRYTIR_PASS` | Černý rytíř account credentials. Currently unused: login/cart is disabled for cernyrytir | unset |
 | `CZ_MTG_RISHADA_USER` / `CZ_MTG_RISHADA_PASS`       | Rishada account credentials for login + cart | unset (login disabled for rishada) |
 | `CZ_MTG_DATABASE_URL`         | SQLAlchemy URL for the web app's database. Required for the upcoming auth / vault work (issue #9 → B/C). Example: `postgresql+asyncpg://user:pass@host/dbname`. The MCP server doesn't use this | `sqlite+aiosqlite:///:memory:` (dev / tests only) |
 | `CZ_MTG_DATABASE_ECHO`        | Log all SQL emitted by the web app's engine (debug) | `false` |
@@ -515,6 +525,10 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_COOKIE_DOMAIN`        | Cookie Domain attribute. Leave unset for host-only cookies       | unset |
 | `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS` | Email-verification token lifetime in seconds. Invalid / non-positive values fall back to the default | `86400` (24h) |
 | `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail and Google's OAuth redirect URI | `http://localhost:8080` |
+| `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete. Positive integer; invalid values raise at startup | `60` |
+| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification | `10` |
+| `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit for `/v1/decklists/optimize` | `3` |
+| `CZ_MTG_RATE_MAX_KEYS`        | Web API: max distinct client keys tracked by the limiter; when full, new keys get `429` until one expires | `10000` |
 | `CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`     | OAuth 2.0 client id from Google Cloud Console. When unset, `/v1/auth/oauth/google/start` returns `503` instead of crashing | unset (Google sign-in disabled) |
 | `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET` | OAuth 2.0 client secret matching the client id above | unset |
 | `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI`  | Override the callback URL (must match a redirect URI registered in the console) | `{PUBLIC_BASE_URL}/v1/auth/oauth/google/callback` |
@@ -602,9 +616,11 @@ Three ways, in increasing scope:
            ▼                                                 ▼
    Czech adapters                                    European adapters
    tolarie · najada · blacklotus                     axionnow · mtgspot
-   cernyrytir · rishada · untap                      magiccorporation · jkentertainment
+   cernyrytir · rishada · untap                      magiccorporation
                                                      bazaarofmagic · spellenwinkel
-                                                     traderonline · magicmadhouse · magicstore
+                                                     traderonline · magicstore
+                                                     arcanainn · threeforone · faraos · manaleak
+                                                     playin
            │                                                 │
            └────────────────────────┬────────────────────────┘
                                     │
@@ -616,8 +632,11 @@ Three ways, in increasing scope:
 
 - A single `search_card` call dispatches to every adapter concurrently, with per-host concurrency capped at 3 and a 20-second timeout per shop.
 - Axion Now uses a bounded two-stage Shopify lookup: predictive search finds at most 10 product handles, then the adapter fetches each handle's `.js` variants under the same per-host concurrency cap.
+- Černý rytíř is searched through the shop's JSON API (anonymous `POST https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD`); the old PHP storefront and its login/cart code were removed on 2026-11-26. See `docs/adapter-plans/cz-cerny-rytir-update.md`.
+- Three for One Trading uses the same bounded Shopify pattern as Axion Now. Manaleak parses its OpenCart result page and makes a bounded number of detail-page fetches. Play-in uses a Next.js server action plus detail pages.
+- Multi-face card names: searching a transforming, modal or adventure card by its full `Front // Back` name also queries shops under the front-face name (layout checked via Scryfall) and merges the results; split cards keep the full name, and a Scryfall outage falls back to the name as typed.
 - Magic Madhouse defaults to one BigCommerce BODL search-page request. `MagicMadhouseAdapter(enrich_variants=True)` additionally follows at most five matching products and resolves their condition variants through the BigCommerce product-attributes endpoint.
-- Foreign-currency adapters resolve EUR, GBP, and PLN through a 24-hour cached CNB daily rate. Constructor overrides win first, followed by the matching environment override and a fresh in-memory/on-disk CNB rate. When a stale disk rate cannot be refreshed it still beats the static offline fallback. Cardmarket's `MKM_EUR_TO_CZK` remains its highest-priority environment override.
+- Foreign-currency adapters resolve EUR, GBP, PLN, RON, and DKK through a 24-hour cached CNB daily rate. Constructor overrides win first, followed by the matching environment override and a fresh in-memory/on-disk CNB rate. When a stale disk rate cannot be refreshed it still beats the static offline fallback. Cardmarket's `MKM_EUR_TO_CZK` remains its highest-priority environment override.
 - Each adapter returns normalized `Offer` objects. `price_czk` remains the sortable comparison price; foreign offers additionally expose their original amount and ISO currency in `price_native` and `currency`.
 - Per-shop results are cached in-memory for 10 minutes (LRU eviction not yet, just TTL).
 - One shop failing or timing out **never** kills the query — partial results come back, and the failed shop's error is surfaced through `list_shops`.
@@ -658,7 +677,7 @@ Claude will pass the flag through automatically.
 
 ## HTTP API (experimental)
 
-A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. **Read-only and unauthenticated for now** — cart and login endpoints will land with the credential vault (workstream C); per-user API keys + rate limiting land with G1/G2. Run anywhere you'd run the MCP server.
+A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. **Read-only and unauthenticated for now** — cart and login endpoints will land with the credential vault (workstream C); per-user API keys land with G1/G2. See also [`docs/web-search-contract.md`](docs/web-search-contract.md) (response shapes, multi-face names, autocomplete) and [`docs/local-web.md`](docs/local-web.md) (local development, request limits). Run anywhere you'd run the MCP server.
 
 ```bash
 pip install "cz-mtg-compare-mcp[web]"
@@ -666,14 +685,19 @@ cz-mtg-compare-web --host 0.0.0.0 --port 8080
 # OpenAPI docs at http://localhost:8080/docs
 ```
 
+For local development (migrated SQLite database, loopback-only defaults) run `python scripts/dev_web.py`; see [`docs/local-web.md`](docs/local-web.md).
+
 Available endpoints (v1):
 
 | Method | Path                       | Notes                                                          |
 |--------|----------------------------|----------------------------------------------------------------|
 | GET    | `/v1/health`               | Liveness probe                                                 |
 | GET    | `/v1/shops`                | Configured shops + last-call status (mirrors `list_shops`)     |
+| GET    | `/v1/shops/catalog`        | Static catalog: label, country, currency, home URL, enabled    |
 | GET    | `/v1/shops/capabilities`   | Per-shop login/cart/watchlist flags + credential presence      |
 | GET    | `/v1/cards/search`         | `?name=&edition=&in_stock_only=&shops=...&exclude_shops=...`   |
+| GET    | `/v1/cards/compare`        | Same filters as search; returns offers plus per-shop status (incl. failed shops) |
+| GET    | `/v1/cards/autocomplete`   | `?q=` (2–120 chars) — up to 10 Scryfall card-name suggestions  |
 | GET    | `/v1/cards/lookup`         | `?name=&exact=` (Scryfall)                                     |
 | POST   | `/v1/decklists/optimize`   | JSON body — `{decklist, strategy, shops, exclude_shops, ...}`  |
 | GET    | `/v1/auth/csrf`            | Mint or refresh the CSRF token; sets the session + CSRF cookies |
@@ -761,8 +785,8 @@ The `state` parameter is single-use: the server clears it the moment the callbac
 4. Copy the **Client ID** and **Client secret** into your deployment's env (`CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`, `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET`). Set `CZ_MTG_PUBLIC_BASE_URL` to the matching origin.
 
 Caveats:
-- `/v1/decklists/optimize` runs inline in the handler today. A 100-card list can fan out to roughly 1,500 top-level requests across the 15 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
-- No rate limiting on the auth endpoints yet — that lands with G2.
+- `/v1/decklists/optimize` runs inline in the handler today. A 100-card list can fan out to roughly 1,800 top-level requests across the 18 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
+- Rate limits are per process and per client host (see `CZ_MTG_RATE_*` in the [Configuration reference](#configuration-reference)); they reset on restart and are not shared across workers. Multi-instance deployments need a shared limiter (G2).
 - GitHub OAuth is **not** wired yet — that's B1 PR6, and most of the schema (`oauth_identities` keyed by `(provider, provider_user_id)`) is reused verbatim.
 - No "unlink Google" endpoint yet — that needs the settings page (B2). Workaround for now: delete the row from `oauth_identities` directly.
 
@@ -775,7 +799,7 @@ Caveats:
 - **Cardmarket per-seller offers** require a paid Trader-tier API key, not yet wired up. Free tier surfaces priceGuide aggregates only.
 - **Decklist size capped at 100 cards total AND 100 unique cards.** Commander format is the largest legal format. The unique-cards limit is what actually drives the request count (one top-level search per unique card per enabled shop, plus Axion Now's bounded per-product variant lookups) and exists to keep a single tool call from spawning runaway traffic. Override via `CZ_MTG_MAX_UNIQUE_CARDS` if you genuinely need a bigger list.
 - **No price history.** Each query is a fresh snapshot. Track prices yourself if you need it (or open an issue requesting it).
-- **Foreign-currency prices use daily CNB rates, with environment overrides and an offline fallback.** EUR, GBP, and PLN rates are cached for 24 hours in memory and on disk. A stale real CNB rate is reused when refresh fails; only installations with no usable cache fall back to the static defaults. Setting `CZ_MTG_EUR_TO_CZK`, `CZ_MTG_GBP_TO_CZK`, or `CZ_MTG_PLN_TO_CZK` disables live resolution for that currency; Cardmarket's `MKM_EUR_TO_CZK` takes precedence for Cardmarket only.
+- **Foreign-currency prices use daily CNB rates, with environment overrides and an offline fallback.** EUR, GBP, PLN, RON, and DKK rates are cached for 24 hours in memory and on disk. A stale real CNB rate is reused when refresh fails; only installations with no usable cache fall back to the static defaults. Setting `CZ_MTG_EUR_TO_CZK`, `CZ_MTG_GBP_TO_CZK`, `CZ_MTG_PLN_TO_CZK`, `CZ_MTG_RON_TO_CZK`, or `CZ_MTG_DKK_TO_CZK` disables live resolution for that currency; Cardmarket's `MKM_EUR_TO_CZK` takes precedence for Cardmarket only.
 - **Axion Now stock is binary.** Shopify exposes each variant only as available/unavailable, so `stock_qty` is `1` or `0`; no exact quantity or language field is available.
 - **MagicCorporation and Bazaar of Magic expose a single NM/default-new grade.** MagicCorporation search results surface only in-stock new VO/VF variants; used “exemplaires uniques” and their per-copy grades would require detail-page fan-out and are not included. Bazaar of Magic's Bazaar Games catalog likewise exposes one new/NM grade and binary stock.
 - **Bazaar of Magic searches only the first page of singles results (24 tiles).** Pagination is deliberately not crawled so the shared Bazaar Games host request budget remains bounded.
@@ -783,10 +807,15 @@ Caveats:
 - **Spellenwinkel currently has no MTG singles catalog.** Its shared Bazaar Games adapter deliberately ignores sealed/accessory `div.products` tiles and therefore returns zero offers for the checked catalog; it will begin parsing automatically if `div.singles` listings appear later.
 - **MTGSpot uses a reverse-engineered public gateway contract.** The anonymous SPA key and `filter[...]` request shape can change, and the API exposes edition names but no set codes.
 - **Trader-Online is results-page-only.** Condition is absent from tiles and defaults to NM; stock is binary. The mixed search also contains `/card-purchase/` buylist prices, which the adapter explicitly rejects before parsing offers.
-- **Magic Madhouse is currently blocked in production by Cloudflare TLS fingerprinting.** Live requests from this server's HTTP stack (httpx) receive `403 Forbidden` on every search regardless of headers — Cloudflare appears to fingerprint the TLS handshake itself, which no header spoofing can address. The adapter ships and its offline fixture tests pass, but live searches return no offers; the aggregator isolates the failure (other shops are unaffected) and `list_shops` surfaces the error. Add `magicmadhouse` to `CZ_MTG_DISABLED_SHOPS` to silence it, or wait — if the shop's protection changes, the adapter starts working again without a code change.
+- **Shop health as of 2026-11-26** (see `docs/adapter-plans/adapter-health-audit-2026-11-26.md`):
+  - **Magic Madhouse is blocked by a Cloudflare challenge keyed on the client's TLS fingerprint.** The adapter returns an error and no bypass is implemented (`docs/adapter-plans/uk-magic-madhouse.md` §14). The aggregator isolates the failure and `list_shops` surfaces it; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `MagicMadhouseAdapter()` back to `build_default_adapters`), so `list_shops` shows it as disabled.
+  - **JK Entertainment appears to have dropped MTG singles** and currently returns no results; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `JkEntertainmentAdapter()` back to `build_default_adapters`).
+  - **Axion Now and Three for One Trading sometimes answer product fetches with HTTP 429.** Partial results are returned; when every fetch fails the shop is reported as an error.
+  - **tolarie** parser updated for the shop's new markup; **untap** now follows result pagination (up to 6 pages, so common cards can cost up to 6 requests).
+  - **Not added because of anti-bot walls:** Chaos Cards (UK) and Outpost (BE) — see `docs/adapter-plans/uk-chaos-cards.md` and `be-outpost.md`; wider survey in `docs/adapter-plans/europe-gap-survey-2026-11-wave2.md`.
 - **Magic Madhouse defaults to BODL “from” prices** (when reachable). The one-request default reports `condition=?` and usually binary-like stock derived from the listing/dispatch text. Construct the adapter with `enrich_variants=True` to resolve exact per-condition price and stock for at most five name-matched option products; failures gracefully retain the BODL offer. Cross-game search crowding can still make ambiguous names incomplete.
 - **Magic Store returns Italian-localized names and fuzzy server matches.** The adapter intentionally skips the English client-side name filter, so raw comparison can include fuzzy results and English decklist matching remains weak. Edition filters match the Italian storefront label, all offers default to NM, and only the single server-returned page is parsed (the captured single-card pages contained 30–78 rows).
-- **Account features cover six of sixteen shop ids, with five of them fully cartable.** Full login + cart: `najada` (Djoser/DRF API), `blacklotus` (Shoptet), `tolarie` (Django + jQuery `getJSON` per-product URLs), `rishada` (custom-PHP form POST — `act=20005` against `/`), `cernyrytir` (custom-PHP form POST — `nakupzbozi=Pridat` + `carovy_kod`). Login only: `untap` — cart works against Prestashop but doesn't persist between logins (see Known limitations). The nine additional European shop ids and Cardmarket are read-only.
+- **Account features cover five of twenty-one shop ids, with four of them fully cartable.** Full login + cart: `najada` (Djoser/DRF API), `blacklotus` (Shoptet), `tolarie` (Django + jQuery `getJSON` per-product URLs), `rishada` (custom-PHP form POST — `act=20005` against `/`). Login only: `untap` — cart works against Prestashop but doesn't persist between logins (see Known limitations). **Černý rytíř login/cart is disabled** (`supports_login = supports_cart = False`): the new site authenticates through Keycloak (browser PKCE flow), which is not ported. The remaining European shop ids and Cardmarket are read-only.
 - **No automated checkout.** The cart tools stop at "items are in the cart" — finalizing the order, shipping, and payment still happen manually on the shop's website. This is intentional.
 
 ---
@@ -868,6 +897,7 @@ src/cz_mtg_compare/
     auth_config.py     Cookie names, session TTL, Secure / SameSite knobs.
     auth_schemas.py    Pydantic request bodies for signup / login / verify.
     email_verification.py Token issue/consume + verification URL builder.
+    rate_limit.py      Per-process sliding-window rate limits (CZ_MTG_RATE_*).
     mailer.py          Mailer protocol + LoggingMailer default.
     middleware.py      SessionLoader + CSRF middlewares.
     oauth_config.py    GoogleOAuthSettings (client id/secret/redirect URI).
@@ -894,7 +924,7 @@ src/cz_mtg_compare/
     tolarie.py         (Django; login implemented, cart pending)
     najada.py          (JSON API on wizardshop.cz; login + cart implemented)
     blacklotus.py      (Shoptet HTML + detail-page enrichment)
-    cernyrytir.py      (windows-1250 HTML)
+    cernyrytir.py      (JSON API on eshop-api.cernyrytir.eu; legacy PHP/login/cart code removed)
     rishada.py         (custom-PHP tabular HTML)
     untap.py           (Prestashop HTML; condition+foil in product reference)
     axionnow.py        (Shopify predictive JSON + per-product variant JSON)
@@ -905,7 +935,14 @@ src/cz_mtg_compare/
     traderonline.py    (OXID HTML tiles; buylist rows excluded)
     magicmadhouse.py   (BigCommerce BODL JSON + optional variant enrichment)
     magicstore.py      (custom-PHP rows; Italian-localized names)
+    arcanainn.py       (Shopify suggest JSON; RON)
+    threeforone.py     (Shopify suggest + product .js; rate-limited)
+    faraos.py          (Danish JSON API; DKK)
+    manaleak.py        (OpenCart HTML + bounded detail fetches)
+    playin.py          (Next.js server action)
     cardmarket.py      (OAuth1 API; opt-in)
+scripts/
+  dev_web.py           Local dev launcher (migrates .local/web.sqlite3, starts the web API)
 tests/
   fixtures/            saved real-world responses
   test_*_adapter.py    deterministic adapter tests
@@ -918,6 +955,8 @@ tests/
 docs/
   adapter-plans/       per-shop integration plans from the EU-shop survey
                        (implemented + candidate + dropped shops, with recon notes)
+  web-search-contract.md  Web API search / compare / catalog / autocomplete contract
+  local-web.md         Local web development + request limits
 ```
 
 ---
