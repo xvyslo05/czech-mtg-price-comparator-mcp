@@ -10,6 +10,7 @@ What's here:
 - ``GET  /v1/cards/autocomplete``     — Scryfall card-name suggestions
 - ``GET  /v1/cards/prints``           — Scryfall printings of a card, one per set
 - ``POST /v1/decklists/optimize``     — full decklist optimization (paid plans)
+- ``POST /v1/decklists/optimize/stream`` — same, streamed as NDJSON progress events
 - ``GET  /v1/quota``                  — caller's daily search allowance
 - ``GET  /v1/account/searches``       — caller's charged search history
 - ``GET  /v1/billing/plans``          — tiers (public)
@@ -38,17 +39,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import asyncio
 import hashlib
+import json
 import logging
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+import anyio
 import httpx
 
 from fastapi import FastAPI, Query, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 from sqlalchemy import delete, select
 from starlette.background import BackgroundTask
@@ -60,7 +64,7 @@ from ..db.models import OAuthIdentity, Session, User
 from ..decklist import parse_decklist
 from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
-from ..optimizer import DecklistOptimization
+from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
 from ..service import CardCompareService, default_service
 from .auth_config import AuthCookieSettings
@@ -401,21 +405,144 @@ def create_app(
             return await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
-        entries = parse_decklist(payload.decklist).entries
-        lines = sorted(f"{e.quantity} {normalize_name(e.name)}" for e in entries)
-        entries_unique = {e.name.lower() for e in entries}
+        key, count, unique = _decklist_quota_key(payload)
         gated = await quota.gate(
             request,
             kind="decklist",
-            key=hashlib.sha256("\n".join(lines).encode()).hexdigest(),
-            label=f"Decklist ({len(entries)} karet)",
+            key=key,
+            label=f"Decklist ({count} karet)",
             run=run,
             chargeable=lambda _result: True,
             shops=payload.shops,
             empty_means_all=True,  # the optimizer treats [] as all shops
-            cards=len(entries_unique),
+            cards=unique,
         )
         return gated if isinstance(gated, JSONResponse) else gated.result
+
+    def _decklist_quota_key(payload: OptimizeDecklistRequest) -> tuple[str, int, int]:
+        """(quota key, entry count, distinct card count) of a decklist."""
+        entries = parse_decklist(payload.decklist).entries
+        lines = sorted(f"{e.quantity} {normalize_name(e.name)}" for e in entries)
+        key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+        return key, len(entries), len({e.name.lower() for e in entries})
+
+    def _ndjson(event: dict[str, Any]) -> bytes:
+        return (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+
+    @app.post("/v1/decklists/optimize/stream", tags=["decklists"])
+    async def optimize_decklist_stream(
+        payload: OptimizeDecklistRequest, request: Request
+    ) -> Response:
+        """Same checks and body as ``/v1/decklists/optimize``. Denials are plain
+        JSON responses; on success an NDJSON stream: ``start``, one ``card``
+        per finished card, then ``result`` (or ``error``)."""
+        # Dedupe like the optimizer does and enforce its card cap now: a
+        # ValueError here is a 400 (as on the non-stream route), not an
+        # error event after the headers are sent.
+        _, unique_entries = unique_decklist_entries(payload.decklist)
+        reservation = None
+        label = ""
+        shops = payload.shops
+        if quota.enabled:
+            key, count, unique = _decklist_quota_key(payload)
+            label = f"Decklist ({count} karet)"
+            reservation = await quota.reserve(
+                request,
+                kind="decklist",
+                key=key,
+                shops=payload.shops,
+                empty_means_all=True,
+                cards=unique,
+            )
+            if isinstance(reservation, JSONResponse):
+                return reservation
+            shops = reservation.effective_shops
+        names = [e.name for e in unique_entries]
+
+        async def events():
+            queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+            def on_progress(done: int, total: int, name: str, offers: int) -> None:
+                queue.put_nowait(
+                    {"event": "card", "done": done, "total": total, "name": name, "offers": offers}
+                )
+
+            task = asyncio.ensure_future(
+                svc.optimize_decklist(
+                    decklist=payload.decklist,
+                    in_stock_only=payload.in_stock_only,
+                    include_non_playable=payload.include_non_playable,
+                    shops=shops,
+                    exclude_shops=payload.exclude_shops,
+                    strategy=payload.strategy,
+                    on_progress=on_progress,
+                )
+            )
+            task.add_done_callback(lambda _t: queue.put_nowait(None))
+            try:
+                yield _ndjson({"event": "start", "total": len(names), "cards": names})
+                while (item := await queue.get()) is not None:
+                    yield _ndjson(item)
+                if task.cancelled() or task.exception() is not None:
+                    exc = None if task.cancelled() else task.exception()
+                    log.warning("decklist stream failed: %s", type(exc).__name__)
+                    yield _ndjson({"event": "error", "detail": "search failed"})
+                    return
+                result = task.result()
+                quota_body: dict[str, Any] | None = None
+                charged = False
+                usage_id: str | None = None
+                try:
+                    if reservation is not None:
+                        # A charge must not outlive a lost client. Shield the
+                        # insert (a cancel between commit and the follow-up
+                        # count would leave a row nobody can refund), then
+                        # refund when the client is gone. The row is kept only
+                        # if the result event is actually handed to the stream.
+                        with anyio.CancelScope(shield=True):
+                            outcome = await quota.charge(request, reservation, label=label)
+                            if not isinstance(outcome, JSONResponse) and outcome.charged:
+                                usage_id = outcome.usage_id
+                                if await quota._disconnected(request):
+                                    await quota._refund(request, usage_id)
+                                    usage_id = None
+                                    return
+                        if isinstance(outcome, JSONResponse):
+                            body = json.loads(outcome.body)
+                            if outcome.status_code == 402:
+                                yield _ndjson(
+                                    {"event": "error", "code": body["code"], "quota": body["quota"]}
+                                )
+                            else:
+                                yield _ndjson({"event": "error", "detail": body["detail"]})
+                            return
+                        charged = outcome.charged
+                        quota_body = quota.compare_quota(outcome).model_dump(mode="json")
+                    yield _ndjson(
+                        {
+                            "event": "result",
+                            "data": result.model_dump(mode="json"),
+                            "quota": quota_body,
+                            "charged": charged,
+                        }
+                    )
+                except BaseException:
+                    # Cancelled/closed before the result went out: undo the charge.
+                    if usage_id is not None:
+                        with anyio.CancelScope(shield=True):
+                            await quota._refund(request, usage_id)
+                    raise
+            finally:
+                # Client gone (or generator closed): stop the in-flight shop searches.
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        return StreamingResponse(
+            events(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/v1/auth/csrf", tags=["auth"])
     async def issue_csrf(request: Request) -> JSONResponse:

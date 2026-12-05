@@ -18,7 +18,7 @@ from .aggregator import Aggregator
 from .credentials import has_credentials
 from .models import Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .name_match import offer_matches
-from .optimizer import DecklistOptimization, DecklistOptimizer, Strategy
+from .optimizer import DecklistOptimization, DecklistOptimizer, ProgressCallback, Strategy
 from .scryfall import CardInfo, ScryfallClient
 
 
@@ -147,6 +147,7 @@ class CardCompareService:
         shops: list[ShopId] | None = None,
         exclude_shops: list[ShopId] | None = None,
         strategy: Strategy = "cheapest",
+        on_progress: ProgressCallback | None = None,
     ) -> DecklistOptimization:
         return await self.optimizer.optimize(
             decklist,
@@ -155,6 +156,7 @@ class CardCompareService:
             shops=shops,
             exclude_shops=exclude_shops,
             strategy=strategy,
+            on_progress=on_progress,
         )
 
     def shop_account_capabilities(self) -> list[dict[str, Any]]:

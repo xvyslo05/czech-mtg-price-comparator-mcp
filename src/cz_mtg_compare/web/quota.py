@@ -148,6 +148,20 @@ class Gated(Generic[T]):
     result: T
     charged: bool
     status: QuotaStatus
+    usage_id: str | None = None  # the inserted row, set only when charged
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """Outcome of the pre-run checks; input of the post-run ``charge``."""
+
+    caller: Caller
+    kind: str
+    key: str
+    limit: int
+    used: int
+    exists: bool  # already charged today: a free repeat
+    effective_shops: list[str] | None
 
 
 def canonical_ip(raw: str) -> str:
@@ -313,23 +327,18 @@ class QuotaService:
 
     # --- check, search, charge -----------------------------------------
 
-    async def gate(
+    async def reserve(
         self,
         request: Request,
         *,
         kind: str,
         key: str,
-        label: str,
-        run: Callable[[list[str] | None], Awaitable[T]],
-        chargeable: Callable[[T], bool],
         shops: list[str] | None = None,
         empty_means_all: bool = False,
         cards: int | None = None,
-    ) -> Gated[T] | JSONResponse:
-        """``run`` receives the caller's effective shops (``None`` = all).
-        ``shops`` is the requested list; ``cards`` the distinct card count of
-        a bulk search; ``empty_means_all`` mirrors endpoints where an empty
-        ``shops`` list already means all shops."""
+    ) -> Reservation | JSONResponse:
+        """Pre-run checks. Returns a denial response or a ``Reservation`` to
+        pass to ``charge`` once the search has finished. Nothing is written."""
         try:
             caller = await self.resolve(request)
         except QuotaUnavailable as exc:
@@ -366,11 +375,22 @@ class QuotaService:
             return self._denied(caller, kind, used, "shop_locked")
         if not exists and used >= limit:
             return self._denied(caller, kind, used, "quota_exceeded")
+        return Reservation(caller, kind, key, limit, used, exists, effective)
 
-        result = await run(effective)  # exceptions propagate, nothing is charged
-
-        if exists or not chargeable(result) or await self._disconnected(request):
-            return Gated(result, False, self._status(caller, kind, used))
+    async def charge(
+        self,
+        request: Request,
+        reservation: Reservation,
+        *,
+        label: str,
+        chargeable: bool = True,
+    ) -> Gated[None] | JSONResponse:
+        """Post-run step: insert the usage row unless this is a free repeat,
+        the result is not chargeable or the client is gone."""
+        caller, kind, key = reservation.caller, reservation.kind, reservation.key
+        limit, used = reservation.limit, reservation.used
+        if reservation.exists or not chargeable or await self._disconnected(request):
+            return Gated(None, False, self._status(caller, kind, used))
 
         usage_id = str(uuid.uuid4())
         usage = SearchUsage(
@@ -391,7 +411,7 @@ class QuotaService:
                     # A parallel request charged the same card: free repeat.
                     await db.rollback()
                     used = await self._used(db, caller)
-                    return Gated(result, False, self._status(caller, kind, used))
+                    return Gated(None, False, self._status(caller, kind, used))
                 used = await self._used(db, caller)
                 if used > limit:
                     await db.execute(delete(SearchUsage).where(SearchUsage.id == usage_id))
@@ -401,7 +421,37 @@ class QuotaService:
             log.warning("quota charge failed: %s", type(exc).__name__)
             await self._refund(request, usage_id)
             return self._unavailable()
-        return Gated(result, True, self._status(caller, kind, used))
+        return Gated(None, True, self._status(caller, kind, used), usage_id)
+
+    async def gate(
+        self,
+        request: Request,
+        *,
+        kind: str,
+        key: str,
+        label: str,
+        run: Callable[[list[str] | None], Awaitable[T]],
+        chargeable: Callable[[T], bool],
+        shops: list[str] | None = None,
+        empty_means_all: bool = False,
+        cards: int | None = None,
+    ) -> Gated[T] | JSONResponse:
+        """``run`` receives the caller's effective shops (``None`` = all).
+        ``shops`` is the requested list; ``cards`` the distinct card count of
+        a bulk search; ``empty_means_all`` mirrors endpoints where an empty
+        ``shops`` list already means all shops."""
+        reservation = await self.reserve(
+            request, kind=kind, key=key, shops=shops, empty_means_all=empty_means_all, cards=cards
+        )
+        if isinstance(reservation, JSONResponse):
+            return reservation
+        result = await run(reservation.effective_shops)  # exceptions propagate, nothing is charged
+        charged = await self.charge(
+            request, reservation, label=label, chargeable=chargeable(result)
+        )
+        if isinstance(charged, JSONResponse):
+            return charged
+        return Gated(result, charged.charged, charged.status)
 
     async def _refund(self, request: Request, usage_id: str | None) -> None:
         """Best effort: never leave a charge behind when we answer 503."""

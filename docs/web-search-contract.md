@@ -214,6 +214,36 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   `5`, `5x`, `5 x`, `5×`, `5ks`, `5 ks`, `5krát`, `5 krát` (case-insensitive)
   and items without a quantity (count 1); `Jace, the Mind Sculptor` and
   `Borrowing 100,000 Arrows` stay single names.
+- `POST /v1/decklists/optimize/stream`: same body, auth, CSRF, rate-limit
+  bucket (`optimize`) and quota rules as `/v1/decklists/optimize`, but the
+  answer is a progress stream. Every pre-run denial (`400` parse error or unique-card cap, `401`,
+  `402` `plan_required` / `bulk_too_large` / `quota_exceeded`, `422`, `503`)
+  is a normal JSON response sent before any stream starts, identical to the
+  non-stream endpoint. On success: `200`, `Content-Type: application/x-ndjson`,
+  `Cache-Control: no-store`, `X-Accel-Buffering: no`, one JSON object per line:
+
+  ```json
+  {"event":"start","total":2,"cards":["Lightning Bolt","Counterspell"]}
+  {"event":"card","done":1,"total":2,"name":"Lightning Bolt","offers":7}
+  {"event":"card","done":2,"total":2,"name":"Counterspell","offers":3}
+  {"event":"result","data":{...DecklistOptimization...},"quota":{...},"charged":true}
+  ```
+
+  `card` events arrive in completion order (not list order). `result.data` is
+  the same body as the non-stream endpoint; `quota` has the `charged` shape of
+  `/v1/cards/compare` (`null` when the quota is disabled). The usage is
+  charged just before `result`; a repeat of the same list is free
+  (`charged: false`). Failures end the stream with a final line instead of
+  `result`: `{"event":"error","detail":"search failed"}` (optimizer failure,
+  nothing charged), `{"event":"error","code":"quota_exceeded","quota":{...}}`
+  (budget used up by a parallel request while this one ran, nothing charged)
+  or `{"event":"error","detail":"search temporarily unavailable"}` (quota store
+  failure). If the client disconnects, the in-flight shop searches are
+  cancelled and nothing is charged. Read it with `fetch` and a
+  `ReadableStream` (not `EventSource`: it is a POST with `X-CSRF-Token`).
+  Reverse proxies must not buffer the response; `X-Accel-Buffering: no` is set
+  for nginx. Cards are searched `CZ_MTG_OPTIMIZE_CONCURRENCY` (default 6) at a
+  time.
 - `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
   `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:
   `limit`/`used`/`remaining` mirror the unified counter, so card and bulk uses

@@ -91,3 +91,12 @@ def test_environment_validation(monkeypatch):
     monkeypatch.setenv("CZ_MTG_RATE_MAX_KEYS", "0")
     with pytest.raises(ValueError, match="CZ_MTG_RATE_MAX_KEYS"):
         RateLimitSettings.from_env()
+
+
+@pytest.mark.asyncio
+async def test_stream_path_shares_optimize_limit(limiter):
+    app, _ = limiter
+    path = "/v1/decklists/optimize/stream"
+    assert (await request(app, path, method="POST")).status_code == 200
+    assert (await request(app, path, method="POST")).status_code == 429
+    assert (await request(app, "/v1/decklists/optimize", method="POST")).status_code == 429

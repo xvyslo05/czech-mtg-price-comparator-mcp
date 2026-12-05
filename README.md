@@ -508,6 +508,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_SCRYFALL_CACHE`       | Override Scryfall on-disk cache directory          | `~/.cache/cz-mtg-compare/scryfall/` |
 | `CZ_MTG_DISABLED_SHOPS`       | Comma-separated, case-insensitive list of shop IDs to drop at startup (e.g. `blacklotus,untap`) | unset |
 | `CZ_MTG_MAX_UNIQUE_CARDS`     | Hard cap on unique cards per `optimize_decklist` call (one HTTP request per unique card per shop). Invalid / non-positive values are ignored | `100` |
+| `CZ_MTG_OPTIMIZE_CONCURRENCY` | How many cards the decklist optimizer searches at once (each fans out to all shops). Positive integer; an invalid value fails startup | `6` |
 | `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT` | How much extra (in %) the `fewest_shops` strategy may pay vs. the cheapest-split total in exchange for consolidating into fewer shops. Integer percent; invalid / non-positive values are ignored | `10` |
 | `CZ_MTG_NAJADA_USER` / `CZ_MTG_NAJADA_PASS`         | Najada (`wizardshop.cz`) account credentials for login + cart. Literal or `op://...` 1Password reference. See [Account features](#optional-account-features-login--cart) | unset (login disabled for najada) |
 | `CZ_MTG_BLACKLOTUS_USER` / `CZ_MTG_BLACKLOTUS_PASS` | Blacklotus account credentials for login + cart | unset (login disabled for blacklotus) |
@@ -722,6 +723,7 @@ Available endpoints (v1):
 | GET    | `/v1/cards/lookup`         | `?name=&exact=` (Scryfall)                                     |
 | GET    | `/v1/cards/prints`         | `?name=` (exact card name) — paper printings, one per set, newest first, with image URLs (Scryfall; cached 7 days) |
 | POST   | `/v1/decklists/optimize`   | Bulk search. JSON body — `{decklist, strategy, shops, exclude_shops, ...}`; needs login (`401`), a plan with bulk searches and a list within the plan's card cap (`402` `plan_required` / `bulk_too_large` / `quota_exceeded`) |
+| POST   | `/v1/decklists/optimize/stream` | Same request, auth, quota and rate limit as `/v1/decklists/optimize`, answered as `application/x-ndjson`: `start`, one `card` event (`done`, `total`, `name`, `offers`) per finished card, then `result` (`data`, `quota`, `charged`) or `error`. Denials are plain JSON before the stream. Disconnecting cancels the shop searches and charges nothing. Reverse proxies must not buffer it (`X-Accel-Buffering: no` is set); see [`docs/web-search-contract.md`](docs/web-search-contract.md) |
 | GET    | `/v1/quota`                | Caller's daily search allowance (`plan`, `shops`, `limit`, `used`, `remaining`, `resets_at`, `decklists` incl. `max_cards`; `decklists.limit/used/remaining` mirror the one shared counter) |
 | GET    | `/v1/account/searches`     | Logged-in user's search history (charged first search per card per day) |
 | GET    | `/v1/billing/plans`        | Public tier list (searches, `bulk_max_cards`, deprecated `daily_decklists`, `shops`, `cart`, price, `purchasable`) |
@@ -830,7 +832,7 @@ The `state` parameter is single-use: the server clears it the moment the callbac
 4. Copy the **Client ID** and **Client secret** into your deployment's env (`CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`, `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET`). Set `CZ_MTG_PUBLIC_BASE_URL` to the matching origin.
 
 Caveats:
-- `/v1/decklists/optimize` runs inline in the handler today. A 100-card list can fan out to roughly 1,800 top-level requests across the 18 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
+- `/v1/decklists/optimize` runs inline in the handler today (use `/v1/decklists/optimize/stream` for per-card progress). A 100-card list can fan out to roughly 1,800 top-level requests across the 18 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
 - Rate limits are per process and per client host (see `CZ_MTG_RATE_*` in the [Configuration reference](#configuration-reference)); they reset on restart and are not shared across workers. Multi-instance deployments need a shared limiter (G2).
 - GitHub OAuth is **not** wired yet — that's B1 PR6, and most of the schema (`oauth_identities` keyed by `(provider, provider_user_id)`) is reused verbatim.
 - No "unlink Google" endpoint yet — that needs the settings page (B2). Workaround for now: delete the row from `oauth_identities` directly.

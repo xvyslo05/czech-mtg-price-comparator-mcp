@@ -61,7 +61,7 @@ class RateLimitMiddleware:
         path = path.rstrip("/")
         if method == "GET" and path in {"/v1/cards/search", "/v1/cards/compare", "/v1/cards/lookup", "/v1/cards/autocomplete", "/v1/cards/prints"}:
             return "search", self.settings.search_per_minute
-        if method == "POST" and path == "/v1/decklists/optimize":
+        if method == "POST" and path in {"/v1/decklists/optimize", "/v1/decklists/optimize/stream"}:
             return "optimize", self.settings.optimize_per_minute
         if method == "POST" and path in {
             "/v1/auth/login",
