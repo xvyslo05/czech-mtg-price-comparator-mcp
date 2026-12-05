@@ -21,6 +21,10 @@ def main() -> None:
     env.setdefault("CZ_MTG_COOKIE_SECURE", "false")
     env.setdefault("CZ_MTG_PUBLIC_BASE_URL", "http://127.0.0.1:5173")
     env.setdefault("CZ_MTG_FX_CACHE", str(local / "cache"))
+    if not env.get("CZ_MTG_STRIPE_SECRET_KEY"):
+        # Fake billing (paid plans without payment); the backend refuses it
+        # unless CZ_MTG_PUBLIC_BASE_URL is a loopback host.
+        env.setdefault("CZ_MTG_BILLING_DEV_FAKE", "true")
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT / "src"), env.get("PYTHONPATH", "")]))
     if custom_database:
         print("Using explicit CZ_MTG_DATABASE_URL; skipping automatic migration. Run migrations separately if needed.", flush=True)

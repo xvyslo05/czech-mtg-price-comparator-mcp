@@ -524,11 +524,31 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_COOKIE_SAMESITE`      | SameSite flag for both cookies. One of `lax`, `strict`, `none`   | `lax` |
 | `CZ_MTG_COOKIE_DOMAIN`        | Cookie Domain attribute. Leave unset for host-only cookies       | unset |
 | `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS` | Email-verification token lifetime in seconds. Invalid / non-positive values fall back to the default | `86400` (24h) |
-| `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail and Google's OAuth redirect URI | `http://localhost:8080` |
-| `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete. Positive integer; invalid values raise at startup | `60` |
-| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification | `10` |
+| `CZ_MTG_PASSWORD_RESET_TTL_SECONDS` | Password-reset token lifetime in seconds. Invalid / non-positive values fall back to the default | `3600` (1h) |
+| `CZ_MTG_SMTP_HOST`            | SMTP server. Mail is sent over SMTP only when this and `CZ_MTG_SMTP_FROM` are both set; otherwise links are logged | unset |
+| `CZ_MTG_SMTP_PORT`            | SMTP port. Non-integer values raise at startup | `587` (`465` when security is `ssl`) |
+| `CZ_MTG_SMTP_USER`            | SMTP login user; `login` is called only when set | unset |
+| `CZ_MTG_SMTP_PASSWORD`        | SMTP login password (never logged)                               | unset |
+| `CZ_MTG_SMTP_FROM`            | `From` address of outbound mail                                  | unset |
+| `CZ_MTG_SMTP_SECURITY`        | `starttls`, `ssl` (implicit TLS) or `none`; other values raise at startup | `starttls` |
+| `CZ_MTG_TRUSTED_PROXIES`      | `cz-mtg-compare-web` only: comma-separated IPs/CIDRs whose `X-Forwarded-For` is trusted for the client address (rate limits). Use `*` only if the app port is not publicly reachable; the proxy must overwrite the header | `127.0.0.1` |
+| `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail, Google's OAuth redirect URI and Stripe Checkout/Portal return URLs | `http://localhost:8080` |
+| `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete / prints. Positive integer; invalid values raise at startup | `60` |
+| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / account delete / billing checkout and portal / feedback | `10` |
 | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit for `/v1/decklists/optimize` | `3` |
 | `CZ_MTG_RATE_MAX_KEYS`        | Web API: max distinct client keys tracked by the limiter; when full, new keys get `429` until one expires | `10000` |
+| `CZ_MTG_QUOTA_ENABLED`        | Web API: daily search quota master switch (`false`/`0`/`no`/`off` disable; then no quota, no shop restriction, bulk searches open to all) | `true` |
+| `CZ_MTG_QUOTA_ANON_PER_DAY`   | Web API: units per day without login: distinct cards plus distinct bulk lists (positive integer; invalid values raise at startup) | `2` |
+| `CZ_MTG_QUOTA_FREE_PER_DAY`   | Web API: units per day (distinct cards plus distinct bulk lists) for logged-in, email-verified free accounts | `10` |
+| `CZ_MTG_QUOTA_ANON_SHOPS`     | Web API: comma-separated shop ids anonymous callers may search (unknown id or empty list raises at startup) | `cernyrytir` |
+| `CZ_MTG_QUOTA_FREE_SHOPS`     | Web API: comma-separated shop ids verified free accounts may search (same validation) | `cernyrytir,rishada,mtgspot` |
+| `CZ_MTG_QUOTA_TZ`             | Web API: IANA time zone defining the quota day (reset at local midnight) | `Europe/Prague` |
+| `CZ_MTG_QUOTA_HASH_SECRET`    | Web API: secret for HMAC-hashing client IPs in anonymous quotas. Required in production (any long random string, same on all workers); unset = random per process | random |
+| `CZ_MTG_FEEDBACK_GITHUB_TOKEN` | Web API: GitHub token used to mirror feedback as issues (never logged). The mirror runs only when this and the repo are both set | unset |
+| `CZ_MTG_FEEDBACK_GITHUB_REPO` | Web API: `owner/repo` that receives the mirrored issues (label `feedback`); a malformed value raises at startup | unset |
+| `CZ_MTG_STRIPE_SECRET_KEY`    | Web API: Stripe secret key; with the webhook secret it enables subscriptions (see [`docs/billing.md`](docs/billing.md)) | unset |
+| `CZ_MTG_STRIPE_WEBHOOK_SECRET` | Web API: signing secret (`whsec_...`) of the `/v1/billing/webhook` endpoint | unset |
+| `CZ_MTG_BILLING_DEV_FAKE`     | Web API, local development only: fake billing provider. Refused unless `CZ_MTG_PUBLIC_BASE_URL` is explicitly set to `localhost` / `127.0.0.1` / `::1`; ignored when Stripe keys are set | unset |
 | `CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`     | OAuth 2.0 client id from Google Cloud Console. When unset, `/v1/auth/oauth/google/start` returns `503` instead of crashing | unset (Google sign-in disabled) |
 | `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET` | OAuth 2.0 client secret matching the client id above | unset |
 | `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI`  | Override the callback URL (must match a redirect URI registered in the console) | `{PUBLIC_BASE_URL}/v1/auth/oauth/google/callback` |
@@ -634,6 +654,7 @@ Three ways, in increasing scope:
 - Axion Now uses a bounded two-stage Shopify lookup: predictive search finds at most 10 product handles, then the adapter fetches each handle's `.js` variants under the same per-host concurrency cap.
 - Černý rytíř is searched through the shop's JSON API (anonymous `POST https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD`); the old PHP storefront and its login/cart code were removed on 2026-11-26. See `docs/adapter-plans/cz-cerny-rytir-update.md`.
 - Three for One Trading uses the same bounded Shopify pattern as Axion Now. Manaleak parses its OpenCart result page and makes a bounded number of detail-page fetches. Play-in uses a Next.js server action plus detail pages.
+- Exact-name filtering: shop searches are substring/fuzzy, so when the searched name is an exact Scryfall card name (e.g. `Tundra`), `search_card` and the web compare endpoint keep only offers for that card and drop others whose name merely contains it (`Tundra Wolves`, `Tundra Fumarole`, `Zootopia - Tundratown`). A shop's decorations are ignored when comparing names: `(...)` / `[...]` groups (`Tundra (GD)`, `Sol Ring (V.3)`) and a trailing ` - ...` / ` | ...` tail (`Tundra - Promo Pack`); the card's printed names in other languages (e.g. `Blitzschlag`) also match. Partial or misspelt names, or a Scryfall outage, leave results unfiltered. The filter works on names only, so another game's card with an identical name cannot be told apart. The decklist optimizer does not apply this filter yet.
 - Multi-face card names: searching a transforming, modal or adventure card by its full `Front // Back` name also queries shops under the front-face name (layout checked via Scryfall) and merges the results; split cards keep the full name, and a Scryfall outage falls back to the name as typed.
 - Magic Madhouse defaults to one BigCommerce BODL search-page request. `MagicMadhouseAdapter(enrich_variants=True)` additionally follows at most five matching products and resolves their condition variants through the BigCommerce product-attributes endpoint.
 - Foreign-currency adapters resolve EUR, GBP, PLN, RON, and DKK through a 24-hour cached CNB daily rate. Constructor overrides win first, followed by the matching environment override and a fresh in-memory/on-disk CNB rate. When a stale disk rate cannot be refreshed it still beats the static offline fallback. Cardmarket's `MKM_EUR_TO_CZK` remains its highest-priority environment override.
@@ -699,7 +720,17 @@ Available endpoints (v1):
 | GET    | `/v1/cards/compare`        | Same filters as search; returns offers plus per-shop status (incl. failed shops) |
 | GET    | `/v1/cards/autocomplete`   | `?q=` (2–120 chars) — up to 10 Scryfall card-name suggestions  |
 | GET    | `/v1/cards/lookup`         | `?name=&exact=` (Scryfall)                                     |
-| POST   | `/v1/decklists/optimize`   | JSON body — `{decklist, strategy, shops, exclude_shops, ...}`  |
+| GET    | `/v1/cards/prints`         | `?name=` (exact card name) — paper printings, one per set, newest first, with image URLs (Scryfall; cached 7 days) |
+| POST   | `/v1/decklists/optimize`   | Bulk search. JSON body — `{decklist, strategy, shops, exclude_shops, ...}`; needs login (`401`), a plan with bulk searches and a list within the plan's card cap (`402` `plan_required` / `bulk_too_large` / `quota_exceeded`) |
+| GET    | `/v1/quota`                | Caller's daily search allowance (`plan`, `shops`, `limit`, `used`, `remaining`, `resets_at`, `decklists` incl. `max_cards`; `decklists.limit/used/remaining` mirror the one shared counter) |
+| GET    | `/v1/account/searches`     | Logged-in user's search history (charged first search per card per day) |
+| GET    | `/v1/billing/plans`        | Public tier list (searches, `bulk_max_cards`, deprecated `daily_decklists`, `shops`, `cart`, price, `purchasable`) |
+| GET    | `/v1/billing/subscription` | Logged-in user's plan, Stripe status, period end               |
+| POST   | `/v1/billing/checkout`     | `{plan}` (`premium`) → Stripe Checkout `{url}` (verified email required) |
+| POST   | `/v1/billing/checkout/confirm` | `{session_id}` → sync right after Checkout                 |
+| POST   | `/v1/billing/portal`       | Stripe Customer Portal `{url}` (cancel, card, invoices) |
+| POST   | `/v1/billing/webhook`      | Stripe webhook (CSRF-exempt, signature-verified)               |
+| POST   | `/v1/feedback`             | `{category: bug\|idea\|shop\|other, message (10–4000), email?, page?, website?}` → `201 {ok}`; works without login, CSRF-protected, shares the `auth` rate limit; non-empty `website` (honeypot) is dropped silently |
 | GET    | `/v1/auth/csrf`            | Mint or refresh the CSRF token; sets the session + CSRF cookies |
 | GET    | `/v1/auth/whoami`          | Returns `{authenticated, user_id}` for the current session     |
 | POST   | `/v1/auth/signup`          | `{email, password}` → create account + log in (sets cookies) + send verification email |
@@ -707,10 +738,21 @@ Available endpoints (v1):
 | POST   | `/v1/auth/logout`          | Delete the current session, clear cookies (204 always)         |
 | POST   | `/v1/auth/verify/request`  | Re-send verification email for the logged-in user (`202`)      |
 | POST   | `/v1/auth/verify/confirm`  | `{token}` → mark email verified (CSRF-exempt; token is bearer) |
+| GET    | `/v1/auth/me`              | Logged-in user's `{user_id, email, email_verified, has_password, google_linked, created_at}` |
+| POST   | `/v1/auth/password/forgot` | `{email}` → always `202`; mails a reset link (no enumeration)  |
+| POST   | `/v1/auth/password/reset`  | `{token, password}` → set new password (CSRF-exempt; `400` invalid/expired token) |
+| POST   | `/v1/auth/password/change` | `{current_password, new_password}` → `204`; revokes other sessions |
+| POST   | `/v1/auth/account/delete`  | `{password}` → erase account and its data (`204`)              |
 | GET    | `/v1/auth/oauth/google/start`    | Redirect to Google's consent screen (`503` if not configured) |
 | GET    | `/v1/auth/oauth/google/callback` | Google → us. Exchanges code, creates/links user, redirects back |
 
 The MCP server (`cz-mtg-compare-mcp`) and the HTTP server (`cz-mtg-compare-web`) share the same in-process service layer (`cz_mtg_compare.service.CardCompareService`); behaviour is identical across surfaces.
+
+### Search quota and subscriptions
+
+Feedback (`POST /v1/feedback`) is stored in the app database first (table `feedback`: category, message, optional e-mail and page, the user id when logged in; no IP address or user agent). When `CZ_MTG_FEEDBACK_GITHUB_TOKEN` and `CZ_MTG_FEEDBACK_GITHUB_REPO` are both set, a background task also opens a GitHub issue labelled `feedback` and stores its URL on the row; GitHub is only an optional mirror. At most 200 feedback rows are accepted per UTC day (further ones get `429`) and at most the first 20 of the day are mirrored; feedback over the issue cap stays in the database only. A GitHub failure is logged without failing the request. The issue never contains the e-mail address or user id, and the message sits inside a fenced code block so `@mentions` and markdown do not fire. Use a fine-grained personal access token limited to one private repository with only "Issues: read and write". Deleting an account keeps its feedback messages but clears their `user_id` and `email`.
+
+The web API has three tiers. Without login: 2 distinct cards per day, Černý rytíř only, no bulk search. With a verified account (free): 10 cards per day, Černý rytíř, Rishada and MTGSpot, bulk search of up to 10 distinct cards. Premium (3 USD/month through Stripe): 100 cards per day, all shops, bulk search of up to 100 cards; a shopping cart is planned (display only). A bulk search is the decklist optimizer and costs one unit of the same daily allowance as a card search, however many cards the list has. Shops outside the plan are dropped silently; if every explicitly requested shop is locked the API answers `402 plan_required`. The bulk list accepts several items per line (`;`, or `, ` before a digit), quantities such as `5x`, `5 ks`, `5krát`, and items without a quantity (1). Repeating a card or the same bulk list the same day, and card searches that return no offers, are free. See [`docs/billing.md`](docs/billing.md) for the rules, tiers, Stripe setup and local fake billing, and [`docs/web-search-contract.md`](docs/web-search-contract.md) for the `402` / `quota` response shapes. The MCP server is not limited.
 
 ### Database
 
@@ -720,7 +762,7 @@ The web app owns a database — required once auth (B1) and the credential vault
 # 1. Point the app at your database
 export CZ_MTG_DATABASE_URL="postgresql+asyncpg://user:pass@host/dbname"
 
-# 2. Apply migrations (creates the users table)
+# 2. Apply migrations (creates the users, quota and billing tables)
 alembic upgrade head
 
 # 3. Start the server
@@ -743,13 +785,16 @@ Server-side the middleware also checks the header against the session row's stor
 - Passwords are hashed with **argon2id** (library defaults — time_cost=2, memory_cost=64 MiB, parallelism=1). Plaintext never touches the DB or logs. Hashes are re-upgraded on successful login when argon2's recommended parameters move forward.
 - Emails are normalised to lowercase before storage AND lookup, so `Alice@Example.com` and `alice@example.com` can't both register.
 - The login endpoint returns a **single** generic 401 for both "unknown email" and "wrong password" — it is not a user-enumeration oracle.
-- Sessions are rotated on every successful login (the old session row is left untouched; explicit `POST /v1/auth/logout` revokes it).
+- Sessions are rotated on every successful login and signup: the caller's previous session row is deleted in the same transaction. Failed logins leave it untouched. Login runs one argon2 verification against a dummy hash for unknown emails, so timing does not reveal registration.
+- `GET /v1/auth/me` returns `{user_id, email, email_verified, has_password, google_linked, created_at}`.
+- `POST /v1/auth/password/forgot {email}` always answers 202 `{"sent": true}`; the link (`{CZ_MTG_PUBLIC_BASE_URL}/reset?token=...`) is mailed in a background task, and no new token or mail is issued while the user has a live one younger than 120 s. `POST /v1/auth/password/reset {token, password}` (CSRF-exempt, 200 `{"ok": true}`, 400 `invalid or expired token`) sets the password, marks the email verified, invalidates the user's other reset tokens and deletes all their sessions; it does not log in. `POST /v1/auth/password/change {current_password, new_password}` returns 204 (401 / 409 `password not set` / 400 `invalid current password`), revokes the user's other sessions and unused reset tokens.
+- `POST /v1/auth/account/delete {password}` erases the account and everything referencing it (sessions, tokens, OAuth identities); 204 with cookies cleared, 400 `invalid current password` when a password account omits or mistypes it (Google-only accounts need none).
 - A verification email is sent on signup; the user can re-trigger it via `POST /v1/auth/verify/request`. Tokens are single-use, short-lived (24h default — override with `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS`), and stored as SHA-256 hashes only.
 - Email verification is **not** a hard gate yet — accounts are usable right after signup, and `email_verified` just flips when the user clicks the link. Routes that should require verification will get explicit guards in a follow-up PR.
 
 ### Mail delivery
 
-The web app sends verification emails through a pluggable `Mailer` (`cz_mtg_compare.web.mailer`). The default is a `LoggingMailer` that writes the URL to the logger at INFO — good for dev, no SMTP setup needed. Production deployments swap in a real implementation by passing it to `create_app(mailer=...)`:
+The web app sends verification and password-reset emails through a pluggable `Mailer` (`cz_mtg_compare.web.mailer`). `mailer_from_env()` picks the built-in `SmtpMailer` (stdlib `smtplib`, 15 s timeout, plain-text Czech bodies) when `CZ_MTG_SMTP_HOST` and `CZ_MTG_SMTP_FROM` are set (see the Configuration reference for `CZ_MTG_SMTP_*`), otherwise a `LoggingMailer` that writes the URL to the logger at INFO, which is fine for dev. Another provider can be passed to `create_app(mailer=...)`; it needs `send_verification_email` and `send_password_reset_email`:
 
 ```python
 from cz_mtg_compare.web.app import create_app
@@ -898,6 +943,11 @@ src/cz_mtg_compare/
     auth_schemas.py    Pydantic request bodies for signup / login / verify.
     email_verification.py Token issue/consume + verification URL builder.
     rate_limit.py      Per-process sliding-window rate limits (CZ_MTG_RATE_*).
+    plans.py           Subscription tiers (limits, shops, prices, Stripe lookup keys).
+    quota.py           Daily search quota (check, search, charge) + /v1/quota.
+    billing.py         Entitlement, subscription sync, /v1/billing/* routes.
+    billing_provider.py Billing provider protocol + local dev fake.
+    stripe_client.py   Stripe REST provider (httpx, webhook signatures).
     mailer.py          Mailer protocol + LoggingMailer default.
     middleware.py      SessionLoader + CSRF middlewares.
     oauth_config.py    GoogleOAuthSettings (client id/secret/redirect URI).
@@ -911,7 +961,7 @@ src/cz_mtg_compare/
   models.py            Offer / Condition / SearchQuery / ShopId
   aggregator.py        async fan-out + per-shop timeouts + cache + get_adapter()
   optimizer.py         decklist optimization (multi-shop split + per-shop bundles)
-  decklist.py          Arena/MTGO text parser; ≤100 cards
+  decklist.py          Arena/MTGO + free-form bulk list parser; ≤100 cards
   scryfall.py          Scryfall lookup with throttle + disk cache
   credentials.py       env-var resolver with 1Password (`op://...`) support
   http_client.py       shared httpx.AsyncClient

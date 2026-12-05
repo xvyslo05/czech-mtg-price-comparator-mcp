@@ -15,7 +15,7 @@ from .. import fx
 from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
-from ..scryfall import API_BASE, ScryfallClient
+from ..scryfall import ScryfallClient
 from .base import ShopAdapter
 
 BASE = "https://www.magicstore.it"
@@ -82,7 +82,7 @@ class MagicStoreAdapter(ShopAdapter):
         return self._scryfall
 
     async def _known_names(self, query: SearchQuery) -> tuple[set[str], str]:
-        """Normalized English + Italian printed names for the queried card.
+        """Normalized English + printed names for the queried card.
 
         Returns (name keys, canonical English display name). Lookup failures
         degrade to the literal query name only: precision over recall.
@@ -96,8 +96,8 @@ class MagicStoreAdapter(ShopAdapter):
                 return keys, canonical
             canonical = info.name
             names = {canonical, *info.printed_names.values()}
-            names.update(await self._italian_printed_names(client, canonical))
-        except (httpx.HTTPError, ValueError) as exc:
+            names.update(await client.printed_names(canonical))
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             log.warning("magicstore: scryfall name lookup failed: %r", exc)
             return keys, canonical
         for name in names:
@@ -106,50 +106,6 @@ class MagicStoreAdapter(ShopAdapter):
                 keys.add(_norm_name(name.split("//", 1)[0]))
         keys.discard("")
         return keys, canonical
-
-    @staticmethod
-    async def _italian_printed_names(
-        client: ScryfallClient,
-        canonical: str,
-    ) -> list[str]:
-        # Reuses the Scryfall client's disk cache and throttle; the client has
-        # no multilingual lookup of its own (see report: proposed method).
-        path = client._cache_path("it-printed", canonical)  # noqa: SLF001
-        cached = client._read_cache(path)  # noqa: SLF001
-        if cached is not None:
-            return [n for n in cached.get("names", []) if isinstance(n, str)]
-        await client._throttle()  # noqa: SLF001
-        http = await get_client()
-        async with host_slot("api.scryfall.com"):
-            resp = await http.get(
-                f"{API_BASE}/cards/search",
-                params={
-                    "q": f'!"{canonical}" lang:it',
-                    "unique": "prints",
-                },
-                headers={"Accept": "application/json"},
-            )
-        if resp.status_code == 404:
-            names: list[str] = []
-        else:
-            resp.raise_for_status()
-            found: set[str] = set()
-            for card in resp.json().get("data") or []:
-                if card.get("lang") != "it":
-                    continue
-                if printed := card.get("printed_name"):
-                    found.add(printed)
-                faces = [
-                    f.get("printed_name")
-                    for f in card.get("card_faces") or []
-                    if isinstance(f, dict)
-                ]
-                if faces and all(faces):
-                    found.add(" // ".join(faces))
-                    found.add(faces[0])
-            names = sorted(found)
-        client._write_cache(path, {"names": names})  # noqa: SLF001
-        return names
 
     async def search(self, query: SearchQuery) -> list[Offer]:
         async def fetch() -> str:

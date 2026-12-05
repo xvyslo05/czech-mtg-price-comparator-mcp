@@ -59,11 +59,24 @@ class RateLimitMiddleware:
         # Match whole route paths, including optional trailing slashes, so
         # unrelated endpoints and preflight requests don't consume a budget.
         path = path.rstrip("/")
-        if method == "GET" and path in {"/v1/cards/search", "/v1/cards/compare", "/v1/cards/lookup", "/v1/cards/autocomplete"}:
+        if method == "GET" and path in {"/v1/cards/search", "/v1/cards/compare", "/v1/cards/lookup", "/v1/cards/autocomplete", "/v1/cards/prints"}:
             return "search", self.settings.search_per_minute
         if method == "POST" and path == "/v1/decklists/optimize":
             return "optimize", self.settings.optimize_per_minute
-        if method == "POST" and path in {"/v1/auth/login", "/v1/auth/signup", "/v1/auth/verify/request", "/v1/auth/verify/confirm"}:
+        if method == "POST" and path in {
+            "/v1/auth/login",
+            "/v1/auth/signup",
+            "/v1/auth/verify/request",
+            "/v1/auth/verify/confirm",
+            "/v1/auth/password/forgot",
+            "/v1/auth/password/reset",
+            "/v1/auth/password/change",
+            "/v1/auth/account/delete",
+            "/v1/billing/checkout",
+            "/v1/billing/checkout/confirm",
+            "/v1/billing/portal",
+            "/v1/feedback",
+        }:
             return "auth", self.settings.auth_per_minute
         return None
 

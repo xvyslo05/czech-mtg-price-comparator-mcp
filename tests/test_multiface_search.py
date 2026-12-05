@@ -85,15 +85,15 @@ async def test_unknown_card_falls_back_to_single_query(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_plain_name_makes_no_scryfall_call(tmp_path: Path):
+async def test_plain_name_adds_no_front_face_query(tmp_path: Path):
     shop = StubAdapter("tolarie", table={"lightning bolt": [make_offer("tolarie")]})
     service = _service(tmp_path, shop)
     with respx.mock(assert_all_called=False) as router:
         route = router.get(NAMED).mock(return_value=_card("x", "transform"))
         await service.compare_card("Lightning Bolt")
         await service.search_card("Lightning Bolt")
-    assert route.call_count == 0
-    assert shop.call_count == 1  # second call served by TTL cache
+    assert route.call_count == 1  # one exact lookup (name filter); second served by disk cache
+    assert shop.call_count == 1  # no front-face sub-query; second call served by TTL cache
 
 
 @pytest.mark.asyncio

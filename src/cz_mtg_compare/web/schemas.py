@@ -4,10 +4,13 @@ pydantic models (Offer, ShopStatus, DecklistOptimization) directly.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field, field_validator
 
-from ..models import ShopId
+from ..models import SearchResult, ShopId
 from ..optimizer import Strategy
+from ..scryfall import CardPrint
 
 
 class OptimizeDecklistRequest(BaseModel):
@@ -21,6 +24,10 @@ class OptimizeDecklistRequest(BaseModel):
 
 class AutocompleteResponse(BaseModel):
     suggestions: list[str] = Field(default_factory=list, max_length=10)
+
+
+class PrintsResponse(BaseModel):
+    prints: list[CardPrint] = Field(default_factory=list)
 
 
 class CompareCardRequest(BaseModel):
@@ -47,3 +54,28 @@ class CompareCardRequest(BaseModel):
             return None
         value = value.strip()
         return value or None
+
+
+class QuotaStatus(BaseModel):
+    """Daily card-search allowance of the caller (kind ``card``)."""
+
+    plan: str
+    authenticated: bool
+    email_verified: bool | None
+    limit: int | None
+    used: int
+    remaining: int | None
+    resets_at: datetime
+    # Allowed shop ids of the caller's plan; None = all shops.
+    shops: list[str] | None = None
+
+
+class CompareQuota(QuotaStatus):
+    charged: bool
+
+
+class CompareResponse(SearchResult):
+    """Web-layer compare result: the core ``SearchResult`` plus the quota
+    state after this request (``null`` when quota is disabled)."""
+
+    quota: CompareQuota | None = None

@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from typing import Any
 
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
 from .models import Offer, SearchQuery, SearchResult, ShopId, ShopStatus
+from .name_match import offer_matches
 from .optimizer import DecklistOptimization, DecklistOptimizer, Strategy
 from .scryfall import CardInfo, ScryfallClient
 
@@ -51,18 +53,16 @@ class CardCompareService:
         exclude_shops: list[ShopId] | None = None,
         include_non_playable: bool = False,
     ) -> list[Offer]:
-        query = SearchQuery(
-            name=name,
+        # An explicit empty list historically meant "all shops" on this path.
+        result = await self.compare_card(
+            name,
             edition=edition,
             in_stock_only=in_stock_only,
+            shops=shops or None,
+            exclude_shops=exclude_shops,
             include_non_playable=include_non_playable,
         )
-        return await self.aggregator.search(
-            query,
-            shops=shops,
-            exclude_shops=exclude_shops,
-            extra_names=await self._front_face_names(name),
-        )
+        return result.offers
 
     async def compare_card(
         self,
@@ -73,39 +73,65 @@ class CardCompareService:
         exclude_shops: list[ShopId] | None = None,
         include_non_playable: bool = False,
     ) -> SearchResult:
-        """Return offers plus query-scoped per-shop status for web clients."""
+        """Return offers plus query-scoped per-shop status for web clients.
+
+        When ``name`` is an exact Scryfall card name, offers whose shop name is
+        not that card (or a printed name of it) are dropped and the per-shop
+        counts and overall status recomputed; otherwise nothing is filtered.
+        """
         query = SearchQuery(
             name=name,
             edition=edition,
             in_stock_only=in_stock_only,
             include_non_playable=include_non_playable,
         )
-        return await self.aggregator.search_with_status(
-            query,
-            shops=shops,
-            exclude_shops=exclude_shops,
-            extra_names=await self._front_face_names(name),
-        )
-
-    async def _front_face_names(self, name: str) -> list[str]:
-        """Front-face name to query in addition to ``name``, or ``[]``.
-
-        Only names containing " // " trigger a Scryfall lookup; any Scryfall
-        failure falls back to the single full-name query.
-        """
-        if FACE_SEPARATOR not in name:
-            return []
+        resolving = asyncio.ensure_future(self._resolve_exact(name))
+        targets_task: asyncio.Future[list[str] | None] | None = None
         try:
-            card = await asyncio.wait_for(
+            extra_names: list[str] = []
+            if FACE_SEPARATOR in name:
+                card = await resolving
+                if card is not None and card.layout in FRONT_FACE_LAYOUTS:
+                    front = name.split(FACE_SEPARATOR, 1)[0].strip()
+                    extra_names = [front] if front else []
+            # Scryfall name lookups run alongside the shop searches.
+            targets_task = asyncio.ensure_future(self._name_targets(resolving))
+            result = await self.aggregator.search_with_status(
+                query,
+                shops=shops,
+                exclude_shops=exclude_shops,
+                extra_names=extra_names,
+            )
+            targets = await targets_task
+        finally:
+            resolving.cancel()
+            if targets_task is not None:
+                targets_task.cancel()
+        return result if targets is None else _filter_by_name(result, targets)
+
+    async def _resolve_exact(self, name: str) -> CardInfo | None:
+        """Exact Scryfall lookup bounded by ``SCRYFALL_LOOKUP_TIMEOUT_S``; ``None`` on failure."""
+        try:
+            return await asyncio.wait_for(
                 self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S
             )
         except Exception as exc:
-            log.warning("scryfall layout lookup failed: %s", type(exc).__name__)
-            return []
-        if card is None or card.layout not in FRONT_FACE_LAYOUTS:
-            return []
-        front = name.split(FACE_SEPARATOR, 1)[0].strip()
-        return [front] if front else []
+            log.warning("scryfall exact lookup failed, offers not name-filtered: %s", type(exc).__name__)
+            return None
+
+    async def _name_targets(self, resolving: asyncio.Future[CardInfo | None]) -> list[str] | None:
+        """Names an offer may carry for the resolved card, or ``None`` to skip filtering."""
+        card = await resolving
+        if card is None or not card.name:
+            return None
+        targets = {card.name, *card.printed_names.values()}
+        if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
+            targets.add(card.name.split(FACE_SEPARATOR, 1)[0].strip())
+        try:
+            targets |= await self.scryfall.printed_names(card.name)
+        except Exception as exc:
+            log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
+        return sorted(targets)
 
     def list_shops(self) -> list[ShopStatus]:
         return self.aggregator.status()
@@ -179,6 +205,25 @@ class CardCompareService:
                 "(check `list_shops`; the shop may be disabled via CZ_MTG_DISABLED_SHOPS)"
             )
         return adapter
+
+
+def _filter_by_name(result: SearchResult, targets: list[str]) -> SearchResult:
+    """Drop offers whose name is not a target; recompute counts and overall status.
+
+    Per-shop ``status`` only knows success/error, so a shop emptied by the
+    filter stays ``success`` with ``offer_count`` 0 (as for a shop with no
+    hits). Only an overall ``success`` can degrade, to ``no_results``.
+    """
+    offers = [o for o in result.offers if offer_matches(o.card_name, targets)]
+    counts = Counter(o.shop for o in offers)
+    shops = [
+        s if s.status == "error" else s.model_copy(update={"offer_count": counts[s.shop]})
+        for s in result.shops
+    ]
+    status = result.status
+    if status == "success" and not offers:
+        status = "no_results"
+    return result.model_copy(update={"offers": offers, "shops": shops, "status": status})
 
 
 def require_capability(adapter, feature: str) -> None:

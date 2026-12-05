@@ -76,8 +76,8 @@ def test_public_config_does_not_advertise_unconfigured_google_or_billing():
     with TestClient(app) as client:
         data = client.get("/v1/config").json()
     assert data["auth"]["google"] is False
-    assert data["billing"] == {"enabled": False}
-    assert data["search"]["free"] is True
+    assert data["billing"] == {"enabled": False, "provider": None}
+    assert data["search"] == {"free": True, "quota_enabled": False, "max_name_length": 120}
     assert "client_secret" not in str(data)
 
 
@@ -98,9 +98,11 @@ def test_profile_requires_session_and_returns_only_current_user(tmp_path):
         })
         assert created.status_code == 201
         profile = client.get("/v1/auth/me")
-        assert profile.json() == created.json()
+        assert {k: profile.json()[k] for k in created.json()} == created.json()
         assert profile.headers["cache-control"] == "no-store"
-        assert set(profile.json()) == {"email", "email_verified", "user_id"}
+        assert set(profile.json()) == {
+            "email", "email_verified", "user_id", "has_password", "google_linked", "created_at",
+        }
         csrf = client.get("/v1/auth/csrf").json()["csrf_token"]
         assert client.post("/v1/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 204
         assert client.get("/v1/auth/me").status_code == 401

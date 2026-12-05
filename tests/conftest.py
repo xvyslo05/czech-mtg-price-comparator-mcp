@@ -22,6 +22,38 @@ def _isolate_fx_cache(tmp_path, monkeypatch):
     _fx._reset_cache()  # noqa: SLF001
 
 
+class _OfflineScryfall:
+    """Default Scryfall client for services built without one: knows no card,
+    so name filtering stays off and tests never touch the network or the
+    developer's real Scryfall cache."""
+
+    async def resolve(self, name, *, exact=False):
+        return None
+
+    async def printed_names(self, name):
+        return set()
+
+
+@pytest.fixture(autouse=True)
+def _offline_default_scryfall(monkeypatch):
+    monkeypatch.setattr("cz_mtg_compare.service.ScryfallClient", _OfflineScryfall)
+
+
+@pytest.fixture(autouse=True)
+def _quota_and_billing_off_by_default(monkeypatch):
+    """Most web tests build ``create_app`` on the default tableless in-memory
+    DB and call search endpoints anonymously; quota/billing tests opt in via
+    explicit ``QuotaSettings(enabled=True, ...)`` and injected providers."""
+    monkeypatch.setenv("CZ_MTG_QUOTA_ENABLED", "false")
+    for name in (
+        "CZ_MTG_STRIPE_SECRET_KEY",
+        "CZ_MTG_STRIPE_WEBHOOK_SECRET",
+        "CZ_MTG_BILLING_DEV_FAKE",
+        "CZ_MTG_QUOTA_HASH_SECRET",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def fixtures_dir() -> Path:
     return FIXTURES

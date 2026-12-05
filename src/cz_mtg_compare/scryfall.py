@@ -19,6 +19,12 @@ API_BASE = "https://api.scryfall.com"
 # Scryfall asks API consumers to throttle to <= 10 rps. We sleep this many seconds
 # between API calls per process, in addition to the per-host concurrency cap.
 MIN_REQUEST_INTERVAL_S = 0.1
+PRINTED_NAMES_MAX_PAGES = 3
+PRINTED_NAMES_TIMEOUT_S = 8.0
+PRINTS_MAX_PAGES = 3
+PRINTS_TIMEOUT_S = 8.0
+# Unlike other cache entries, printings go stale when a card is reprinted.
+PRINTS_CACHE_TTL_S = 7 * 24 * 3600
 
 
 def _default_cache_dir() -> Path:
@@ -49,6 +55,39 @@ class CardInfo(BaseModel):
     scryfall_uri: str | None = None
     layout: str | None = None  # Scryfall layout: normal, split, transform, ...
     printed_names: dict[str, str] = {}  # locale_code -> printed_name when known
+
+
+class CardPrint(BaseModel):
+    """One printing of a card (one per set) for edition suggestions and images."""
+
+    set_code: str
+    set_name: str | None = None
+    collector_number: str | None = None
+    released_at: str | None = None
+    image_url: str | None = None
+    thumb_url: str | None = None
+
+
+def _to_card_print(payload: dict[str, Any]) -> CardPrint:
+    images = payload.get("image_uris")
+    if not isinstance(images, dict) or not images:
+        # Double-faced cards put images on each face.
+        faces = payload.get("card_faces") or []
+        images = (faces[0].get("image_uris") if faces and isinstance(faces[0], dict) else None) or {}
+    return CardPrint(
+        set_code=(payload.get("set") or "").upper(),
+        set_name=payload.get("set_name"),
+        collector_number=payload.get("collector_number"),
+        released_at=payload.get("released_at"),
+        image_url=images.get("normal"),
+        thumb_url=images.get("small"),
+    )
+
+
+def _collector_key(print_: CardPrint) -> tuple[float, str]:
+    """Sort key for collector numbers: numeric ones first, ascending ("113" < "332" < "113p")."""
+    number = print_.collector_number or ""
+    return (int(number) if number.isdecimal() else float("inf"), number)
 
 
 def _to_card_info(payload: dict[str, Any]) -> CardInfo:
@@ -88,7 +127,7 @@ def _to_card_info(payload: dict[str, Any]) -> CardInfo:
 class ScryfallClient:
     """Throttled Scryfall lookup with persistent on-disk JSON cache.
 
-    Cache entries do not expire: Scryfall card data rarely changes retroactively
+    Cache entries do not expire (except printings, see ``PRINTS_CACHE_TTL_S``): Scryfall card data rarely changes retroactively
     and the user can wipe the directory at `CZ_MTG_SCRYFALL_CACHE` (defaults to
     `~/.cache/cz-mtg-compare/scryfall/`) to force re-fetch.
     """
@@ -148,6 +187,107 @@ class ScryfallClient:
         payload = resp.json()
         self._write_cache(cache_path, payload)
         return _to_card_info(payload)
+
+    async def printed_names(self, name: str) -> set[str]:
+        """Printed names of the card ``name`` in every language, as listed on Scryfall.
+
+        Multi-face cards yield both the joined "A // B" and the front-face
+        printed name. Cached on disk and throttled like :meth:`resolve`; reads
+        at most ``PRINTED_NAMES_MAX_PAGES`` result pages within
+        ``PRINTED_NAMES_TIMEOUT_S`` seconds. Raises ``httpx.HTTPError`` or
+        ``TimeoutError`` on failure; failures are never cached.
+        """
+        path = self._cache_path("printed-names", name)
+        cached = self._read_cache(path)
+        if cached is not None:
+            return {n for n in cached.get("names", []) if isinstance(n, str)}
+        names = await asyncio.wait_for(self._fetch_printed_names(name), PRINTED_NAMES_TIMEOUT_S)
+        self._write_cache(path, {"names": sorted(names)})
+        return names
+
+    async def _fetch_printed_names(self, name: str) -> set[str]:
+        names: set[str] = set()
+        client = await get_client()
+        url: str | None = f"{API_BASE}/cards/search"
+        params: dict[str, str] | None = {"q": f'!"{name}" lang:any', "unique": "prints"}
+        for _ in range(PRINTED_NAMES_MAX_PAGES):
+            await self._throttle()
+            async with host_slot("api.scryfall.com"):
+                resp = await client.get(url, params=params, headers={"Accept": "application/json"})
+            if resp.status_code == 404:
+                break
+            resp.raise_for_status()
+            body = resp.json()
+            for card in body.get("data") or []:
+                if printed := card.get("printed_name"):
+                    names.add(printed)
+                faces = [
+                    f.get("printed_name")
+                    for f in card.get("card_faces") or []
+                    if isinstance(f, dict)
+                ]
+                if faces and all(faces):
+                    names.add(" // ".join(faces))
+                    names.add(faces[0])
+            url, params = body.get("next_page"), None
+            if not body.get("has_more") or not url:
+                break
+        return names
+
+    async def prints(self, name: str) -> list[CardPrint]:
+        """Paper printings of the card ``name``, newest first, one per set.
+
+        Cached on disk for ``PRINTS_CACHE_TTL_S`` (judged by the cache file's
+        mtime); an unknown card caches as an empty list. Reads at most
+        ``PRINTS_MAX_PAGES`` result pages within ``PRINTS_TIMEOUT_S`` seconds.
+        Raises ``httpx.HTTPError`` or ``TimeoutError`` on failure; failures are
+        never cached.
+        """
+        path = self._cache_path("prints", name)
+        try:
+            fresh = time.time() - path.stat().st_mtime < PRINTS_CACHE_TTL_S
+        except OSError:
+            fresh = False
+        cached = self._read_cache(path) if fresh else None
+        if cached is not None:
+            return [CardPrint(**p) for p in cached.get("prints", []) if isinstance(p, dict)]
+        found = await asyncio.wait_for(self._fetch_prints(name), PRINTS_TIMEOUT_S)
+        self._write_cache(path, {"prints": [p.model_dump() for p in found]})
+        return found
+
+    async def _fetch_prints(self, name: str) -> list[CardPrint]:
+        found: dict[str, CardPrint] = {}
+        client = await get_client()
+        url: str | None = f"{API_BASE}/cards/search"
+        params: dict[str, str] | None = {
+            "q": f'!"{name}" game:paper',
+            "unique": "prints",
+            "order": "released",
+            "dir": "desc",
+        }
+        for _ in range(PRINTS_MAX_PAGES):
+            await self._throttle()
+            async with host_slot("api.scryfall.com"):
+                resp = await client.get(url, params=params, headers={"Accept": "application/json"})
+            if resp.status_code == 404:
+                break
+            resp.raise_for_status()
+            body = resp.json()
+            for card in body.get("data") or []:
+                if not isinstance(card, dict):
+                    continue
+                print_ = _to_card_print(card)
+                if not print_.set_code:
+                    continue
+                # Variants (showcase, borderless, ...) carry higher collector
+                # numbers than the regular printing, so keep the lowest per set.
+                kept = found.get(print_.set_code)
+                if kept is None or _collector_key(print_) < _collector_key(kept):
+                    found[print_.set_code] = print_
+            url, params = body.get("next_page"), None
+            if not body.get("has_more") or not url:
+                break
+        return list(found.values())
 
     async def autocomplete(self, query: str, *, limit: int = 10) -> list[str]:
         """Card-name suggestions for a partial name; not cached on disk.

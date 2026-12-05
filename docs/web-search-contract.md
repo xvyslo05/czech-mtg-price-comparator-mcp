@@ -47,7 +47,9 @@ The top-level `status` is one of:
 - `no_shops`: no configured shops were selected (including explicit `shops=[]`).
 
 Per-shop `status` is `success` or `error`; `offer_count` counts offers that
-remain after the default non-playable-card filter. `duration_ms` measures that
+remain after the default non-playable-card filter and the exact-name filter
+(see below), so a shop whose offers were all filtered out is `success` with
+`offer_count` 0. `duration_ms` measures that
 shop's request including cache lookup. Error codes are stable public categories
 (`timeout` or `adapter_error`); public messages are generic and must not expose
 exception detail, credentials, tracebacks, or upstream URLs.
@@ -80,6 +82,25 @@ clients must tolerate unknown ISO country codes.
 credential-gated or environment-disabled adapters. It is not a health signal;
 query health belongs in each compare result.
 
+## Exact-name filtering
+
+Shops search by substring or fuzzy match, so compare (and `search_card`) look
+the requested `name` up on Scryfall (exact match, 5 s timeout, concurrently
+with the shop searches). When it is an exact card name, only offers whose
+`card_name` equals that card are returned; shop decorations are ignored:
+`(...)` / `[...]` groups anywhere and a trailing ` - ...` or ` | ...` tail
+(`Tundra (GD)` and `Tundra - Promo Pack` match `Tundra`, `Tundra Wolves` and
+`Zootopia - Tundratown` do not). Names are compared case-, diacritic- and
+whitespace-insensitively, with `/` and `//` treated alike. Accepted names are
+the canonical name, the front-face name for the layouts listed below, and the
+card's printed names in other languages (at most 3 Scryfall result pages,
+8 s). A shop emptied by the filter stays `success` with `offer_count` 0; the
+top-level `status` becomes `no_results` when nothing is left. If the name is
+not an exact card name (partial, misspelt) or Scryfall fails, nothing is
+filtered; if only the printed-names lookup fails, English names are used.
+`query.name` is unchanged. The filter checks names only, so a card of another
+game with an identical name is not detected.
+
 ## Multi-face card names
 
 Autocomplete returns full `Front // Back` names, but most shops list
@@ -92,8 +113,8 @@ split and aftermath cards are listed under the full name. When the requested
 shop with both the full name and the front-face name. Offers are merged and
 de-duplicated (same shop, url, shop_ref, edition, set_code, condition,
 language, foil and price). Split/aftermath layouts, unknown cards and any
-Scryfall failure use the single query with the name as sent; plain names never
-trigger a Scryfall call.
+Scryfall failure use the single query with the name as sent; plain names get no
+extra query (their exact lookup only feeds the name filter above).
 
 Each shop still has exactly one `shops[]` row: `offer_count` is the merged
 count, `duration_ms` the slowest sub-query, and `status` is `error` only if
@@ -115,3 +136,92 @@ return 502 `{"detail": "Autocomplete unavailable"}` without upstream detail.
 Results are not cached server-side. The endpoint shares the `search`
 rate-limit bucket with compare, search and lookup, so clients should debounce
 keystrokes and cache suggestions locally.
+
+## Card printings
+
+`GET /v1/cards/prints?name=<exact card name>` returns the paper printings of a
+card from Scryfall, one entry per set, newest release first:
+
+```json
+{"prints": [
+  {"set_code": "2X2", "set_name": "Double Masters 2022", "collector_number": "117",
+   "released_at": "2022-07-08",
+   "image_url": "https://cards.scryfall.io/normal/...jpg",
+   "thumb_url": "https://cards.scryfall.io/small/...jpg"}
+]}
+```
+
+`set_code` is upper-case. `image_url` / `thumb_url` are Scryfall's `normal` /
+`small` images (the front face for double-faced cards) and may be `null`, as
+may `released_at` and `collector_number`. When a set has several printings the
+one with the lowest collector number (the regular printing) is kept. `name` must be 1-200 characters (otherwise
+422); a blank name returns `{"prints": []}` without calling Scryfall, as does a
+card Scryfall does not know. Upstream failures or timeouts return 502
+`{"detail": "Prints unavailable"}` without upstream detail. Results (including
+the empty list) are cached on disk for 7 days; failures are never cached. The
+endpoint is not quota-charged and shares the `search` rate-limit bucket.
+
+## Daily search quota
+
+See [`billing.md`](billing.md) for tiers and configuration. When quota is
+enabled (`GET /v1/config` -> `search.quota_enabled: true`):
+
+- `GET /v1/cards/compare` adds a `quota` object (always present; `null` when
+  quota is disabled):
+
+  ```json
+  "quota": {"plan": "free", "authenticated": true, "email_verified": true,
+            "limit": 10, "used": 2, "remaining": 8,
+            "resets_at": "2026-12-01T23:00:00Z", "charged": true,
+            "shops": ["cernyrytir", "rishada", "mtgspot"]}
+  ```
+
+  `charged` is `false` for a free repeat (same card, same quota day) and for
+  results that were not charged. `plan` is `anonymous` (no login or unverified
+  email), `free` or `premium`; `email_verified` is `null` when not
+  authenticated; `resets_at` is the next local midnight in UTC; `shops` lists
+  the caller's allowed shop ids (`null` = all). Shop access: compare, search
+  and bulk search search only (requested shops, or all) intersected with
+  `shops`; locked shops are dropped silently. `shops` given, non-empty and
+  entirely locked answers `402 {"detail": "shop not available on this plan",
+  "code": "plan_required", "quota": {...}}` without searching or charging.
+- A search is charged only when it returned at least one offer. Repeating a
+  card the same day with other parameters (edition, stock toggle, shops) is
+  free, and `Front // Back` equals `Front`. A request the client aborted
+  (disconnected) before the server charged it is not charged (best effort).
+- When the allowance is used up, compare and `GET /v1/cards/search` answer
+  `402` without contacting any shop:
+
+  ```json
+  {"detail": "daily search limit reached", "code": "quota_exceeded",
+   "quota": {"plan": "anonymous", "authenticated": false, "email_verified": null,
+             "limit": 2, "used": 2, "remaining": 0, "resets_at": "2026-12-01T23:00:00Z",
+             "shops": ["cernyrytir"]}}
+  ```
+
+  (the 402 `quota` has no `charged`). The legacy `/v1/cards/search` list body
+  has no `quota` field.
+- `POST /v1/decklists/optimize` (bulk search): `401` without login,
+  `402 {"detail": "plan required", "code": "plan_required", "quota": {...}}`
+  on plans with no bulk searches, `402 {"detail": "bulk search too large for
+  this plan", "code": "bulk_too_large", "max_cards": N, "quota": {...}}` when
+  the list has more distinct card names than the plan allows (checked after
+  parsing, before the daily limit), `402` with `code: "quota_exceeded"` when
+  used up (`quota` is the unified daily counter shared with card searches).
+  One bulk search costs one unit of the same `daily_searches` budget; one unit
+  is one distinct card list; other strategy/shops on the same list is free. The list accepts several
+  items per line (`;`, or `,` followed by whitespace and a digit), quantities
+  `5`, `5x`, `5 x`, `5×`, `5ks`, `5 ks`, `5krát`, `5 krát` (case-insensitive)
+  and items without a quantity (count 1); `Jace, the Mind Sculptor` and
+  `Borrowing 100,000 Arrows` stay single names.
+- `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
+  `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:
+  `limit`/`used`/`remaining` mirror the unified counter, so card and bulk uses
+  both count; `max_cards` is the plan's cap per bulk search); `Cache-Control:
+  no-store`. With quota disabled `limit`, `remaining`, `max_cards` and `shops`
+  are `null`.
+- `GET /v1/account/searches?limit=50` (1-200, login required) lists charged
+  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at"}]}`,
+  newest first.
+- If the quota store is unavailable, searches fail closed with
+  `503 {"detail": "search temporarily unavailable"}`.
