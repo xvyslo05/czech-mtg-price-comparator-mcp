@@ -1,5 +1,7 @@
 # Project rules for Claude Code
 
+@AGENTS.md
+
 ## PRs must update README.md
 
 Every pull request that changes user-facing behaviour (new tool, new tool parameter, new env var, new strategy / flag, removed feature, changed default, changed response shape) MUST also update `README.md` in the same PR. This includes:

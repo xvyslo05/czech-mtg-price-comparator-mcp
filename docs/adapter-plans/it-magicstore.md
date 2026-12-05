@@ -274,3 +274,27 @@ deliberate *removal* of English name-filtering plus documenting the Italian-name
 optimizer limitation, (c) the out-of-stock `Valutazione` guard. Account features
 (login + cart) are a **separate follow-up PR**, roughly another 0.5 day once the
 `ms_sid` login form is reverse-engineered.
+
+## 2026-11-26 — Name filter fix (wrong cards returned)
+
+- Bug: §10.2 said "omit client-side name filtering; trust the server". The
+  server search is fuzzy: `q=Sol Ring` returns 18 rows incl. OFFERTA SOLENNE
+  (Solemn Offering, 6 CZK) which became the "cheapest Sol Ring". Rows expose
+  only the Italian name (`h3 a`), Italian set, rarity/number; no English name,
+  language flag or set code. Also `q=Lightning Bolt` returned the different card
+  `EMERITUS OF CONFLICT // LIGHTNING BOLT`.
+- Fix (`adapters/magicstore.py`): a row is kept only if its name (after
+  stripping `FOIL`, `- ...`, `(...)` variant decorations, accent/case/punctuation
+  folded) equals a known name of the queried card: English name (Scryfall
+  `resolve`, fuzzy) plus Italian printed names from Scryfall
+  `cards/search?q=!"<name>" lang:it&unique=prints` (cached on disk through the
+  client's cache, mode `it-printed`; DFC faces joined as `A // B` and front face
+  alone). Unresolvable name -> only a row equal to the literal English query
+  survives (e.g. `SOL RING`). Precision over recall.
+- `Offer.card_name` is now the English canonical name (the model has no field
+  for the shop's printed name); foil stays in `Offer.foil`.
+- Latency: the shop itself takes 3.5-9.6 s per search (290 KB HTML for Sol
+  Ring); that is the floor. Scryfall lookups and the FX lookup now run
+  concurrently with the shop request (previously FX was sequential). Shop read
+  timeout raised to 18 s (shared default 10 s timed out live on Sol Ring).
+- Fixture: `tests/fixtures/magicstore_sol_ring_search.html` (real capture).

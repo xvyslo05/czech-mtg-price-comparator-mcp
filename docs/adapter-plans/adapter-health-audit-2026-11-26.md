@@ -1,0 +1,31 @@
+# Adapter health audit, 2026-11-26
+
+Trigger: live all-shop "Lightning Bolt" (`in_stock_only=True`) returned `success` with zero offers
+from tolarie, blacklotus, rishada, untap, axionnow, jkentertainment. Each shop was run live for
+"Lightning Bolt" and "Sol Ring" (`in_stock_only` True/False) and compared against the shop's raw
+HTML/JSON fetched with curl (project User-Agent). At most ~15 requests per shop. No accounts, no cart.
+
+| Shop | Classification | Evidence | Action taken | Follow-up |
+|------|----------------|----------|--------------|-----------|
+| tolarie | BROKEN-PARSER | `/vyhledavani/?q=Lightning+Bolt` returns 200 (60 KB) with "Kusovky · 19": 19 `div.lrow` blocks (`.lrow__name`, `.lrow__set .mono`, `.lrv .cond`, `.lrv__stock`, `.lrv__price`, foil svg in `.lrv__foil`). The old `table.kusovky_search` no longer exists, so 0 rows matched. 3 variants are in stock (Emeritus of Conflict // Lightning Bolt, 75/175/75 Kc). | Added `_parse_lrow` in `adapters/tolarie.py` (legacy table path kept). New fixture `tests/fixtures/tolarie_lightning_bolt_2026-11-26.html`; test `test_lrow_layout_2026_11` in `tests/test_tolarie_adapter.py`. Live after: Bolt 3 in stock / 16 priced; Sol Ring 1 / 19. | Plain "Lightning Bolt" rows have no price when sold out (price cell empty) and are skipped. Cart code (`add_to_cart`) still reads `input[class*=js-add_to_cart_amount]`, which still exists in the new markup (shop_ref populated), but the cart POST endpoints were not re-verified. |
+| blacklotus | OK (genuinely sold out) | `/vyhledavani/?string=Lightning+Bolt` 200 (325 KB), 24 products: 12 Lightning Bolt rows, every one `data-micro-availability=".../OutOfStock"` with "Momentalne nedostupne". Only InStock row on the page is "Thunderbolt" (0.49 Kc). Sol Ring: 24 of 24 OutOfStock. Pages `strana-2..5` repeat the same set, so no hidden stock. | None to code. Fixture `blacklotus_lightning_bolt_2026-11-26.html`; test `test_all_bolts_out_of_stock_2026_11_26`. | Search returns at most ~24 distinct products; for very common cards (e.g. Sol Ring, 10+ printings) in-stock rows could be cut off. Not observed today. |
+| rishada | OK (genuinely sold out) | Search 200 (62 KB), "nalezeno 18 karet", every row's stock column is `0`. Sol Ring: 37 rows, all `0`. Parser is healthy: the existing Mountain fixture shows non-zero stock in the same anonymous layout, and the layout (`td.tbody`, 10 cells) is unchanged. | None to code. Fixture `rishada_lightning_bolt_2026-11-26.html`; test `test_all_bolts_zero_stock_2026_11_26`. | Out-of-stock rows carry `0 Kc` prices and are returned as offers with price 0 when `in_stock_only=False`. |
+| untap | BROKEN-PARSER (pagination truncation) | Search returns 101 results over 5 pages of 24 (`&page=N`); relevance order mixes sold-out and in-stock. Page 1 to 3: 0 in stock; page 4: 1 in stock ("Emeritus of Conflict // Lightning Bolt", 49 Kc). Adapter fetched only page 1. `resultsPerPage=48` works; `200` and `99999` redirect to an empty `/vyhledavani`. | `search()` in `adapters/untap.py` now follows `&page=N` links (max `_MAX_PAGES = 6`, one request per page). Fixtures `untap_lightning_bolt_page1_2026-11-26.html`, `untap_lightning_bolt_page4_2026-11-26.html`; tests `test_in_stock_row_on_later_page_2026_11_26`, `test_search_follows_pagination`. Live after: Bolt 1 in stock / 101; Sol Ring 4 / 134. | Common cards now cost up to 6 requests per search; consider `resultsPerPage=48` (3 requests) if latency matters. |
+| axionnow | BLOCKED (HTTP 429 on product JSON, silently swallowed) | `search/suggest.json` 200 (28 KB, 4 Bolt products). All 4 follow-up `/products/<handle>.js` calls through the project httpx client return `429` with body `{"errors":[{"message":"You have sent too many requests. Try again soon.","extensions":{"code":"TOO_MANY_REQUESTS"}}]}` (169 B), every run. Same handle via curl over HTTP/2 returned 200; curl forced to HTTP/1.1 returned 429. Not investigated further (no header or client tweaking to dodge the limiter). | None. Adapter's `asyncio.gather(..., return_exceptions=True)` plus `isinstance(group, list)` drops the `HTTPStatusError`, so the shop reports success with 0 offers. | Decide policy with the owner: surface 429 as an error, add `Retry-After` handling or a respectful backoff, or use fewer `.js` calls. Nothing was bypassed. |
+| jkentertainment | OK (shop no longer lists MTG singles) | `/search?search=Lightning+Bolt` 200 (138 KB): 'Zu "Lightning Bolt" wurde kein Produkt gefunden'. Counterspell, Llanowar Elves: same message (the repo's 2026 fixtures for Bolt and Counterspell had MTG items). Sol Ring: 7 hits, all Yu-Gi-Oh (`YGO Einzelkarten`). `/MTG-Einzelkarten/` now returns 404. The `onEventDataLayer` parser still works (Sol Ring page decodes 7 items). | None to code. Fixture `jkentertainment_lightning_bolt_2026-11-26.html`; test `test_no_mtg_singles_page_2026_11_26`. | Shop appears to have dropped MTG singles; consider disabling the adapter or re-checking in a few weeks. |
+
+## Silent-empty paths (flagged, not fixed)
+
+Adapters return `[]` when the layout is unrecognisable instead of raising. This is how the tolarie
+redesign went unnoticed.
+
+- `src/cz_mtg_compare/adapters/tolarie.py:101` `_parse`: no `div.lrow` and no table rows gives `[]` (no layout check).
+- `src/cz_mtg_compare/adapters/blacklotus.py:115,128`: no `div.p[data-micro=product]` gives `[]`.
+- `src/cz_mtg_compare/adapters/rishada.py:90,106`: no `tr` with 6+ `td.tbody` gives `[]`.
+- `src/cz_mtg_compare/adapters/untap.py:115,129`: no `article.product-miniature` gives `[]`.
+- `src/cz_mtg_compare/adapters/axionnow.py:81-88`: `gather(return_exceptions=True)` discards per-product exceptions (429 etc.), so failures become `[]`.
+- `src/cz_mtg_compare/adapters/axionnow.py:106,108-112,118`: empty or invalid suggest payload gives `[]`.
+- `src/cz_mtg_compare/adapters/axionnow.py:63,182-211`: missing handle or unparseable product JSON gives `[]`.
+- `src/cz_mtg_compare/adapters/jkentertainment.py:85,88,91,95`: missing `onEventDataLayer` or wrong event gives `[]`. Distinguishing "no results" (page says `wurde kein Produkt gefunden`) from "layout changed" is not attempted.
+
+Suggested pattern: raise a parse error when the page lacks any known results container or "no results" marker.

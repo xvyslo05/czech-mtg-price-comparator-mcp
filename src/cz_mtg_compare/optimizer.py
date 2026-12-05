@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import inspect
+from collections.abc import Awaitable, Callable
 from typing import Iterable, Literal
 
 from pydantic import BaseModel, Field
 
 from .aggregator import Aggregator
-from .decklist import DeckSection, DecklistEntry, parse_decklist
+from .decklist import DeckSection, DecklistEntry, DecklistParseResult, parse_decklist
 from .models import Condition, Offer, SearchQuery, ShopId
 
 log = logging.getLogger(__name__)
@@ -21,7 +23,26 @@ Strategy = Literal["cheapest", "fewest_shops"]
 # concurrency semaphore (3) at once, and most of them time out *waiting in
 # the queue* before they ever execute. Six concurrent cards × 4 shops = 24
 # requests in flight, comfortably under the per-host queue limit.
+# Override via the CZ_MTG_OPTIMIZE_CONCURRENCY env var.
 MAX_CONCURRENT_CARDS = 6
+OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
+
+
+def _max_concurrent_cards() -> int:
+    raw = os.environ.get(OPTIMIZE_CONCURRENCY_ENV)
+    if raw is None:
+        return MAX_CONCURRENT_CARDS
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError
+        return value
+    except ValueError as exc:
+        raise ValueError(f"{OPTIMIZE_CONCURRENCY_ENV} must be a positive integer") from exc
+
+
+# Called after each card finishes: (done, total, card_name, offer_count).
+ProgressCallback = Callable[[int, int, str, int], "None | Awaitable[None]"]
 
 # Hard cap on the number of distinct cards optimize() will search for in a
 # single call. Each unique card triggers up to one HTTP request per shop, so
@@ -173,9 +194,40 @@ def _pick_best(offers: Iterable[Offer]) -> Offer | None:
     return min(offers, key=_offer_score, default=None)
 
 
+def unique_decklist_entries(
+    decklist_text: str,
+) -> tuple[DecklistParseResult, list[DecklistEntry]]:
+    """Parse and dedupe a decklist (case-insensitive), enforcing the unique-card
+    cap. Raises ValueError on parse failure or when over the cap."""
+    parsed = parse_decklist(decklist_text)
+
+    # Sum quantities per unique (case-insensitive) card name; keep first-seen casing
+    # and section, plus aggregated quantity.
+    per_name: dict[str, DecklistEntry] = {}
+    for e in parsed.entries:
+        key = e.name.lower()
+        if key in per_name:
+            per_name[key] = per_name[key].model_copy(
+                update={"quantity": per_name[key].quantity + e.quantity}
+            )
+        else:
+            per_name[key] = e
+
+    unique_entries = list(per_name.values())
+    limit = _max_unique_cards()
+    if len(unique_entries) > limit:
+        raise ValueError(
+            f"decklist has {len(unique_entries)} unique cards, "
+            f"exceeds the {limit}-card search limit. "
+            f"Set {MAX_UNIQUE_CARDS_ENV} to override."
+        )
+    return parsed, unique_entries
+
+
 class DecklistOptimizer:
     def __init__(self, aggregator: Aggregator | None = None) -> None:
         self._aggregator = aggregator or Aggregator()
+        self._concurrency = _max_concurrent_cards()
 
     async def optimize(
         self,
@@ -185,36 +237,19 @@ class DecklistOptimizer:
         shops: Iterable[ShopId] | None = None,
         exclude_shops: Iterable[ShopId] | None = None,
         strategy: Strategy = "cheapest",
+        on_progress: ProgressCallback | None = None,
     ) -> DecklistOptimization:
-        parsed = parse_decklist(decklist_text)
-
-        # Sum quantities per unique (case-insensitive) card name; keep first-seen casing
-        # and section, plus aggregated quantity.
-        per_name: dict[str, DecklistEntry] = {}
-        for e in parsed.entries:
-            key = e.name.lower()
-            if key in per_name:
-                per_name[key] = per_name[key].model_copy(
-                    update={"quantity": per_name[key].quantity + e.quantity}
-                )
-            else:
-                per_name[key] = e
-
-        unique_entries = list(per_name.values())
-        limit = _max_unique_cards()
-        if len(unique_entries) > limit:
-            raise ValueError(
-                f"decklist has {len(unique_entries)} unique cards, "
-                f"exceeds the {limit}-card search limit. "
-                f"Set {MAX_UNIQUE_CARDS_ENV} to override."
-            )
+        parsed, unique_entries = unique_decklist_entries(decklist_text)
 
         # Fan out one aggregator.search() per unique card, capped by an outer
         # concurrency limit so the per-host queue inside the aggregator stays
         # short enough that individual requests don't time out waiting their turn.
-        sem = asyncio.Semaphore(MAX_CONCURRENT_CARDS)
+        sem = asyncio.Semaphore(self._concurrency)
+        total = len(unique_entries)
+        done = 0
 
         async def _search(entry: DecklistEntry) -> tuple[DecklistEntry, list[Offer]]:
+            nonlocal done
             async with sem:
                 offers = await self._aggregator.search(
                     SearchQuery(
@@ -225,9 +260,23 @@ class DecklistOptimizer:
                     shops=shops,
                     exclude_shops=exclude_shops,
                 )
+            if on_progress is not None:
+                done += 1
+                outcome = on_progress(done, total, entry.name, len(offers))
+                if inspect.isawaitable(outcome):
+                    await outcome
             return entry, offers
 
-        results = await asyncio.gather(*(_search(e) for e in unique_entries))
+        # Explicit tasks: if one search (or the callback) fails, or we are
+        # cancelled, gather alone leaves the siblings running.
+        tasks = [asyncio.create_task(_search(e)) for e in unique_entries]
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         baseline_picks: list[CardPick] = []
         for entry, offers in results:

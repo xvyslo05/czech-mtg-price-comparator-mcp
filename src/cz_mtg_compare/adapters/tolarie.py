@@ -76,13 +76,19 @@ class TolarieAdapter(ShopAdapter):
         tree = HTMLParser(html)
         rows = tree.css("table.kusovky_search tbody tr")
         offers: list[Offer] = []
+        # 2026-11 redesign: results are ``div.lrow`` blocks (one card, 1+ ``div.lrv``
+        # variants) instead of a table. Legacy table path kept for old fixtures.
+        parsed: list[Offer] = []
+        for lrow in tree.css("div.lrow"):
+            parsed.extend(self._parse_lrow(lrow, url))
+        for row in rows:
+            offer = self._parse_row(row, url)
+            if offer is not None:
+                parsed.append(offer)
         wanted = query.name.lower()
         edition_filter = (query.edition or "").lower().strip() or None
 
-        for row in rows:
-            offer = self._parse_row(row, url)
-            if offer is None:
-                continue
+        for offer in parsed:
             if wanted not in offer.card_name.lower():
                 continue
             if edition_filter and (
@@ -93,6 +99,56 @@ class TolarieAdapter(ShopAdapter):
                 continue
             offers.append(offer)
         return offers
+
+    def _parse_lrow(self, lrow: Node, url: str) -> list[Offer]:
+        name_node = lrow.css_first(".lrow__name")
+        if name_node is None:
+            return []
+        raw_name = " ".join(unescape(name_node.text(separator=" ", strip=True)).split())
+        if not raw_name:
+            return []
+        clean_name, foil_from_name, condition_from_name = strip_card_suffixes(raw_name)
+        set_node = lrow.css_first(".lrow__set .mono")
+        edition = " ".join(set_node.text(separator=" ", strip=True).split()) if set_node else None
+        out: list[Offer] = []
+        for var in lrow.css(".lrv"):
+            price_node = var.css_first(".lrv__price")
+            price_czk = parse_price_czk(price_node.text(strip=True)) if price_node else None
+            if price_czk is None:
+                continue
+            stock_node = var.css_first(".lrv__stock")
+            stock_qty = parse_stock_qty(stock_node.text(strip=True) if stock_node else "")
+            cond_node = var.css_first(".cond")
+            condition = normalize_condition(cond_node.text(strip=True) if cond_node else None)
+            if condition is Condition.UNKNOWN:
+                condition = condition_from_name
+            if condition is Condition.UNKNOWN:
+                condition = Condition.NM
+            foil_node = var.css_first(".lrv__foil")
+            foil = foil_from_name or (foil_node is not None and foil_node.css_first("svg") is not None)
+            lang_node = var.css_first("svg.lrv__uk")
+            language = lang_node.attributes.get("aria-label") if lang_node else None
+            shop_ref: str | None = None
+            cart_input = var.css_first("input[class*='js-add_to_cart_amount']")
+            if cart_input is not None:
+                match = _PRODUCT_ID_RE.search(cart_input.attributes.get("class") or "")
+                if match:
+                    shop_ref = match.group(1)
+            out.append(
+                Offer(
+                    shop="tolarie",
+                    card_name=clean_name,
+                    edition=edition,
+                    condition=condition,
+                    language=language,
+                    foil=bool(foil),
+                    price_czk=price_czk,
+                    stock_qty=stock_qty,
+                    url=url,
+                    shop_ref=shop_ref,
+                )
+            )
+        return out
 
     def _parse_row(self, row: Node, url: str) -> Offer | None:
         name_cell = row.css_first("td.td_name")

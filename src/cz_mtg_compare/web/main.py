@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
 
 def main() -> None:
@@ -38,6 +39,9 @@ def main() -> None:
         port=args.port,
         reload=args.reload,
         log_level=args.log_level,
+        # Only these peers may set the client address via X-Forwarded-For.
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("CZ_MTG_TRUSTED_PROXIES", "127.0.0.1"),
     )
 
 

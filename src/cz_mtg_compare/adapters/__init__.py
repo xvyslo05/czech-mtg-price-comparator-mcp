@@ -2,37 +2,47 @@ import logging
 import os
 
 from .base import ShopAdapter
+from .arcanainn import ArcanaInnAdapter
 from .axionnow import AxionNowAdapter
 from .bazaargames import BazaarGamesAdapter
 from .blacklotus import BlackLotusAdapter
 from .cardmarket import CardmarketAdapter, MkmCredentials
 from .cernyrytir import CernyRytirAdapter
+from .faraos import FaraosAdapter
 from .jkentertainment import JkEntertainmentAdapter
 from .magiccorporation import MagicCorporationAdapter
 from .magicmadhouse import MagicMadhouseAdapter
 from .magicstore import MagicStoreAdapter
+from .manaleak import ManaleakAdapter
 from .mtgspot import MtgspotAdapter
 from .najada import NajadaAdapter
+from .playin import PlayinAdapter
 from .rishada import RishadaAdapter
+from .threeforone import ThreeForOneAdapter
 from .tolarie import TolarieAdapter
 from .traderonline import TraderOnlineAdapter
 from .untap import UntapAdapter
 
 __all__ = [
     "ShopAdapter",
+    "ArcanaInnAdapter",
     "AxionNowAdapter",
     "BazaarGamesAdapter",
     "BlackLotusAdapter",
     "CardmarketAdapter",
     "CernyRytirAdapter",
+    "FaraosAdapter",
     "JkEntertainmentAdapter",
     "MagicCorporationAdapter",
     "MagicMadhouseAdapter",
     "MagicStoreAdapter",
+    "ManaleakAdapter",
     "MkmCredentials",
     "MtgspotAdapter",
     "NajadaAdapter",
+    "PlayinAdapter",
     "RishadaAdapter",
+    "ThreeForOneAdapter",
     "TolarieAdapter",
     "TraderOnlineAdapter",
     "UntapAdapter",
@@ -61,6 +71,10 @@ def build_default_adapters() -> list[ShopAdapter]:
     here so they never even get instantiated. Useful for users who have a
     standing reason to never query a particular shop.
     """
+    # Disabled by default since 2026-11-26 (adapters kept; re-enable by adding
+    # the line back): MagicMadhouseAdapter() - Cloudflare blocks the client's
+    # TLS fingerprint, every search errors; JkEntertainmentAdapter() - the shop
+    # dropped MTG singles.
     candidates: list[ShopAdapter] = [
         TolarieAdapter(),
         NajadaAdapter(),
@@ -71,10 +85,13 @@ def build_default_adapters() -> list[ShopAdapter]:
         AxionNowAdapter(),
         MtgspotAdapter(),
         MagicCorporationAdapter(),
-        JkEntertainmentAdapter(),
         TraderOnlineAdapter(),
-        MagicMadhouseAdapter(),
         MagicStoreAdapter(),
+        ArcanaInnAdapter(),
+        ThreeForOneAdapter(),
+        FaraosAdapter(),
+        ManaleakAdapter(),
+        PlayinAdapter(),
         BazaarGamesAdapter(
             shop_id="bazaarofmagic",
             base_url="https://www.bazaarofmagic.eu",

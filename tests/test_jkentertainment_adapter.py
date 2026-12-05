@@ -170,3 +170,14 @@ async def test_stock_qty_uses_aligned_dom_max(
     )
 
     assert any(offer.stock_qty > 1 for offer in offers)
+
+
+@pytest.mark.asyncio
+async def test_no_mtg_singles_page_2026_11_26(load_fixture, adapter: JkEntertainmentAdapter):
+    """Live capture: shop reports 'wurde kein Produkt gefunden'; /MTG-Einzelkarten/ is a 404 now."""
+    html = load_fixture("jkentertainment_lightning_bolt_2026-11-26.html")
+    assert "wurde kein Produkt gefunden" in html
+    for in_stock in (True, False):
+        assert await adapter.parse(
+            html, SearchQuery(name="Lightning Bolt", in_stock_only=in_stock)
+        ) == []

@@ -40,9 +40,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",  # 2.x renamed FastMCP (mcp.server.fastmcp)
     "httpx[http2]>=0.27",
-    "selectolax>=0.3.21",
+    "selectolax>=0.3.21,<1.0",  # 1.0 removed the Modest backend (selectolax.parser)
     "pydantic>=2.7",
     "tenacity>=8.2",
 ]
@@ -59,11 +59,13 @@ web = [
     "uvicorn[standard]>=0.27",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.29",
+    "aiosqlite>=0.19",
     "alembic>=1.13",
     "argon2-cffi>=23.1",
     "pydantic[email]>=2.7",
     "authlib>=1.3",
     "joserfc>=1.0",
+    "tzdata>=2024.1",
 ]
 dev = [
     "pytest>=8.0",
@@ -79,6 +81,7 @@ dev = [
     "pydantic[email]>=2.7",
     "authlib>=1.3",
     "joserfc>=1.0",
+    "tzdata>=2024.1",
 ]
 
 [project.scripts]

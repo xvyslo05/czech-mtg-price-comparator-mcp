@@ -1,5 +1,21 @@
 # Adapter plan: Playin / Magic Bazar (playin)
 
+## Follow-up verification (2026-11-26)
+
+No adapter has been implemented: the search API contract and an httpx live test
+remain unverified. This execution environment could not connect its DevTools tool
+because the configured Chrome profile was already in use, and direct workspace
+`curl` failed DNS resolution. The web reader could not open the query URL. These
+are environment/tool observations, not evidence that the site is unavailable.
+
+The web reader did retrieve the French detail page at
+`/fr/carte/2337/foudre`, identifying Foudre as Lightning Bolt, and its language
+switch links to `/en/carte/2337/foudre`. The English detail page shows edition,
+condition, language, EUR price and stock; this does not establish name-to-id
+search or httpx access. The [published terms, section 19.1](https://www.play-in.com/fr/articles/article/conditions-generales-de-vente),
+state restrictions on automated access and stock monitoring; this is relevant
+context for an eventual integration.
+
 Verdict: **MEDIUM-LOW to build today; MEDIUM-HIGH once the GraphQL search endpoint
 is captured.** Effort: **Medium (~1–1.5 days)** — but see the hard blocker in §3/§10
 first, because it changes *what* you build.
@@ -422,3 +438,73 @@ re-capture into `tests/fixtures/` with a realistic UA.)
 If the GraphQL endpoint capture fails or is auth-gated, the honest recommendation is
 **do not build now** — wait until a stable name→id path exists. The offer extraction
 is solved; the discovery layer is not.
+
+## 2026-11-26 search capture (supersedes the "no search route" blocker above)
+
+Captured with plain `curl` (both a Chrome UA and the project UA
+`cz-mtg-compare-mcp/0.1` returned 200; no cookies needed). The search is a
+**Next.js server action**, not Apollo GraphQL over HTTP: the search page's client
+component (chunk `3d43lwqvcvg1m.js`) calls
+`createServerReference("40e606700053d613cc7e46a4154d27c89761f0696d", ..., "fetchSearchResults")`.
+
+### Search request
+
+```
+POST https://www.play-in.com/en/recherche?q=Lightning+Bolt
+Next-Action: 40e606700053d613cc7e46a4154d27c89761f0696d
+Content-Type: text/plain;charset=UTF-8
+Accept: text/x-component
+
+[{"searchTerms":"Lightning Bolt","lang":"en","page":1,"filters":{"family":["1"],"searchType":["CARDS"]},"orderBy":[]}]
+```
+
+- Body arg shape comes from the bundle (`queryFn: ({page}) => fetchSearchResults({page, filters, orderBy})` merged with
+  `{searchTerms, lang}`); `filters` keys are the aggregation keys (`family` 1 = Magic, `searchType` CARDS|SEALED_PRODUCTS).
+- Response `200 text/x-component`, ~170 KB: line `0:` is the re-rendered page tree, line `1:` is the result JSON:
+  `{"items":[{"card":{"_id":2337,"transName":"Lightning Bolt","englishName":"Lightning Bolt","name":"Foudre","lowestPrice":3,"defaultVariation":{...}}}, ...],"totalCount":103,"itemsPerPage":50,"page":1,"nextPage":2,...}`.
+  Without the filters: `totalCount` 327 (all games, sealed/accessories included; `sealedProduct` items have `card: null`).
+- Pagination: `page` argument, 50 per page (`catalog.paginationInfos.lastPage`). Results are fuzzy/relevance ordered
+  ("Sol Ring" -> 422 hits, `Sol Ring` first, then Ringsight...). Adapter reads page 1 only.
+- Result items carry card id, names and `lowestPrice` only: **no stock, condition, language, foil**. Offers need the detail page.
+- Unknown action id -> `400` with header `x-nextjs-action-not-found: 1` and body `Invalid Server Action request.`
+  Ids are build-specific, so the adapter re-discovers the id by scanning chunks of `/en/recherche` for the
+  `fetchSearchResults` reference when it sees that response.
+
+### Detail page (offers)
+
+`GET https://www.play-in.com/en/carte/{card_id}/{slug}` -> 200, ~636 KB HTML (28 offers for card 2337). The slug is
+ignored (`/en/carte/2337/x` = 200; `/en/carte/2337` = 404), so `{slug}` is derived from `englishName`. Offers are
+`{"__typename":"CardProduct",...}` objects in the `self.__next_f.push` flight; the anchor + `JSONDecoder.raw_decode`
+approach works (brace matching not needed). Differences from the plan's sample above (EN locale):
+
+| Offer field | Source |
+|---|---|
+| name | `transName` (English on `/en/`) |
+| edition / code | `linkedEdition.transName` / `.codeName` (e.g. `2X2E`, `MSCE`, `PLIST`) |
+| condition | `cardData.declination.grading.name` (NOT `transName`): seen `Mint/Nmint`, `Exc`, `Played` |
+| language | `declination.lang.transName`: `English`, `French` |
+| foil | `declination.foil`: `""` non-foil, `"1"` foil |
+| price (EUR) | `sellPrice` (`discountedPrice`, `priceWithoutDiscount` equal when not discounted) |
+| stock | `quantity` |
+| ref | `_id` (per-offer line id, e.g. 430334) |
+| extra | `cardData.variation.transName` (e.g. "Extended Art"), `rarity.transName` |
+
+No collector number is exposed in these objects. The same CardProduct is not repeated in the flight (28 unique ids for 28
+anchors in the fixture), but the adapter dedups by `_id` anyway. Other `"$c1:..."` strings are flight references, not objects.
+
+### Implementation
+
+`src/cz_mtg_compare/adapters/playin.py` (`PlayinAdapter`, `shop_id="playin"`, EUR via `fx.rate_to_czk`, `price_native`/`currency="EUR"`):
+search action (page 1, Magic + CARDS) -> keep cards whose `englishName` contains the query (exact match first, max 4) ->
+fetch each `/en/carte/{id}/{slug}` concurrently -> parse. Fixtures: `tests/fixtures/playin_search_lightning_bolt.txt`
+(raw action response), `tests/fixtures/playin_card_2337_lightning_bolt.html`. Tests: `tests/test_playin_adapter.py`.
+Live check 2026-11-26: "Lightning Bolt" 31 offers (cheapest 3.00 EUR FCA NM EN qty 3), "Sol Ring" 45 offers (cheapest 2.00 EUR).
+
+### Risks
+
+- Server action id changes with each deploy; mitigated by re-discovery, but the discovery regex depends on the minified
+  `createServerReference(...,"fetchSearchResults")` shape.
+- RSC flight format is undocumented; parser fails soft (returns `[]`).
+- Terms of sale s.19.1 (see above) restrict automated access / stock monitoring: a policy decision for the project owner before enabling by default.
+- Detail pages are large (~600 KB each, up to 4 per search); Cloudflare throttled rapid recon earlier (522).
+- Condition scale has no LP tier; `Good` is mapped to GD (unobserved in captures).

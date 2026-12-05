@@ -138,3 +138,83 @@ async def test_scryfall_live_unknown_card_caches_negative(tmp_path: Path):
     assert cached.exists()
     import json as _j
     assert _j.loads(cached.read_text())["__not_found__"] is True
+
+
+SEARCH = "https://api.scryfall.com/cards/search"
+
+
+@pytest.mark.asyncio
+async def test_printed_names_collects_all_languages_and_faces(tmp_path: Path):
+    import httpx
+    import respx
+
+    client = ScryfallClient(cache_dir=tmp_path)
+    payload = {
+        "object": "list",
+        "has_more": False,
+        "data": [
+            {"lang": "de", "printed_name": "Blitzschlag"},
+            {"lang": "it", "printed_name": "Fulmine"},
+            {"lang": "en"},
+            {
+                "lang": "de",
+                "card_faces": [{"printed_name": "Wandler"}, {"printed_name": "Insekt"}],
+            },
+        ],
+    }
+    with respx.mock:
+        route = respx.get(SEARCH).mock(return_value=httpx.Response(200, json=payload))
+        names = await client.printed_names("Lightning Bolt")
+        again = await client.printed_names("Lightning Bolt")
+
+    assert names == {"Blitzschlag", "Fulmine", "Wandler // Insekt", "Wandler"}
+    assert again == names
+    assert route.call_count == 1  # second call served by disk cache
+    q = route.calls[0].request.url.params["q"]
+    assert "lang:any" in q and '"Lightning Bolt"' in q
+
+
+@pytest.mark.asyncio
+async def test_printed_names_follows_pages_up_to_cap(tmp_path: Path):
+    import httpx
+    import respx
+
+    client = ScryfallClient(cache_dir=tmp_path)
+    page2 = "https://api.scryfall.com/cards/search?page=2"
+
+    def page(n: int) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "has_more": True,
+                "next_page": page2,
+                "data": [{"lang": "de", "printed_name": f"Name{n}"}],
+            },
+        )
+
+    with respx.mock:
+        route = respx.get(SEARCH).mock(side_effect=[page(1), page(2), page(3), page(4)])
+        names = await client.printed_names("Lightning Bolt")
+
+    assert route.call_count == 3
+    assert names == {"Name1", "Name2", "Name3"}
+
+
+@pytest.mark.asyncio
+async def test_printed_names_404_is_empty_and_errors_not_cached(tmp_path: Path):
+    import httpx
+    import respx
+
+    client = ScryfallClient(cache_dir=tmp_path)
+    with respx.mock:
+        respx.get(SEARCH).mock(return_value=httpx.Response(404, json={}))
+        assert await client.printed_names("Nope") == set()
+
+    with respx.mock:
+        respx.get(SEARCH).mock(return_value=httpx.Response(500, json={}))
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.printed_names("Broken")
+        respx.get(SEARCH).mock(
+            return_value=httpx.Response(200, json={"data": [{"printed_name": "Ok"}]})
+        )
+        assert await client.printed_names("Broken") == {"Ok"}

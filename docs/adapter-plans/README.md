@@ -31,6 +31,25 @@ endpoint is captured via browser DevTools (the RSC parser already works on
 `/fr/carte/{id}` — 43 offers parsed with price/qty/foil/grading/lang). The blocker
 is name→id discovery, not extraction.
 
+### Added 2026-11-26
+
+Plans/contracts for shops built after the original survey, plus evidence docs.
+See the [health audit](adapter-health-audit-2026-11-26.md) for the live status
+of every shop that day.
+
+| Doc | Subject |
+|-----|---------|
+| [ro-arcana-inn.md](ro-arcana-inn.md) | Arcana Inn (RO, RON) - Shopify suggest, built |
+| [at-three-for-one.md](at-three-for-one.md) | Three for One Trading (AT, EUR) - Shopify, built; HTTP 429 rate limit |
+| [dk-faraos-cigarer.md](dk-faraos-cigarer.md) | Faraos Cigarer (DK, DKK) - JSON API, built |
+| [uk-manaleak.md](uk-manaleak.md) | Manaleak (UK, GBP) - OpenCart HTML, built |
+| [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built, **opt-in** via `CZ_MTG_ENABLE_PLAYIN=1` (terms s.19.1) |
+| [cz-cerny-rytir-update.md](cz-cerny-rytir-update.md) | Cerny rytir moved to a JSON API; login/cart disabled (Keycloak) |
+| [adapter-health-audit-2026-11-26.md](adapter-health-audit-2026-11-26.md) | Live health audit of existing adapters |
+| [europe-gap-survey-2026-11.md](europe-gap-survey-2026-11.md), [wave 2](europe-gap-survey-2026-11-wave2.md) | Gap surveys of further EU shops |
+
+Web API docs live one level up: [../web-search-contract.md](../web-search-contract.md), [../local-web.md](../local-web.md).
+
 ## Recommended build order
 
 1. **MTGSpot** and **Axion Now** — both are clean JSON, near-clones of `najada.py`,
@@ -80,10 +99,10 @@ exists, document the NM default rather than guessing.
 ## Not planned (from the survey)
 - **Tier 3 (anti-bot-walled, otherwise good) — DROPPED (decision 2026-07-23):**
   Distrito Zero 🇪🇸 & Fantasia Store 🇮🇹 (both PrestaShop — ideal if the Cloudflare/IP
-  block is solved), Chaos Cards 🇬🇧, Games Island 🇩🇪, Outpost 🇧🇪, Parkage 🇫🇷.
+  block is solved), Chaos Cards 🇬🇧 (evidence: [uk-chaos-cards.md](uk-chaos-cards.md)), Games Island 🇩🇪, Outpost 🇧🇪 (evidence: [be-outpost.md](be-outpost.md)), Parkage 🇫🇷.
   Out of scope for the httpx+selectolax stack; revisit only if a shop's protection
   changes (neither headless-browser nor proxy paths were approved).
 - **Tier 4 (no singles / wrong catalog):** Red Goblin, Gameology, Geek Hub, Cardhunter,
   Mazvigo, Kaissa, Efantasy, Warlock, Game Mania, Fox & Co, World's End.
 - **Unidentified:** Temple of Deceit 🇪🇸, Planszówki i Karcianki 🇵🇱, Sklep Goblin 🇵🇱.
-- **Better RO leads to investigate:** arcanainn.ro (~7,700 singles), shop.guildhall.ro.
+- **Better RO leads to investigate:** shop.guildhall.ro (arcanainn.ro is now built, see above).
