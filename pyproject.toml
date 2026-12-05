@@ -40,9 +40,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=1.2.0,<2",  # 2.x renamed FastMCP (mcp.server.fastmcp)
     "httpx[http2]>=0.27",
-    "selectolax>=0.3.21",
+    "selectolax>=0.3.21,<1.0",  # 1.0 removed the Modest backend (selectolax.parser)
     "pydantic>=2.7",
     "tenacity>=8.2",
 ]
