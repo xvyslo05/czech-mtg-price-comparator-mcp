@@ -9,6 +9,7 @@ What's here:
 - ``GET  /v1/cards/lookup``           — Scryfall card resolution
 - ``GET  /v1/cards/autocomplete``     — Scryfall card-name suggestions
 - ``GET  /v1/cards/prints``           — Scryfall printings of a card, one per set
+- ``POST /v1/decklists/check``        — verify card names of a decklist (never charged)
 - ``POST /v1/decklists/optimize``     — full decklist optimization (paid plans)
 - ``POST /v1/decklists/optimize/stream`` — same, streamed as NDJSON progress events
 - ``GET  /v1/quota``                  — caller's daily search allowance
@@ -46,6 +47,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 import anyio
@@ -66,7 +68,7 @@ from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
-from ..service import CardCompareService, default_service
+from ..service import CardCompareService, default_service, shop_listed_name
 from .auth_config import AuthCookieSettings
 from .account import delete_user_account
 from .billing import (
@@ -115,6 +117,9 @@ from .rate_limit import RateLimitMiddleware, RateLimitSettings
 from .schemas import (
     AutocompleteResponse,
     CompareResponse,
+    DecklistCheckEntry,
+    DecklistCheckRequest,
+    DecklistCheckResponse,
     OptimizeDecklistRequest,
     PrintsResponse,
 )
@@ -127,6 +132,13 @@ log = logging.getLogger(__name__)
 MAX_NAME_LENGTH = 120
 AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
+# Whole name check (batched lookups plus per-name fallbacks).
+CHECK_TIMEOUT_S = 45.0
+# Names per check that may use per-name Scryfall requests after the batch missed.
+CHECK_FALLBACK_BUDGET = 25
+# Scryfall's fuzzy match can return an unrelated card ("sol rng" -> "Oathsworn
+# Giant"); a suggestion must contain the typed name or be at least this similar.
+CHECK_SUGGESTION_MIN_RATIO = 0.7
 
 # Verified against when a login names an unknown or password-less account,
 # so those attempts cost the same argon2 work as a wrong password.
@@ -384,6 +396,66 @@ def create_app(
         return PrintsResponse(prints=prints)
 
     @app.post(
+        "/v1/decklists/check",
+        response_model=DecklistCheckResponse,
+        tags=["decklists"],
+    )
+    async def check_decklist(
+        payload: DecklistCheckRequest, request: Request
+    ) -> DecklistCheckResponse | JSONResponse:
+        """Verify card names against Scryfall. Same access as the bulk search
+        but never charges (``reserve`` writes nothing, ``charge`` is not called)."""
+        parsed, unique_entries = unique_decklist_entries(payload.decklist)
+        if quota.enabled:
+            # Same key as the search of this list, so a list already searched
+            # today passes; no ``cards=``: the search enforces the plan's cap.
+            key, _, _ = _decklist_quota_key(payload.decklist)
+            reservation = await quota.reserve(request, kind="decklist", key=key)
+            if isinstance(reservation, JSONResponse):
+                return reservation
+
+        async def lookup() -> list[DecklistCheckEntry]:
+            # Over-long names (pasted prose, URLs) are never sent to Scryfall.
+            lookups = [e for e in unique_entries if len(e.name) <= MAX_NAME_LENGTH]
+            exact = await svc.scryfall.exact_many([e.name for e in lookups])
+            # Only the first CHECK_FALLBACK_BUDGET collection misses (list order)
+            # get per-name requests; the rest pass unverified as "ok" so one
+            # caller cannot flood the shared Scryfall throttle.
+            budget = {
+                e.name.lower()
+                for e in [e for e in lookups if e.name.lower() not in exact][:CHECK_FALLBACK_BUDGET]
+            }
+
+            async def one(name: str, count: int) -> DecklistCheckEntry:
+                if len(name) > MAX_NAME_LENGTH:
+                    return DecklistCheckEntry(name=name, count=count, status="unknown")
+                card = exact.get(name.lower())
+                if card is None and name.lower() not in budget:
+                    return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
+                status = "ok"
+                card = card or await svc.scryfall.resolve(name, exact=True)
+                if card is None:
+                    status = "suggestion"
+                    card = await svc.scryfall.resolve(name, exact=False)
+                if card is None:
+                    return DecklistCheckEntry(name=name, count=count, status="unknown")
+                listed = shop_listed_name(card)
+                if status == "suggestion":
+                    typed, found = name.casefold(), listed.casefold()
+                    if typed not in found and SequenceMatcher(None, typed, found).ratio() < CHECK_SUGGESTION_MIN_RATIO:
+                        return DecklistCheckEntry(name=name, count=count, status="unknown")
+                return DecklistCheckEntry(name=name, count=count, status=status, card=listed)
+
+            return list(await asyncio.gather(*(one(e.name, e.quantity) for e in unique_entries)))
+
+        try:
+            entries = await asyncio.wait_for(lookup(), CHECK_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            log.warning("scryfall name check failed: %s", type(exc).__name__)
+            return JSONResponse(status_code=502, content={"detail": "Name check unavailable"})
+        return DecklistCheckResponse(entries=entries, unparsed=parsed.errors)
+
+    @app.post(
         "/v1/decklists/optimize",
         response_model=DecklistOptimization,
         tags=["decklists"],
@@ -405,7 +477,7 @@ def create_app(
             return await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
-        key, count, unique = _decklist_quota_key(payload)
+        key, count, unique = _decklist_quota_key(payload.decklist)
         gated = await quota.gate(
             request,
             kind="decklist",
@@ -419,9 +491,9 @@ def create_app(
         )
         return gated if isinstance(gated, JSONResponse) else gated.result
 
-    def _decklist_quota_key(payload: OptimizeDecklistRequest) -> tuple[str, int, int]:
+    def _decklist_quota_key(decklist: str) -> tuple[str, int, int]:
         """(quota key, entry count, distinct card count) of a decklist."""
-        entries = parse_decklist(payload.decklist).entries
+        entries = parse_decklist(decklist).entries
         lines = sorted(f"{e.quantity} {normalize_name(e.name)}" for e in entries)
         key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
         return key, len(entries), len({e.name.lower() for e in entries})
@@ -444,7 +516,7 @@ def create_app(
         label = ""
         shops = payload.shops
         if quota.enabled:
-            key, count, unique = _decklist_quota_key(payload)
+            key, count, unique = _decklist_quota_key(payload.decklist)
             label = f"Decklist ({count} karet)"
             reservation = await quota.reserve(
                 request,

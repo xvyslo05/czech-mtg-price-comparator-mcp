@@ -33,6 +33,14 @@ SCRYFALL_LOOKUP_TIMEOUT_S = 5.0
 FACE_SEPARATOR = " // "
 
 
+def shop_listed_name(card: CardInfo) -> str:
+    """The name shops list the card under: the front face for double-faced,
+    adventure and flip cards, the full "A // B" name otherwise."""
+    if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
+        return card.name.split(FACE_SEPARATOR, 1)[0].strip()
+    return card.name
+
+
 class CardCompareService:
     def __init__(
         self,

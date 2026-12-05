@@ -213,7 +213,7 @@ async def test_decklist_gating(tmp_path):
         r = await anon.post("/v1/decklists/optimize", json={"decklist": DECK})
         assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
         # invalid list: 400 before any auth/quota step
-        assert (await anon.post("/v1/decklists/optimize", json={"decklist": "200 Lightning Bolt"})).status_code == 400
+        assert (await anon.post("/v1/decklists/optimize", json={"decklist": "2000 Lightning Bolt"})).status_code == 400
 
         unverified, _ = await env.user("u@example.com", verified=False, ip="198.51.100.10")
         r = await unverified.post("/v1/decklists/optimize", json={"decklist": DECK})

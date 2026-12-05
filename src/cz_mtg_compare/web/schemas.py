@@ -5,6 +5,7 @@ pydantic models (Offer, ShopStatus, DecklistOptimization) directly.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -20,6 +21,22 @@ class OptimizeDecklistRequest(BaseModel):
     shops: list[ShopId] | None = None
     exclude_shops: list[ShopId] | None = None
     strategy: Strategy = "cheapest"
+
+
+class DecklistCheckRequest(BaseModel):
+    decklist: str = Field(min_length=1)
+
+
+class DecklistCheckEntry(BaseModel):
+    name: str  # as typed (first spelling of a merged card)
+    count: int
+    status: Literal["ok", "suggestion", "unknown"]
+    card: str | None = None  # canonical Scryfall name; None when unknown
+
+
+class DecklistCheckResponse(BaseModel):
+    entries: list[DecklistCheckEntry]
+    unparsed: list[str] = Field(default_factory=list)
 
 
 class AutocompleteResponse(BaseModel):

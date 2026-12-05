@@ -6,7 +6,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
-MAX_TOTAL_CARDS = 100  # Commander format limit; covers most casual decks.
+MAX_TOTAL_CARDS = 1000  # Generous sanity cap; the per-plan distinct-card cap bounds the cost.
 
 # Each item is `[<qty>[x| x|×|ks|krát]] <name>`; no quantity means 1. Set/collector
 # hints in parens are stripped because they vary by source — we only

@@ -100,3 +100,14 @@ async def test_stream_path_shares_optimize_limit(limiter):
     assert (await request(app, path, method="POST")).status_code == 200
     assert (await request(app, path, method="POST")).status_code == 429
     assert (await request(app, "/v1/decklists/optimize", method="POST")).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_check_path_has_its_own_bucket(limiter):
+    app, _ = limiter
+    path = "/v1/decklists/check"
+    assert (await request(app, path, method="POST")).status_code == 200
+    assert (await request(app, path, method="POST")).status_code == 429  # optimize_per_minute=1
+    # Neither the optimize nor the search budget was touched.
+    assert (await request(app, "/v1/decklists/optimize", method="POST")).status_code == 200
+    assert (await request(app, "/v1/cards/search")).status_code == 200

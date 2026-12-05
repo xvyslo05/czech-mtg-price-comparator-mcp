@@ -244,6 +244,44 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   Reverse proxies must not buffer the response; `X-Accel-Buffering: no` is set
   for nginx. Cards are searched `CZ_MTG_OPTIMIZE_CONCURRENCY` (default 6) at a
   time.
+- `POST /v1/decklists/check`: verify the card names of a bulk list before
+  searching. Body `{"decklist": "<text>"}` (same parser as optimize; the total is
+  capped at 1000 cards, the distinct-card cap `CZ_MTG_MAX_UNIQUE_CARDS` applies).
+  Same access as the bulk search: `401` for anonymous callers, `402`
+  `plan_required` without bulk rights, `400` for a parse error, `422`, `503`,
+  all sent as for the optimize endpoints. It is denied for budget or access
+  reasons exactly when the search of the same list would be: with the daily
+  budget used up, `402 quota_exceeded` unless that list was already searched
+  today (a free repeat passes). The plan's card cap (`bulk_too_large`) is not
+  checked here, the search enforces it. It never charges: no usage is recorded
+  and `/v1/quota` does not change. CSRF as for the other POSTs; rate limit
+  bucket `check` (own bucket, the `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` limit),
+  separate from `search` and `optimize`. Answer `200`:
+
+  ```json
+  {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring"}],
+   "unparsed": ["line 3: could not parse '(not a card)'"]}
+  ```
+
+  `entries` are the distinct cards in list order (merged case-insensitively as
+  in the optimizer, `name` is the first spelling, `count` the summed quantity).
+  `status` is `ok` (the name exists, `card` is the canonical Scryfall name),
+  `suggestion` (no exact match, Scryfall fuzzy found `card`) or `unknown`
+  (`card` is `null`). `card` is the name shops list the card under: the front
+  face for double-faced, adventure and flip cards, `A // B` for split cards.
+  A fuzzy match is only a `suggestion` when it contains the typed name or is
+  at least 70 % similar to it; an unrelated match (`sol rng` → `Oathsworn
+  Giant`) is `unknown`.
+  Names longer than 120 characters are `unknown` without any lookup. At most 25
+  names per request that the batch missed get per-name lookups (list order); the
+  remaining misses are returned as `ok` with `card` equal to the typed name
+  (unverified). `unparsed` holds the parser's messages (e.g.
+  `line 3: could not parse '...'`), not raw lines, the same strings as
+  `parser_errors` of the optimize result.
+  Lookup: the exact-name disk cache, then one Scryfall `cards/collection`
+  call per 75 names (hits are cached), then `cards/named` exact and fuzzy for
+  the rest. A Scryfall failure or the 45 s overall timeout returns
+  `502 {"detail": "Name check unavailable"}` without upstream detail.
 - `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
   `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:
   `limit`/`used`/`remaining` mirror the unified counter, so card and bulk uses

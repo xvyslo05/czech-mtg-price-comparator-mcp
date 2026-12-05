@@ -205,4 +205,4 @@ def test_annotations_and_sections_still_work_with_multiple_items():
 
 def test_total_limit_still_applies_across_items():
     with pytest.raises(ValueError):
-        parse_decklist("60 Island, 41 Swamp")
+        parse_decklist("600 Island, 401 Swamp")
