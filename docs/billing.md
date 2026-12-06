@@ -43,8 +43,23 @@ allowances as monthly Stripe subscriptions. The MCP server is not affected.
 The anonymous bucket is the client IP, HMAC-hashed with `CZ_MTG_QUOTA_HASH_SECRET`
 (IPv6 by its /64, IPv4-mapped IPv6 as IPv4); the raw address is never stored.
 Unverified accounts count as anonymous so throwaway accounts do not mint
-allowances. Anonymous rows older than yesterday are deleted at startup; user
-rows are kept as search history (`GET /v1/account/searches`).
+allowances. A maintenance pass runs at startup and every 24 hours: anonymous
+rows older than yesterday are deleted, and user rows are kept as search history
+(`GET /v1/account/searches`) for 90 days, then deleted (charging only ever looks
+at the current quota day, so the purge cannot change it). The same pass removes
+expired sessions and used or expired verification / reset tokens older than 7
+days.
+
+Ads after a search are planned (full without an account, shortened with an
+account, none on Premium) and are not shown during the beta. The plan field is
+`ads` (`full` / `short` / `none`) in `GET /v1/billing/plans`; no behaviour
+depends on it.
+
+Open beta: `CZ_MTG_BETA_FREE_PREMIUM=true` gives the `free` tier Premium's
+`daily_searches`, all shops and `bulk_max_cards` (the tier keeps its id, name,
+price and `ads`); `GET /v1/quota` and `GET /v1/billing/plans` report the raised
+values. `CZ_MTG_QUOTA_FREE_PER_DAY` / `CZ_MTG_QUOTA_FREE_SHOPS` still win when
+set. Anonymous and unverified callers are unchanged.
 
 `CZ_MTG_QUOTA_ENABLED=false` switches the whole feature off: no database
 access in the search path, no shop restriction, no bulk limits, `quota: null`
@@ -59,6 +74,7 @@ access in the search path, no shop restriction, no bulk limits, `quota: null`
 | `CZ_MTG_QUOTA_FREE_PER_DAY` | Verified free-account units per day: cards plus bulk lists | `10` |
 | `CZ_MTG_QUOTA_ANON_SHOPS` | Comma-separated shop ids open to anonymous callers (unknown id or empty list raises at startup) | `cernyrytir` |
 | `CZ_MTG_QUOTA_FREE_SHOPS` | Comma-separated shop ids open to verified free accounts (same validation) | `cernyrytir,rishada,mtgspot` |
+| `CZ_MTG_BETA_FREE_PREMIUM` | `true` raises the free tier to Premium limits (open beta, see below) | `false` |
 | `CZ_MTG_QUOTA_TZ` | IANA time zone that defines the quota day | `Europe/Prague` |
 | `CZ_MTG_QUOTA_HASH_SECRET` | Secret for hashing client IPs. **Required in production** (any long random string, identical on every worker); when unset a random per-process secret is used and anonymous quotas reset on restart and differ per worker | random |
 | `CZ_MTG_STRIPE_SECRET_KEY` | Stripe secret (or restricted) key | unset |

@@ -1,0 +1,59 @@
+"""Periodic housekeeping: retention of search history and expired rows.
+
+Runs once at startup and then every ``MAINTENANCE_INTERVAL_S`` from the app
+lifespan. The quota only ever reads rows of the current quota day, so
+deleting old rows cannot change what is charged."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import delete, or_
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..db.models import EmailVerificationToken, PasswordResetToken, SearchUsage, Session
+from .quota import QuotaService
+
+log = logging.getLogger(__name__)
+
+SEARCH_HISTORY_RETENTION_DAYS = 90
+TOKEN_RETENTION_DAYS = 7
+MAINTENANCE_INTERVAL_S = 24 * 60 * 60
+
+
+async def run_maintenance(factory, quota: QuotaService) -> None:
+    now = quota.clock()
+    today = now.astimezone(quota.settings.tz).date()
+    token_cutoff = now - timedelta(days=TOKEN_RETENTION_DAYS)
+    try:
+        async with factory() as db:
+            await db.execute(
+                delete(SearchUsage).where(
+                    SearchUsage.day < today - timedelta(days=SEARCH_HISTORY_RETENTION_DAYS)
+                )
+            )
+            await db.execute(delete(Session).where(Session.expires_at < now))
+            for token in (EmailVerificationToken, PasswordResetToken):
+                await db.execute(
+                    delete(token).where(
+                        token.created_at < token_cutoff,
+                        or_(token.used_at.is_not(None), token.expires_at < now),
+                    )
+                )
+            await db.commit()
+    except SQLAlchemyError as exc:
+        log.warning("maintenance skipped: %s", type(exc).__name__)
+    if quota.enabled:
+        await quota.cleanup_anonymous(factory)
+
+
+async def maintenance_loop(factory, quota: QuotaService) -> None:
+    """Run forever, one pass per interval; a failing pass is logged, never raised."""
+    while True:
+        await asyncio.sleep(MAINTENANCE_INTERVAL_S)
+        try:
+            await run_maintenance(factory, quota)
+        except Exception as exc:  # noqa: BLE001 — must never stop the loop
+            log.warning("maintenance failed: %s", type(exc).__name__)

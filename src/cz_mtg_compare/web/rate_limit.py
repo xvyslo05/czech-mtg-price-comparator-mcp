@@ -11,6 +11,8 @@ from typing import Callable
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .quota import canonical_ip
+
 
 @dataclass(frozen=True)
 class RateLimitSettings:
@@ -46,7 +48,8 @@ class RateLimitSettings:
 
 
 class RateLimitMiddleware:
-    """Limit by ASGI client address, never by untrusted forwarding headers."""
+    """Limit by ASGI client address (IPv6 collapsed to its /64, like the quota),
+    never by untrusted forwarding headers."""
 
     def __init__(self, app: ASGIApp, settings: RateLimitSettings | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -65,6 +68,13 @@ class RateLimitMiddleware:
             return "check", self.settings.optimize_per_minute
         if method == "POST" and path in {"/v1/decklists/optimize", "/v1/decklists/optimize/stream"}:
             return "optimize", self.settings.optimize_per_minute
+        # Both create a session row for a cookieless caller. The web client
+        # fetches a CSRF token before every write, so that route gets the
+        # roomier search limit in its own bucket.
+        if method == "GET" and path == "/v1/auth/csrf":
+            return "csrf", self.settings.search_per_minute
+        if method == "GET" and path == "/v1/auth/oauth/google/start":
+            return "auth", self.settings.auth_per_minute
         if method == "POST" and path in {
             "/v1/auth/login",
             "/v1/auth/signup",
@@ -92,7 +102,7 @@ class RateLimitMiddleware:
             return
         category, limit = bucket_type
         client = scope.get("client")
-        key = (category, client[0] if client else "unknown")
+        key = (category, canonical_ip(client[0]) if client else "unknown")
         now = self.clock()
         bucket = self._buckets.get(key)
         if bucket is None:

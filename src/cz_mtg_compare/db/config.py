@@ -1,7 +1,9 @@
 """Database configuration loaded from environment.
 
 The single source of truth for the connection URL. Production deployments
-set ``CZ_MTG_DATABASE_URL`` to a postgres DSN; tests default to in-memory
+set ``CZ_MTG_DATABASE_URL``: the production decision is SQLite on one VPS
+(``sqlite+aiosqlite:///...``; Postgres DSNs stay supported but are not
+verified); tests default to in-memory
 SQLite via ``aiosqlite`` so the suite stays hermetic.
 """
 
@@ -28,6 +30,6 @@ class DatabaseSettings:
     @classmethod
     def from_env(cls) -> DatabaseSettings:
         return cls(
-            url=os.environ.get(DATABASE_URL_ENV, _DEFAULT_URL),
+            url=os.environ.get(DATABASE_URL_ENV) or _DEFAULT_URL,
             echo=os.environ.get(DATABASE_ECHO_ENV, "").lower() in {"1", "true", "yes"},
         )

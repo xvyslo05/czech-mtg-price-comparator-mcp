@@ -12,13 +12,17 @@ Both are pure ASGI middlewares (not ``BaseHTTPMiddleware``): the latter wraps
 from __future__ import annotations
 
 import hmac
+import logging
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ..db.models import Session
 from .auth_config import AuthCookieSettings
 from .sessions import load_session
+
+log = logging.getLogger(__name__)
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -72,6 +76,21 @@ class SessionLoaderMiddleware:
                 async with factory() as db:
                     session = await load_session(db, self.settings, session_id)
                     if session is not None:
+                        # Commit first: expunging a dirty row would drop the
+                        # ``last_seen_at`` write (a no-op commit when the
+                        # throttle in ``load_session`` left it untouched).
+                        try:
+                            await db.commit()
+                        except Exception as exc:  # noqa: BLE001
+                            # Recording last_seen_at must never fail the
+                            # request (row deleted concurrently, lock timeout):
+                            # roll back and read the row as it is now.
+                            log.warning(
+                                "session touch failed: %s", type(exc).__name__
+                            )
+                            await db.rollback()
+                            session = await db.get(Session, session_id)
+                    if session is not None:
                         state["session"] = session
                         state["user_id"] = session.user_id
                         # Detach so subsequent DB writes in the request
@@ -79,7 +98,6 @@ class SessionLoaderMiddleware:
                         # session. We only need the data, not the
                         # SQLAlchemy identity here.
                         db.expunge(session)
-                        await db.commit()
         await self.app(scope, receive, send)
 
 

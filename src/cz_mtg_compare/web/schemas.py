@@ -14,8 +14,11 @@ from ..optimizer import Strategy
 from ..scryfall import CardPrint
 
 
+MAX_DECKLIST_LENGTH = 100_000
+
+
 class OptimizeDecklistRequest(BaseModel):
-    decklist: str = Field(min_length=1)
+    decklist: str = Field(min_length=1, max_length=MAX_DECKLIST_LENGTH)
     in_stock_only: bool = True
     include_non_playable: bool = False
     shops: list[ShopId] | None = None
@@ -24,7 +27,7 @@ class OptimizeDecklistRequest(BaseModel):
 
 
 class DecklistCheckRequest(BaseModel):
-    decklist: str = Field(min_length=1)
+    decklist: str = Field(min_length=1, max_length=MAX_DECKLIST_LENGTH)
 
 
 class DecklistCheckEntry(BaseModel):

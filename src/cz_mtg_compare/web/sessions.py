@@ -6,13 +6,15 @@ middlewares — both call into this module so the rules stay in one place.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import Session
 from .auth_config import AuthCookieSettings
+
+LAST_SEEN_INTERVAL = timedelta(seconds=60)
 
 
 async def create_session(
@@ -50,7 +52,12 @@ async def load_session(
         await db.delete(row)
         await db.flush()
         return None
-    row.last_seen_at = now
+    # Writing on every request would commit a row per call; once a minute is enough.
+    last_seen = row.last_seen_at
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if now - last_seen >= LAST_SEEN_INTERVAL:
+        row.last_seen_at = now
     return row
 
 

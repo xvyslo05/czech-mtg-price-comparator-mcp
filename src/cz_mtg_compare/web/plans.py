@@ -25,15 +25,18 @@ class Plan:
     bulk_max_cards: int = 0
     # Shopping cart (planned; display only for now).
     cart: bool = False
+    # Planned advertising after a search: "full" | "short" | "none".
+    # Not shown anywhere yet; no behaviour depends on it.
+    ads: str = "none"
 
 
 ANONYMOUS_SHOPS: tuple[str, ...] = ("cernyrytir",)
 FREE_SHOPS: tuple[str, ...] = ("cernyrytir", "rishada", "mtgspot")
 
-ANONYMOUS = Plan("anonymous", "Bez účtu", 2, 0, 0, "USD", None, ANONYMOUS_SHOPS, 0, False)
-FREE = Plan("free", "S účtem", 10, 1, 0, "USD", None, FREE_SHOPS, 10, False)
+ANONYMOUS = Plan("anonymous", "Bez účtu", 2, 0, 0, "USD", None, ANONYMOUS_SHOPS, 0, False, "full")
+FREE = Plan("free", "S účtem", 10, 1, 0, "USD", None, FREE_SHOPS, 10, False, "short")
 PREMIUM = Plan(
-    "premium", "Premium", 100, 5, 300, "USD", "cardtutor_premium_monthly", None, 100, True
+    "premium", "Premium", 100, 5, 300, "USD", "cardtutor_premium_monthly", None, 100, True, "none"
 )
 
 # Display order.

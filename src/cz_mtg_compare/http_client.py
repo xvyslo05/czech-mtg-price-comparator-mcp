@@ -4,9 +4,38 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import os
+from importlib import metadata
+
 import httpx
 
-USER_AGENT = "cz-mtg-compare-mcp/0.1 (+https://github.com/your-org/cz-mtg-compare-mcp)"
+from . import __version__
+
+_PACKAGE = "cz-mtg-compare-mcp"
+_FALLBACK_HOMEPAGE = "https://github.com/xvyslo05/czech-mtg-price-comparator"
+
+
+def build_user_agent() -> str:
+    """``CardTutor/<version> (+<contact>)``. The contact is ``CZ_MTG_CONTACT``
+    (URL or e-mail) or else the project homepage from ``pyproject.toml``. A
+    contact with control characters (CR/LF would break every request) is
+    ignored."""
+    try:
+        dist = metadata.distribution(_PACKAGE)
+        homepage = next(
+            (v.split(",", 1)[1].strip() for v in dist.metadata.get_all("Project-URL") or []
+             if v.startswith("Homepage,")),
+            _FALLBACK_HOMEPAGE,
+        )
+    except metadata.PackageNotFoundError:
+        homepage = _FALLBACK_HOMEPAGE
+    contact = os.environ.get("CZ_MTG_CONTACT", "").strip()
+    if not contact or any(ord(ch) < 32 or ord(ch) == 127 for ch in contact):
+        contact = homepage
+    return f"CardTutor/{__version__} (+{contact})"
+
+
+USER_AGENT = build_user_agent()
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 PER_HOST_CONCURRENCY = 3
 

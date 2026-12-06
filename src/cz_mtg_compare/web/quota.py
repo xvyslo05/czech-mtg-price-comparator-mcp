@@ -31,7 +31,7 @@ from ..models import ALL_SHOPS
 from ..name_match import normalize_name
 from .billing import entitled_plan
 from .client_ip import client_ip
-from .plans import ANONYMOUS, ANONYMOUS_SHOPS, FREE, FREE_SHOPS, Plan
+from .plans import ANONYMOUS, ANONYMOUS_SHOPS, FREE, FREE_SHOPS, PREMIUM, Plan
 from .schemas import CompareQuota, QuotaStatus
 
 log = logging.getLogger(__name__)
@@ -77,7 +77,9 @@ class QuotaSettings:
     anon_per_day: int = ANONYMOUS.daily_searches
     free_per_day: int = FREE.daily_searches
     anon_shops: tuple[str, ...] = ANONYMOUS_SHOPS
-    free_shops: tuple[str, ...] = FREE_SHOPS
+    free_shops: tuple[str, ...] | None = FREE_SHOPS  # None = every shop (beta)
+    free_bulk_max_cards: int = FREE.bulk_max_cards
+    beta_free_premium: bool = False
     tz: ZoneInfo = ZoneInfo("Europe/Prague")
     hash_secret: str = field(default_factory=lambda: secrets.token_hex(32))
 
@@ -85,7 +87,8 @@ class QuotaSettings:
         if min(self.anon_per_day, self.free_per_day) < 1:
             raise ValueError("quota limits must be positive")
         _validated_shops("CZ_MTG_QUOTA_ANON_SHOPS", self.anon_shops)
-        _validated_shops("CZ_MTG_QUOTA_FREE_SHOPS", self.free_shops)
+        if self.free_shops is not None:
+            _validated_shops("CZ_MTG_QUOTA_FREE_SHOPS", self.free_shops)
 
     @classmethod
     def from_env(cls) -> QuotaSettings:
@@ -97,6 +100,14 @@ class QuotaSettings:
             tz = ZoneInfo(tz_name)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("CZ_MTG_QUOTA_TZ must be an IANA time zone name") from exc
+        # Open beta: the free tier gets Premium limits; explicit env overrides still win.
+        beta = os.environ.get("CZ_MTG_BETA_FREE_PREMIUM", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+        free_plan = PREMIUM if beta else FREE
+        free_shops: tuple[str, ...] | None = free_plan.shops
+        if "CZ_MTG_QUOTA_FREE_SHOPS" in os.environ:
+            free_shops = _shops_env("CZ_MTG_QUOTA_FREE_SHOPS", FREE_SHOPS)
         secret = os.environ.get("CZ_MTG_QUOTA_HASH_SECRET")
         if not secret:
             secret = secrets.token_hex(32)
@@ -108,9 +119,11 @@ class QuotaSettings:
         return cls(
             enabled=enabled,
             anon_per_day=_positive_int_env("CZ_MTG_QUOTA_ANON_PER_DAY", ANONYMOUS.daily_searches),
-            free_per_day=_positive_int_env("CZ_MTG_QUOTA_FREE_PER_DAY", FREE.daily_searches),
+            free_per_day=_positive_int_env("CZ_MTG_QUOTA_FREE_PER_DAY", free_plan.daily_searches),
             anon_shops=_shops_env("CZ_MTG_QUOTA_ANON_SHOPS", ANONYMOUS_SHOPS),
-            free_shops=_shops_env("CZ_MTG_QUOTA_FREE_SHOPS", FREE_SHOPS),
+            free_shops=free_shops,
+            free_bulk_max_cards=free_plan.bulk_max_cards,
+            beta_free_premium=beta,
             tz=tz,
             hash_secret=secret,
         )
@@ -120,7 +133,12 @@ class QuotaSettings:
         if plan.id == ANONYMOUS.id:
             return replace(plan, daily_searches=self.anon_per_day, shops=self.anon_shops)
         if plan.id == FREE.id:
-            return replace(plan, daily_searches=self.free_per_day, shops=self.free_shops)
+            return replace(
+                plan,
+                daily_searches=self.free_per_day,
+                shops=self.free_shops,
+                bulk_max_cards=self.free_bulk_max_cards,
+            )
         return plan
 
 

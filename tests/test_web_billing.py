@@ -115,7 +115,7 @@ async def test_plans_public_and_never_calls_provider(tmp_path):
         assert [t["id"] for t in data["tiers"]] == ["anonymous", "free", "premium"]
         premium = data["tiers"][2]
         assert premium == {"id": "premium", "name": "Premium", "daily_searches": 100, "daily_decklists": 100,
-                           "bulk_max_cards": 100, "shops": None, "cart": True,
+                           "bulk_max_cards": 100, "shops": None, "cart": True, "ads": "none",
                            "price_cents": 300, "currency": "USD", "interval": "month", "purchasable": True}
         assert data["tiers"][0]["shops"] == ["cernyrytir"] and data["tiers"][0]["bulk_max_cards"] == 0
         assert data["tiers"][1]["shops"] == ["cernyrytir", "rishada", "mtgspot"]

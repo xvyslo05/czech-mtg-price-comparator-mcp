@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -33,6 +35,7 @@ def test_web_entry_point_passes_trusted_proxies(monkeypatch):
     from cz_mtg_compare.web.main import main
 
     monkeypatch.setattr(sys, "argv", ["cz-mtg-compare-web"])
+    monkeypatch.setenv("CZ_MTG_PUBLIC_BASE_URL", "http://127.0.0.1:8080")  # required to start
     with patch("uvicorn.run") as run:
         monkeypatch.delenv("CZ_MTG_TRUSTED_PROXIES", raising=False)
         main()
@@ -41,3 +44,21 @@ def test_web_entry_point_passes_trusted_proxies(monkeypatch):
         monkeypatch.setenv("CZ_MTG_TRUSTED_PROXIES", "10.0.0.0/8")
         main()
         assert run.call_args.kwargs["forwarded_allow_ips"] == "10.0.0.0/8"
+
+
+def test_web_entry_point_refuses_without_public_base_url(monkeypatch):
+    import sys
+    from unittest.mock import patch
+
+    from cz_mtg_compare.web.main import main
+
+    monkeypatch.setattr(sys, "argv", ["cz-mtg-compare-web"])
+    for value in (None, "  "):
+        if value is None:
+            monkeypatch.delenv("CZ_MTG_PUBLIC_BASE_URL", raising=False)
+        else:
+            monkeypatch.setenv("CZ_MTG_PUBLIC_BASE_URL", value)
+        with patch("uvicorn.run") as run, pytest.raises(SystemExit) as exc:
+            main()
+        assert "CZ_MTG_PUBLIC_BASE_URL" in str(exc.value) and "loopback" in str(exc.value)
+        run.assert_not_called()

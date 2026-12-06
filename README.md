@@ -516,7 +516,8 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_TOLARIE_USER` / `CZ_MTG_TOLARIE_PASS`       | Tolarie account credentials for login + cart | unset (login disabled for tolarie) |
 | `CZ_MTG_CERNYRYTIR_USER` / `CZ_MTG_CERNYRYTIR_PASS` | Černý rytíř account credentials. Currently unused: login/cart is disabled for cernyrytir | unset |
 | `CZ_MTG_RISHADA_USER` / `CZ_MTG_RISHADA_PASS`       | Rishada account credentials for login + cart | unset (login disabled for rishada) |
-| `CZ_MTG_DATABASE_URL`         | SQLAlchemy URL for the web app's database. Required for the upcoming auth / vault work (issue #9 → B/C). Example: `postgresql+asyncpg://user:pass@host/dbname`. The MCP server doesn't use this | `sqlite+aiosqlite:///:memory:` (dev / tests only) |
+| `CZ_MTG_DATABASE_URL`         | SQLAlchemy URL for the web app's database. Production runs SQLite on one VPS, e.g. `sqlite+aiosqlite:////var/lib/cardtutor/app.db` (WAL mode, 5 s busy timeout and `synchronous=NORMAL` are set on connect). Postgres (`postgresql+asyncpg://user:pass@host/dbname`) stays supported but is unverified. The MCP server doesn't use this. **Required in production** (see the startup guard below) | `sqlite+aiosqlite:///:memory:` (dev / tests only) |
+| `CZ_MTG_CONTACT`              | URL or e-mail put into the default `User-Agent` (`CardTutor/<version> (+<contact>)`) sent to shops and Scryfall (four adapters, `traderonline`, `magicmadhouse`, `bazaargames` and `magicstore`, send a browser `User-Agent` instead). A value with control characters is ignored | project homepage from `pyproject.toml` |
 | `CZ_MTG_DATABASE_ECHO`        | Log all SQL emitted by the web app's engine (debug) | `false` |
 | `CZ_MTG_SESSION_COOKIE_NAME`  | Cookie name carrying the opaque server-side session id           | `cz_session` |
 | `CZ_MTG_CSRF_COOKIE_NAME`     | Cookie name carrying the CSRF token (readable by JS by design)   | `cz_csrf` |
@@ -534,8 +535,8 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_SMTP_SECURITY`        | `starttls`, `ssl` (implicit TLS) or `none`; other values raise at startup | `starttls` |
 | `CZ_MTG_TRUSTED_PROXIES`      | `cz-mtg-compare-web` only: comma-separated IPs/CIDRs whose `X-Forwarded-For` is trusted for the client address (rate limits). Use `*` only if the app port is not publicly reachable; the proxy must overwrite the header | `127.0.0.1` |
 | `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail, Google's OAuth redirect URI and Stripe Checkout/Portal return URLs | `http://localhost:8080` |
-| `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete / prints. `POST /v1/decklists/check` has its own bucket with the `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` limit. Positive integer; invalid values raise at startup | `60` |
-| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / account delete / billing checkout and portal / feedback | `10` |
+| `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete / prints. `GET /v1/auth/csrf` (fetched before every write by the web client) has its own bucket with this limit. `POST /v1/decklists/check` has its own bucket with the `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` limit. Positive integer; invalid values raise at startup | `60` |
+| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / account delete / billing checkout and portal / feedback, plus the Google sign-in start route `GET /v1/auth/oauth/google/start` | `10` |
 | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit for `/v1/decklists/optimize` | `3` |
 | `CZ_MTG_RATE_MAX_KEYS`        | Web API: max distinct client keys tracked by the limiter; when full, new keys get `429` until one expires | `10000` |
 | `CZ_MTG_QUOTA_ENABLED`        | Web API: daily search quota master switch (`false`/`0`/`no`/`off` disable; then no quota, no shop restriction, bulk searches open to all) | `true` |
@@ -543,6 +544,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_QUOTA_FREE_PER_DAY`   | Web API: units per day (distinct cards plus distinct bulk lists) for logged-in, email-verified free accounts | `10` |
 | `CZ_MTG_QUOTA_ANON_SHOPS`     | Web API: comma-separated shop ids anonymous callers may search (unknown id or empty list raises at startup) | `cernyrytir` |
 | `CZ_MTG_QUOTA_FREE_SHOPS`     | Web API: comma-separated shop ids verified free accounts may search (same validation) | `cernyrytir,rishada,mtgspot` |
+| `CZ_MTG_BETA_FREE_PREMIUM`    | Web API, open beta switch (`true`/`false`): verified free accounts get Premium's `daily_searches`, all shops and `bulk_max_cards`; the tier stays `free` (name, price, `ads` unchanged). `CZ_MTG_QUOTA_FREE_PER_DAY` / `CZ_MTG_QUOTA_FREE_SHOPS` still win when set. Anonymous and unverified callers are unchanged. `GET /v1/config` reports it as `beta` | `false` |
 | `CZ_MTG_QUOTA_TZ`             | Web API: IANA time zone defining the quota day (reset at local midnight) | `Europe/Prague` |
 | `CZ_MTG_QUOTA_HASH_SECRET`    | Web API: secret for HMAC-hashing client IPs in anonymous quotas. Required in production (any long random string, same on all workers); unset = random per process | random |
 | `CZ_MTG_FEEDBACK_GITHUB_TOKEN` | Web API: GitHub token used to mirror feedback as issues (never logged). The mirror runs only when this and the repo are both set | unset |
@@ -703,7 +705,8 @@ A FastAPI surface ships alongside the MCP server for the upcoming web-app work t
 
 ```bash
 pip install "cz-mtg-compare-mcp[web]"
-cz-mtg-compare-web --host 0.0.0.0 --port 8080
+export CZ_MTG_PUBLIC_BASE_URL=http://127.0.0.1:8080   # required; a loopback URL for local work
+cz-mtg-compare-web --host 127.0.0.1 --port 8080
 # OpenAPI docs at http://localhost:8080/docs
 ```
 
@@ -754,7 +757,7 @@ The MCP server (`cz-mtg-compare-mcp`) and the HTTP server (`cz-mtg-compare-web`)
 
 Feedback (`POST /v1/feedback`) is stored in the app database first (table `feedback`: category, message, optional e-mail and page, the user id when logged in; no IP address or user agent). When `CZ_MTG_FEEDBACK_GITHUB_TOKEN` and `CZ_MTG_FEEDBACK_GITHUB_REPO` are both set, a background task also opens a GitHub issue labelled `feedback` and stores its URL on the row; GitHub is only an optional mirror. At most 200 feedback rows are accepted per UTC day (further ones get `429`) and at most the first 20 of the day are mirrored; feedback over the issue cap stays in the database only. A GitHub failure is logged without failing the request. The issue never contains the e-mail address or user id, and the message sits inside a fenced code block so `@mentions` and markdown do not fire. Use a fine-grained personal access token limited to one private repository with only "Issues: read and write". Deleting an account keeps its feedback messages but clears their `user_id` and `email`.
 
-The web API has three tiers. Without login: 2 distinct cards per day, Černý rytíř only, no bulk search. With a verified account (free): 10 cards per day, Černý rytíř, Rishada and MTGSpot, bulk search of up to 10 distinct cards. Premium (3 USD/month through Stripe): 100 cards per day, all shops, bulk search of up to 100 cards; a shopping cart is planned (display only). A bulk search is the decklist optimizer and costs one unit of the same daily allowance as a card search, however many cards the list has. Shops outside the plan are dropped silently; if every explicitly requested shop is locked the API answers `402 plan_required`. The bulk list accepts several items per line (`;`, or `, ` before a digit), quantities such as `5x`, `5 ks`, `5krát`, and items without a quantity (1). `POST /v1/decklists/check` verifies the card names of a bulk list against Scryfall (suggestions for typos, unknown names flagged) with the same access as the bulk search and never costs a unit. Repeating a card or the same bulk list the same day, and card searches that return no offers, are free. See [`docs/billing.md`](docs/billing.md) for the rules, tiers, Stripe setup and local fake billing, and [`docs/web-search-contract.md`](docs/web-search-contract.md) for the `402` / `quota` response shapes. The MCP server is not limited.
+The web API has three tiers. Without login: 2 distinct cards per day, Černý rytíř only, no bulk search. With a verified account (free): 10 cards per day, Černý rytíř, Rishada and MTGSpot, bulk search of up to 10 distinct cards. Premium (3 USD/month through Stripe): 100 cards per day, all shops, bulk search of up to 100 cards; a shopping cart is planned (display only). Ads after a search are planned (full without an account, shortened with an account, none on Premium; exposed as `ads` per tier in `GET /v1/billing/plans`) and are not shown during the beta. During the open beta `CZ_MTG_BETA_FREE_PREMIUM=true` gives verified free accounts the Premium limits. A decklist (`decklist` field of the optimize, stream and check requests) may be at most 100,000 characters (`422` above). A bulk search is the decklist optimizer and costs one unit of the same daily allowance as a card search, however many cards the list has. Shops outside the plan are dropped silently; if every explicitly requested shop is locked the API answers `402 plan_required`. The bulk list accepts several items per line (`;`, or `, ` before a digit), quantities such as `5x`, `5 ks`, `5krát`, and items without a quantity (1). `POST /v1/decklists/check` verifies the card names of a bulk list against Scryfall (suggestions for typos, unknown names flagged) with the same access as the bulk search and never costs a unit. Repeating a card or the same bulk list the same day, and card searches that return no offers, are free. See [`docs/billing.md`](docs/billing.md) for the rules, tiers, Stripe setup and local fake billing, and [`docs/web-search-contract.md`](docs/web-search-contract.md) for the `402` / `quota` response shapes. The MCP server is not limited.
 
 ### Database
 
@@ -762,16 +765,20 @@ The web app owns a database — required once auth (B1) and the credential vault
 
 ```bash
 # 1. Point the app at your database
-export CZ_MTG_DATABASE_URL="postgresql+asyncpg://user:pass@host/dbname"
+export CZ_MTG_DATABASE_URL="sqlite+aiosqlite:////var/lib/cardtutor/app.db"   # Postgres is supported but unverified
 
 # 2. Apply migrations (creates the users, quota and billing tables)
 alembic upgrade head
 
 # 3. Start the server
-cz-mtg-compare-web --host 0.0.0.0 --port 8080
+cz-mtg-compare-web --host 127.0.0.1 --port 8080   # behind a reverse proxy; see docs/production.md
 ```
 
 Without `CZ_MTG_DATABASE_URL` the engine falls back to in-memory SQLite — fine for poking around, not for anything persistent. The MCP server does not use this DB at all; only the HTTP / web surface does.
+
+**Startup guard.** When `CZ_MTG_PUBLIC_BASE_URL` names a non-loopback host the app is treated as production (a value that is set but not an http(s) URL with a host, such as `cardtutor.cz`, is an error; the `cz-mtg-compare-web` script refuses to start when it is unset, use a loopback URL for local work) and refuses to start (`RuntimeError` naming every missing item) unless: `CZ_MTG_DATABASE_URL` is set and not in-memory (`sqlite+aiosqlite://` counts as in-memory); SMTP is configured (`CZ_MTG_SMTP_HOST` + `CZ_MTG_SMTP_FROM`, otherwise mails and their tokens would only be logged); `CZ_MTG_QUOTA_HASH_SECRET` is set while the quota is enabled; and `CZ_MTG_COOKIE_SECURE` is not `false`. Loopback or unset base URLs, and objects injected into `create_app`, are never checked. See [`docs/production.md`](docs/production.md) for the operator checklist.
+
+**Retention.** At startup and then every 24 hours the app deletes search history (`search_usage` rows) older than 90 days, anonymous quota rows older than yesterday, expired sessions, and used or expired verification / reset tokens older than 7 days.
 
 ### CSRF
 
@@ -791,7 +798,7 @@ Server-side the middleware also checks the header against the session row's stor
 - `GET /v1/auth/me` returns `{user_id, email, email_verified, has_password, google_linked, created_at}`.
 - `POST /v1/auth/password/forgot {email}` always answers 202 `{"sent": true}`; the link (`{CZ_MTG_PUBLIC_BASE_URL}/reset?token=...`) is mailed in a background task, and no new token or mail is issued while the user has a live one younger than 120 s. `POST /v1/auth/password/reset {token, password}` (CSRF-exempt, 200 `{"ok": true}`, 400 `invalid or expired token`) sets the password, marks the email verified, invalidates the user's other reset tokens and deletes all their sessions; it does not log in. `POST /v1/auth/password/change {current_password, new_password}` returns 204 (401 / 409 `password not set` / 400 `invalid current password`), revokes the user's other sessions and unused reset tokens.
 - `POST /v1/auth/account/delete {password}` erases the account and everything referencing it (sessions, tokens, OAuth identities); 204 with cookies cleared, 400 `invalid current password` when a password account omits or mistypes it (Google-only accounts need none).
-- A verification email is sent on signup; the user can re-trigger it via `POST /v1/auth/verify/request`. Tokens are single-use, short-lived (24h default — override with `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS`), and stored as SHA-256 hashes only.
+- A verification email is sent on signup; the user can re-trigger it via `POST /v1/auth/verify/request`, which sends at most one mail per 120 seconds and 5 per rolling 24 hours per user (a throttled call answers 202 `{"sent": true}` exactly like a successful one, without a new token or mail). Tokens are single-use, short-lived (24h default — override with `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS`), and stored as SHA-256 hashes only.
 - Email verification is **not** a hard gate yet — accounts are usable right after signup, and `email_verified` just flips when the user clicks the link. Routes that should require verification will get explicit guards in a follow-up PR.
 
 ### Mail delivery

@@ -161,9 +161,25 @@ card Scryfall does not know. Upstream failures or timeouts return 502
 the empty list) are cached on disk for 7 days; failures are never cached. The
 endpoint is not quota-charged and shares the `search` rate-limit bucket.
 
+## Public config
+
+`GET /v1/config` returns feature availability, never secrets: `beta` (boolean,
+true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
+bar from it), `auth`, `feedback`, `billing` and `search`
+(`free`, `quota_enabled`, `max_name_length`).
+
+## Request limits
+
+The `decklist` field of `POST /v1/decklists/optimize`, `.../optimize/stream` and
+`.../check` may be at most 100,000 characters; longer bodies answer `422`.
+`POST /v1/auth/verify/request` sends at most one mail per 120 seconds and 5 per
+rolling 24 hours per user; a throttled call answers `202 {"sent": true}` like a
+successful one but issues no token and sends no mail.
+
 ## Daily search quota
 
-See [`billing.md`](billing.md) for tiers and configuration. When quota is
+See [`billing.md`](billing.md) for tiers and configuration (search history is
+deleted after 90 days). When quota is
 enabled (`GET /v1/config` -> `search.quota_enabled: true`):
 
 - `GET /v1/cards/compare` adds a `quota` object (always present; `null` when

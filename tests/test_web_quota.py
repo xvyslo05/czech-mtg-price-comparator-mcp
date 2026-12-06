@@ -626,3 +626,67 @@ async def test_quota_disabled_has_no_shop_restriction(tmp_path):
         assert r.status_code == 200 and [s["shop"] for s in r.json()["shops"]] == ["najada"]
         big = "\n".join(f"1 Card {i}" for i in range(30))
         assert (await c.post(OPTIMIZE, json={"decklist": big})).status_code == 200
+
+
+# --- open beta switch (CZ_MTG_BETA_FREE_PREMIUM) ----------------------------
+
+
+def beta_settings(monkeypatch, value="true", **env) -> QuotaSettings:
+    monkeypatch.setenv("CZ_MTG_QUOTA_ENABLED", "true")
+    monkeypatch.setenv("CZ_MTG_QUOTA_HASH_SECRET", "test-secret")
+    monkeypatch.setenv("CZ_MTG_BETA_FREE_PREMIUM", value)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return QuotaSettings.from_env()
+
+
+async def test_beta_free_user_gets_premium_limits(tmp_path, monkeypatch):
+    big = "\n".join(f"1 Card {i}" for i in range(11))  # above the normal free cap of 10
+    async with multi_shop_env(tmp_path, quota=beta_settings(monkeypatch)) as env:
+        c, _ = await env.user()
+        q = (await c.get("/v1/quota")).json()
+        assert (q["plan"], q["limit"], q["shops"]) == ("free", 100, None)
+        assert q["decklists"]["max_cards"] == 100
+        assert (await c.post(OPTIMIZE, json={"decklist": big})).status_code == 200
+        r = await c.get(COMPARE, params={"name": "Card A"})
+        assert len(r.json()["shops"]) == 5  # every shop, not just the free three
+        free = (await c.get("/v1/billing/plans")).json()["tiers"][1]
+        assert (free["id"], free["name"], free["price_cents"]) == ("free", "S účtem", 0)
+        assert (free["daily_searches"], free["bulk_max_cards"], free["shops"]) == (100, 100, None)
+        # anonymous and unverified callers are unchanged
+        anon = env.client("198.51.100.20")
+        assert (await anon.get("/v1/quota")).json()["limit"] == 2
+        unverified, _ = await env.user("u@example.com", verified=False)
+        assert (await unverified.get("/v1/quota")).json()["limit"] == 2
+
+
+async def test_beta_off_changes_nothing(tmp_path, monkeypatch):
+    async with multi_shop_env(tmp_path, quota=beta_settings(monkeypatch, "false")) as env:
+        c, _ = await env.user()
+        q = (await c.get("/v1/quota")).json()
+        assert (q["limit"], q["shops"], q["decklists"]["max_cards"]) == (10, FREE_SHOPS, 10)
+        free = (await c.get("/v1/billing/plans")).json()["tiers"][1]
+        assert (free["daily_searches"], free["bulk_max_cards"], free["shops"]) == (10, 10, FREE_SHOPS)
+        assert (await c.get("/v1/config")).json()["beta"] is False
+
+
+async def test_beta_explicit_env_overrides_win(tmp_path, monkeypatch):
+    q = beta_settings(monkeypatch, CZ_MTG_QUOTA_FREE_PER_DAY="7", CZ_MTG_QUOTA_FREE_SHOPS="najada")
+    async with multi_shop_env(tmp_path, quota=q) as env:
+        c, _ = await env.user()
+        body = (await c.get("/v1/quota")).json()
+        assert (body["limit"], body["shops"]) == (7, ["najada"])
+        assert body["decklists"]["max_cards"] == 100  # bulk cap still premium
+
+
+async def test_config_reports_beta_flag(tmp_path, monkeypatch):
+    async with multi_shop_env(tmp_path, quota=beta_settings(monkeypatch)) as env:
+        assert (await env.client().get("/v1/config")).json()["beta"] is True
+
+
+async def test_plans_expose_ads_and_beta_does_not_change_them(tmp_path, monkeypatch):
+    for quota in (settings(), beta_settings(monkeypatch)):
+        async with multi_shop_env(tmp_path / str(quota.beta_free_premium), quota=quota) as env:
+            tiers = (await env.client().get("/v1/billing/plans")).json()["tiers"]
+            assert [(t["id"], t["ads"]) for t in tiers] == [
+                ("anonymous", "full"), ("free", "short"), ("premium", "none")]

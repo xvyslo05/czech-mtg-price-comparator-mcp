@@ -28,10 +28,11 @@ What's deliberately not here yet:
   request bodies. Until the vault lands, account features stay MCP-only
   (env-var credentials).
 - Shop-account writes and per-user API keys remain separate follow-up work.
-- Async job queue for ``/decklists/optimize`` (A4). Today it runs inline
-  in the handler; a 100-card list fans out to ~600 upstream requests and
-  takes seconds. Acceptable for the first MVP slice, must move to a queue
-  before public launch.
+- Async job queue for ``/decklists/optimize`` (A4). The plain endpoint runs
+  inline in the handler; a 100-card list fans out to ~600 upstream requests
+  and takes seconds. The streaming endpoint (``/decklists/optimize/stream``)
+  reports progress while it runs and is what the web client uses, so a job
+  queue is no longer a launch blocker.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -90,12 +92,18 @@ from .auth_schemas import (
 )
 from .catalog import shop_catalog
 from .email_verification import (
+    RESEND_COOLDOWN,
+    AddressMailCap,
     consume_token,
+    invalidate_verification_tokens,
     issue_token,
+    may_send_verification,
     send_verification_email,
 )
 from .feedback import register_feedback_routes
-from .mailer import Mailer, mailer_from_env
+from .mailer import LoggingMailer, Mailer, mailer_from_env
+from .maintenance import maintenance_loop, run_maintenance
+from .startup_guard import check_production_config
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
 from .oauth_config import GoogleOAuthSettings
 from .oauth_google import (
@@ -144,6 +152,15 @@ CHECK_SUGGESTION_MIN_RATIO = 0.7
 # so those attempts cost the same argon2 work as a wrong password.
 _DUMMY_PASSWORD_HASH = hash_password("cz-mtg-compare-dummy-password")
 
+# Each argon2 call allocates 64 MiB; bound how many run at once so a burst of
+# logins cannot spike memory or starve the default thread pool (the mailer).
+_PASSWORD_WORK = asyncio.Semaphore(2)
+
+
+async def _hash_work(fn: Callable[..., Any], *args: Any) -> Any:
+    async with _PASSWORD_WORK:
+        return await asyncio.to_thread(fn, *args)
+
 
 def create_app(
     service: CardCompareService | None = None,
@@ -170,7 +187,19 @@ def create_app(
         google_client = AuthlibGoogleOAuthClient(google_settings)
     now_fn = clock or (lambda: datetime.now(timezone.utc))
     quota = QuotaService(quota_settings or QuotaSettings.from_env(), now_fn)
+    # Only settings read from the environment are checked; injected ones are the caller's call.
+    check_production_config(
+        database_url=settings.url if db_settings is None else None,
+        logging_mailer=mailer is None and isinstance(mailer_instance, LoggingMailer),
+        quota_secret_missing=(
+            quota_settings is None
+            and quota.enabled
+            and not os.environ.get("CZ_MTG_QUOTA_HASH_SECRET")
+        ),
+        cookie_insecure=auth_settings is None and not auth.secure,
+    )
     billing = billing_provider if billing_provider is not None else provider_from_env(now_fn)
+    mail_cap = AddressMailCap()
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
 
     async def _drop_caller_session(request: Request, db: Any) -> None:
@@ -197,11 +226,15 @@ def create_app(
         engine = create_engine_from_settings(settings)
         app.state.db_engine = engine
         app.state.session_factory = session_factory_from_engine(engine)
-        if quota.enabled:
-            await quota.cleanup_anonymous(app.state.session_factory)
+        await run_maintenance(app.state.session_factory, quota)
+        maintenance = asyncio.create_task(
+            maintenance_loop(app.state.session_factory, quota)
+        )
         try:
             yield
         finally:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
             await engine.dispose()
 
     app = FastAPI(
@@ -214,6 +247,8 @@ def create_app(
         ),
         lifespan=_lifespan,
     )
+
+    app.state.mail_cap = mail_cap
 
     # Middleware is applied bottom-up at request time: CSRF is added
     # AFTER SessionLoader so the CSRF check can read request.state.session.
@@ -250,6 +285,7 @@ def create_app(
     def public_config() -> dict[str, Any]:
         """Public feature availability, never provider credentials or secrets."""
         return {
+            "beta": quota.settings.beta_free_premium,
             "auth": {"email_password": True, "google": google_client is not None},
             "feedback": {"enabled": True},
             "billing": {
@@ -724,7 +760,10 @@ def create_app(
                     content={"detail": "email already registered"},
                 )
 
-            user = User(email=email, password_hash=hash_password(payload.password))
+            user = User(
+                email=email,
+                password_hash=await _hash_work(hash_password, payload.password),
+            )
             db.add(user)
             await db.flush()
 
@@ -736,15 +775,19 @@ def create_app(
             # Send AFTER commit so a delivery error doesn't leave the
             # user with no DB row but a delivered email pointing at a
             # ghost. Mailer failures are caught below — signup still
-            # succeeds; the user can request a resend from settings.
-            try:
-                await send_verification_email(
-                    mailer_instance,
-                    to=user.email,
-                    raw_token=raw_token,
-                )
-            except Exception:  # noqa: BLE001 — best-effort delivery
-                pass
+            # succeeds; the user can request a resend from settings. Over the
+            # per-address cap (account delete + re-register loops) no mail goes.
+            if mail_cap.allow(user.email):
+                try:
+                    await send_verification_email(
+                        mailer_instance,
+                        to=user.email,
+                        raw_token=raw_token,
+                    )
+                except Exception as exc:  # noqa: BLE001 — best-effort delivery
+                    log.warning(
+                        "verification email delivery failed: %s", type(exc).__name__
+                    )
 
             body = AuthenticatedUser(
                 user_id=user.id, email=user.email, email_verified=user.email_verified
@@ -783,9 +826,11 @@ def create_app(
             result = await db.execute(select(User).where(User.email == email))
             user = result.scalar_one_or_none()
             if user is None or user.password_hash is None:
-                verify_password(_DUMMY_PASSWORD_HASH, payload.password)
+                await _hash_work(verify_password, _DUMMY_PASSWORD_HASH, payload.password)
                 return invalid_credentials
-            if not verify_password(user.password_hash, payload.password):
+            if not await _hash_work(
+                verify_password, user.password_hash, payload.password
+            ):
                 return invalid_credentials
 
             # Upgrade the hash if argon2's defaults have moved on since
@@ -793,7 +838,7 @@ def create_app(
             # already have the plaintext in hand and have just
             # validated it.
             if needs_rehash(user.password_hash):
-                user.password_hash = hash_password(payload.password)
+                user.password_hash = await _hash_work(hash_password, payload.password)
 
             await _drop_caller_session(request, db)
             session = await create_session(db, auth, user_id=user.id)
@@ -834,6 +879,12 @@ def create_app(
             if user.email_verified:
                 return JSONResponse(status_code=202, content={"sent": False})
 
+            # Throttled calls look exactly like successful ones: no token, no mail.
+            if not await may_send_verification(db, user) or not mail_cap.allow(
+                user.email, cooldown=RESEND_COOLDOWN.total_seconds()
+            ):
+                return JSONResponse(status_code=202, content={"sent": True})
+
             raw_token = await issue_token(db, user)
             await db.commit()
 
@@ -843,8 +894,8 @@ def create_app(
                     to=user.email,
                     raw_token=raw_token,
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("verification email delivery failed: %s", type(exc).__name__)
 
             return JSONResponse(status_code=202, content={"sent": True})
 
@@ -966,6 +1017,11 @@ def create_app(
         except OAuthExchangeError:
             return generic_invalid
 
+        # A profile that does not vouch for its address never creates an
+        # account, links an identity or logs anyone in.
+        if not info.email_verified:
+            return generic_invalid
+
         async with factory() as db:
             # 1) existing oauth_identities row?
             identity_q = await db.execute(
@@ -987,28 +1043,28 @@ def create_app(
                 )
                 user = user_q.scalar_one_or_none()
 
-                if user is not None and not info.email_verified:
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "detail": (
-                                "email already registered; sign in with your "
-                                "password first to link Google"
-                            )
-                        },
-                    )
-
                 if user is None:
                     # 3) brand new user.
                     user = User(
                         email=info.email,
-                        email_verified=info.email_verified,
+                        email_verified=True,
                         password_hash=None,
                     )
                     db.add(user)
                     await db.flush()
-                elif info.email_verified and not user.email_verified:
+                elif not user.email_verified:
+                    # The address was registered but never verified: whoever
+                    # did that may not own it. Drop their password, sessions
+                    # and outstanding tokens before the real owner takes over.
                     user.email_verified = True
+                    user.password_hash = None
+                    await db.execute(delete(Session).where(Session.user_id == user.id))
+                    await invalidate_user_tokens(db, user.id)
+                    await invalidate_verification_tokens(db, user.id)
+                    # Identities linked to the squatted account are theirs too.
+                    await db.execute(
+                        delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
+                    )
 
                 db.add(
                     OAuthIdentity(
@@ -1066,7 +1122,7 @@ def create_app(
                 return JSONResponse(
                     status_code=400, content={"detail": "invalid or expired token"}
                 )
-            user.password_hash = hash_password(payload.password)
+            user.password_hash = await _hash_work(hash_password, payload.password)
             user.email_verified = True
             await invalidate_user_tokens(db, user.id)
             await db.execute(delete(Session).where(Session.user_id == user.id))
@@ -1091,11 +1147,13 @@ def create_app(
                 return unauthenticated
             if user.password_hash is None:
                 return JSONResponse(status_code=409, content={"detail": "password not set"})
-            if not verify_password(user.password_hash, payload.current_password):
+            if not await _hash_work(
+                verify_password, user.password_hash, payload.current_password
+            ):
                 return JSONResponse(
                     status_code=400, content={"detail": "invalid current password"}
                 )
-            user.password_hash = hash_password(payload.new_password)
+            user.password_hash = await _hash_work(hash_password, payload.new_password)
             await db.execute(
                 delete(Session).where(
                     Session.user_id == user.id, Session.id != session.id
@@ -1123,7 +1181,9 @@ def create_app(
                 return unauthenticated
             if user.password_hash is not None and (
                 payload.password is None
-                or not verify_password(user.password_hash, payload.password)
+                or not await _hash_work(
+                    verify_password, user.password_hash, payload.password
+                )
             ):
                 return JSONResponse(
                     status_code=400, content={"detail": "invalid current password"}

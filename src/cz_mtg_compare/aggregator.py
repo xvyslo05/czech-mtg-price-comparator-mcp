@@ -22,12 +22,13 @@ log = logging.getLogger(__name__)
 
 PER_SHOP_TIMEOUT_S = 20.0
 CACHE_TTL_S = 600.0  # 10 min
+CACHE_MAX_ENTRIES = 5000
 
 
 class Aggregator:
     def __init__(self, adapters: Iterable[ShopAdapter] | None = None) -> None:
         self._adapters: list[ShopAdapter] = list(adapters) if adapters is not None else build_default_adapters()
-        self._cache: TTLCache[list[Offer]] = TTLCache(CACHE_TTL_S)
+        self._cache: TTLCache[list[Offer]] = TTLCache(CACHE_TTL_S, max_entries=CACHE_MAX_ENTRIES)
         self._last_status: dict[ShopId, ShopStatus] = {
             a.shop_id: ShopStatus(shop=a.shop_id, ok=True) for a in self._adapters
         }
@@ -175,7 +176,7 @@ class Aggregator:
                 duration_ms=elapsed_ms(started),
                 error=SearchError(code="adapter_error", message="Shop request failed"),
             )
-            return adapter, status, [], 0, f"{type(exc).__name__}: {exc}"
+            return adapter, status, [], 0, type(exc).__name__
 
         raw_count = len(raw_offers)
         visible_offers = raw_offers if query.include_non_playable else filter_playable(raw_offers)

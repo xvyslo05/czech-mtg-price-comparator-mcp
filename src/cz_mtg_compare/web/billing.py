@@ -415,6 +415,7 @@ def register_billing_routes(
                     "bulk_max_cards": effective.bulk_max_cards,
                     "shops": None if effective.shops is None else list(effective.shops),
                     "cart": effective.cart,
+                    "ads": effective.ads,
                     "price_cents": plan.price_cents,
                     "currency": plan.currency,
                     "interval": "month" if paid else None,

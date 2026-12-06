@@ -30,6 +30,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # The startup guard recognises production by this variable; without it
+    # every production check would be off.
+    if not os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip():
+        raise SystemExit(
+            "CZ_MTG_PUBLIC_BASE_URL is not set. Set it to the public origin "
+            "(https://cardtutor.example) or, for local work, a loopback URL "
+            "(http://127.0.0.1:8080)."
+        )
+
     import uvicorn
 
     logging.basicConfig(level=args.log_level.upper())

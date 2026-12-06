@@ -218,8 +218,7 @@ def unique_decklist_entries(
     if len(unique_entries) > limit:
         raise ValueError(
             f"decklist has {len(unique_entries)} unique cards, "
-            f"exceeds the {limit}-card search limit. "
-            f"Set {MAX_UNIQUE_CARDS_ENV} to override."
+            f"exceeds the {limit}-card search limit."
         )
     return parsed, unique_entries
 

@@ -55,7 +55,8 @@ async def test_partial_failure_does_not_kill_the_query():
     statuses = {s.shop: s for s in agg.status()}
     assert statuses["tolarie"].ok is True
     assert statuses["najada"].ok is False
-    assert "boom" in (statuses["najada"].last_error or "")
+    # Only the exception type is exposed; adapter error text can hold URLs.
+    assert statuses["najada"].last_error == "RuntimeError"
 
 
 @pytest.mark.asyncio
