@@ -343,6 +343,22 @@ class QuotaService:
         permitted = [s for s in requested if s in allowed]
         return permitted, not permitted
 
+    async def deny_bulk(self, request: Request) -> JSONResponse | None:
+        """Bulk access rule for a disabled quota: the same 401 (anonymous) and
+        402 ``plan_required`` (unverified e-mail) as ``reserve``, but nothing is
+        counted and no plan card cap applies: any verified user may bulk-search.
+        ``None`` means access is allowed."""
+        try:
+            caller = await self.resolve(request)
+        except QuotaUnavailable as exc:
+            log.warning("quota unavailable: %s", exc)
+            return self._unavailable()
+        if not caller.authenticated:
+            return JSONResponse(status_code=401, content={"detail": "authentication required"})
+        if caller.email_verified is not True:
+            return self._denied(caller, "decklist", 0, "plan_required")
+        return None
+
     # --- check, search, charge -----------------------------------------
 
     async def reserve(
@@ -510,16 +526,23 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
     @router.get("/v1/quota", tags=["quota"])
     async def get_quota(request: Request) -> JSONResponse:
         if not quota.enabled:
-            day = quota.clock().astimezone(quota.settings.tz).date()
-            session = getattr(request.state, "session", None)
+            try:
+                caller = await quota.resolve(request)
+            except QuotaUnavailable as exc:
+                log.warning("quota status failed: %s", type(exc).__name__)
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "search temporarily unavailable"},
+                    headers=no_store,
+                )
             body = {
-                "plan": ANONYMOUS.id,
-                "authenticated": session is not None and session.user_id is not None,
-                "email_verified": None,
+                "plan": caller.plan.id,
+                "authenticated": caller.authenticated,
+                "email_verified": caller.email_verified,
                 "limit": None,
                 "used": 0,
                 "remaining": None,
-                "resets_at": quota._resets_at(day).strftime("%Y-%m-%dT%H:%M:%SZ"),  # noqa: SLF001
+                "resets_at": quota._resets_at(caller.day).strftime("%Y-%m-%dT%H:%M:%SZ"),  # noqa: SLF001
                 "shops": None,
                 "decklists": {"limit": None, "used": 0, "remaining": None, "max_cards": None},
             }
