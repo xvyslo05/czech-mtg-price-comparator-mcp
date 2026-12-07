@@ -47,6 +47,22 @@ _SB_PREFIX_RE = re.compile(r"^\s*sb\s*:\s*", re.IGNORECASE)
 # trailing number is part of the name.
 _TRAILING_QTY_RE = re.compile(r"\s+(?:[xX×]\s*(\d{1,4})|(\d{1,4})\s*[xX×])$")
 
+_COMMA_RE = re.compile(r",\s+")
+
+
+def _split_items(line: str) -> list[str]:
+    """Split a line into items: on `;` and `, <digit>`, and also on every
+    `, ` that directly follows a trailing quantity (`Sol Ring x2, Bolt x3`)."""
+    items: list[str] = []
+    for piece in _ITEM_SPLIT_RE.split(line):
+        start = 0
+        for m in _COMMA_RE.finditer(piece):
+            if _TRAILING_QTY_RE.search(piece[start : m.start()]):
+                items.append(piece[start : m.start()])
+                start = m.end()
+        items.append(piece[start:])
+    return [item for item in items if item.strip()]
+
 
 class DeckSection(str, Enum):
     MAIN = "main"
@@ -125,7 +141,7 @@ def parse_decklist(text: str) -> DecklistParseResult:
             section = _SECTION_KEYWORDS[header]
             continue
 
-        items = [item for item in _ITEM_SPLIT_RE.split(line) if item.strip()]
+        items = _split_items(line)
         for item in items:
             shown = raw if len(items) == 1 else item.strip()
             item_section = section

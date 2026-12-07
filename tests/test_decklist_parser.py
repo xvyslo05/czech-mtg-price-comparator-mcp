@@ -242,3 +242,13 @@ def test_sb_prefix_does_not_switch_section_for_later_lines():
 def test_bare_sb_header_still_a_section():
     result = parse_decklist("SB:\n1 Negate")
     assert [e.section.value for e in result.entries] == ["sideboard"]
+
+
+def test_comma_after_trailing_quantity_splits_items():
+    assert _pairs("Sol Ring x2, Lightning Bolt x3") == [(2, "Sol Ring"), (3, "Lightning Bolt")]
+    assert _pairs("Sol Ring 2x, Island x1, Swamp x4") == [(2, "Sol Ring"), (1, "Island"), (4, "Swamp")]
+    assert _pairs("Jace, the Mind Sculptor x2") == [(2, "Jace, the Mind Sculptor")]
+
+
+def test_trailing_quantity_after_set_annotation_is_not_read():
+    assert _pairs("Lightning Bolt (M10) x4") == [(1, "Lightning Bolt")]

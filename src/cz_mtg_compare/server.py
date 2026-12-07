@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
 from .http_client import close_client
-from .models import Condition, Offer, ShopId, ShopStatus
+from .models import Offer, ShopId, ShopStatus
 from .optimizer import DecklistOptimization, Strategy
 from .scryfall import CardInfo
 from .service import default_service
@@ -79,7 +79,7 @@ async def optimize_decklist(
     shops: list[ShopId] | None = None,
     exclude_shops: list[ShopId] | None = None,
     strategy: Strategy = "cheapest",
-    min_condition: Condition | None = None,
+    min_condition: Literal["NM", "EX", "GD", "LP", "PL", "HP"] | None = None,
 ) -> DecklistOptimization:
     """Resolve a Magic decklist (Arena/MTGO text) against all shops in parallel
     and return a `shopping_plan` built under one of two strategies.

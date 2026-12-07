@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -206,6 +207,9 @@ class ResolvedName:
     search_name: str  # the name shops list the card under
     targets: list[str]  # names an offer may carry (see name_match.offer_matches)
     extra_names: tuple[str, ...] = ()
+    # Further names (printed names in other languages), fetched while that
+    # card's shop search runs so they never delay the search itself.
+    more_targets: Callable[[], Awaitable[Iterable[str]]] | None = None
 
 
 # Resolves distinct decklist names; result keyed by lowercased name, missing
@@ -213,13 +217,16 @@ class ResolvedName:
 NameResolver = Callable[[list[str]], Awaitable[dict[str, ResolvedName]]]
 
 
-def _offer_score(offer: Offer) -> tuple[float, int, int]:
+def _offer_score(offer: Offer) -> tuple[float, int, int, int]:
     """Sort key for picking the best offer for a card.
 
-    Cheaper wins; ties broken by better condition; then non-foil preferred.
+    Cheaper wins; ties broken by exact stock (an offer known to have the
+    copies beats one that may not), then better condition; then non-foil
+    preferred.
     """
     return (
         offer.price_czk,
+        0 if getattr(offer, "stock_exact", True) else 1,
         _CONDITION_RANK.get(offer.condition, 99),
         1 if offer.foil else 0,
     )
@@ -229,42 +236,96 @@ def _money(value: float) -> float:
     return round(value, 2)
 
 
+def _offer_key(offer: Offer) -> tuple:
+    """Identity of a purchasable offer (the aggregator's de-duplication key);
+    stock is shared between equal keys."""
+    return (
+        offer.shop, offer.url, offer.shop_ref, offer.edition, offer.set_code,
+        offer.condition, offer.language, offer.foil, offer.price_czk,
+    )
+
+
 @dataclass(frozen=True)
 class _Slot:
-    """An offer that can supply copies: at most `cap`, or any number when None."""
+    """Copies an offer can supply: at most `cap`, or any number when None.
+
+    `overflow` slots are a last resort, used only after every non-overflow
+    slot of the card is exhausted.
+    """
 
     offer: Offer
     cap: int | None
+    key: tuple
+    score: tuple
+    overflow: bool = False
 
 
 def _slots(offers: Iterable[Offer], in_stock_only: bool) -> list[_Slot]:
-    """Offers in `_offer_score` order with their supply cap. Offers that supply
-    nothing (exact stock 0 while `in_stock_only`) are dropped."""
-    slots: list[_Slot] = []
+    """Slots of a card's offers: first the primary ones in `_offer_score`
+    order, then the overflow ones.
+
+    An offer with exact stock supplies at most its `stock_qty`. An offer whose
+    quantity is unknown supplies `max(stock_qty, 1)` as a primary slot and, as
+    a last resort, any number via an overflow slot (as does an exact-stock-0
+    offer when out-of-stock offers are asked for). Offers that supply nothing
+    are dropped, as are identical duplicates.
+    """
+    primary: list[_Slot] = []
+    overflow: list[_Slot] = []  # unknown-stock offers: may well have the copies
+    overflow_zero: list[_Slot] = []  # known out of stock: really a last resort
+    seen: set[tuple] = set()
     for offer in sorted(offers, key=_offer_score):
+        key = _offer_key(offer)
+        if key in seen:
+            continue
+        seen.add(key)
+        score = _offer_score(offer)
         if not getattr(offer, "stock_exact", True):
-            slots.append(_Slot(offer, None))  # quantity unknown: assume enough
+            primary.append(_Slot(offer, max(offer.stock_qty, 1), key, score))
+            overflow.append(_Slot(offer, None, key, score, True))
         elif offer.stock_qty > 0:
-            slots.append(_Slot(offer, offer.stock_qty))
+            primary.append(_Slot(offer, offer.stock_qty, key, score))
         elif not in_stock_only:
-            slots.append(_Slot(offer, None))  # out-of-stock offer asked for
-    return slots
+            overflow_zero.append(_Slot(offer, None, key, score, True))
+    return primary + overflow + overflow_zero
+
+
+def _constrained_order(slots_list: list[list[_Slot]]) -> list[int]:
+    """Indices of cards, most constrained first (fewest distinct offers, then
+    least supply), so shared stock goes to the card that has no alternative."""
+    def key(i: int) -> tuple[int, float]:
+        slots = slots_list[i]
+        supply = sum(s.cap if s.cap is not None else 10**6 for s in slots)
+        return len({s.key for s in slots}), supply
+    return sorted(range(len(slots_list)), key=key)
 
 
 def _take(
-    slots: Iterable[_Slot], quantity: int
+    slots: Iterable[_Slot], quantity: int, used: dict[tuple, int] | None = None
 ) -> tuple[list[tuple[Offer, int]], int]:
     """Walk `slots` in order taking up to `quantity` copies; returns
-    ((offer, copies) pairs, copies left unsupplied)."""
-    taken: list[tuple[Offer, int]] = []
+    ((offer, copies) pairs, copies left unsupplied). Copies of one offer are
+    merged. `used` counts copies already taken per offer key (shared stock)
+    and is updated."""
+    if used is None:
+        used = {}
+    taken: dict[tuple, list] = {}
     remaining = quantity
     for slot in slots:
         if remaining <= 0:
             break
-        n = remaining if slot.cap is None else min(slot.cap, remaining)
-        taken.append((slot.offer, n))
+        n = remaining
+        if slot.cap is not None:
+            n = min(slot.cap - used.get(slot.key, 0), remaining)
+            if n <= 0:
+                continue
+        used[slot.key] = used.get(slot.key, 0) + n
+        if slot.key in taken:
+            taken[slot.key][1] += n
+        else:
+            taken[slot.key] = [slot.offer, n]
         remaining -= n
-    return taken, remaining
+    return [(o, n) for o, n in taken.values()], remaining
 
 
 def _allocations(taken: list[tuple[Offer, int]]) -> list[Allocation]:
@@ -366,19 +427,32 @@ class DecklistOptimizer:
         async def _search(entry: DecklistEntry) -> tuple[DecklistEntry, list[Offer]]:
             nonlocal done
             card = resolved.get(entry.name.lower())
-            async with sem:
-                offers = await self._aggregator.search(
-                    SearchQuery(
-                        name=card.search_name if card else entry.name,
-                        in_stock_only=in_stock_only,
-                        include_non_playable=include_non_playable,
-                    ),
-                    shops=shops,
-                    exclude_shops=exclude_shops,
-                    extra_names=card.extra_names if card else (),
-                )
-            if card is not None:
-                offers = [o for o in offers if offer_matches(o.card_name, card.targets)]
+            more: asyncio.Future[Iterable[str]] | None = None
+            try:
+                async with sem:
+                    if card is not None and card.more_targets is not None:
+                        more = asyncio.ensure_future(card.more_targets())
+                    offers = await self._aggregator.search(
+                        SearchQuery(
+                            name=card.search_name if card else entry.name,
+                            in_stock_only=in_stock_only,
+                            include_non_playable=include_non_playable,
+                        ),
+                        shops=shops,
+                        exclude_shops=exclude_shops,
+                        extra_names=card.extra_names if card else (),
+                    )
+                if card is not None:
+                    targets = list(card.targets)
+                    if more is not None:
+                        try:
+                            targets.extend(await more)
+                        except Exception as exc:
+                            log.warning("extra card names unavailable: %s", type(exc).__name__)
+                    offers = [o for o in offers if offer_matches(o.card_name, targets)]
+            finally:
+                if more is not None:
+                    more.cancel()
             if min_condition is not None:
                 limit = _CONDITION_RANK[min_condition]
                 offers = [
@@ -404,9 +478,14 @@ class DecklistOptimizer:
 
         slots_by_card = {e.name.lower(): _slots(offers, in_stock_only) for e, offers in results}
 
+        used: dict[tuple, int] = {}  # stock shared by entries listing the same offer
+        entry_slots = [slots_by_card[e.name.lower()] for e, _ in results]
+        takes: dict[int, tuple[list[tuple[Offer, int]], int]] = {}
+        for i in _constrained_order(entry_slots):
+            takes[i] = _take(entry_slots[i], results[i][0].quantity, used)
         baseline_picks: list[CardPick] = []
-        for entry, offers in results:
-            taken, missing_qty = _take(slots_by_card[entry.name.lower()], entry.quantity)
+        for i, (entry, offers) in enumerate(results):
+            taken, missing_qty = takes[i]
             baseline_picks.append(
                 _make_pick(
                     entry,
@@ -425,14 +504,22 @@ class DecklistOptimizer:
         per_shop_bundles = _build_shop_bundles(unique_entries, per_card_per_shop, active_shops)
 
         if strategy == "fewest_shops":
-            picks, consolidated_total = _build_fewest_shops_picks(
-                unique_entries,
-                slots_by_card,
-                per_card_per_shop,
-                baseline_picks,
-                cheapest_split_total,
-                _consolidate_tolerance_pct(),
-            )
+            # CPU-bound subset search: keep it off the event loop.
+            cancel = threading.Event()
+            try:
+                picks, consolidated_total = await asyncio.to_thread(
+                    _build_fewest_shops_picks,
+                    unique_entries,
+                    slots_by_card,
+                    per_card_per_shop,
+                    baseline_picks,
+                    cheapest_split_total,
+                    _consolidate_tolerance_pct(),
+                    cancel,
+                )
+            except BaseException:
+                cancel.set()  # stop the worker thread early
+                raise
         else:
             picks = baseline_picks
             consolidated_total = None
@@ -468,12 +555,14 @@ class DecklistOptimizer:
 def _build_per_card_per_shop(
     slots_by_card: dict[str, list[_Slot]],
 ) -> dict[str, dict[ShopId, list[_Slot]]]:
-    """For each card, each shop's own slots (still in `_offer_score` order)."""
+    """For each card, each shop's own primary slots (in `_offer_score` order).
+    Overflow slots are left out: a shop only covers what it surely has."""
     per_card_per_shop: dict[str, dict[ShopId, list[_Slot]]] = {}
     for name, slots in slots_by_card.items():
         by_shop: dict[ShopId, list[_Slot]] = {}
         for slot in slots:
-            by_shop.setdefault(slot.offer.shop, []).append(slot)
+            if not slot.overflow:
+                by_shop.setdefault(slot.offer.shop, []).append(slot)
         per_card_per_shop[name] = by_shop
     return per_card_per_shop
 
@@ -489,12 +578,15 @@ def _build_shop_bundles(
         covered = 0
         missing: list[str] = []
         total = 0.0
+        used: dict[tuple, int] = {}
         for entry in unique_entries:
             slots = per_card_per_shop.get(entry.name.lower(), {}).get(shop, [])
-            taken, left = _take(slots, entry.quantity)
+            trial = dict(used)
+            taken, left = _take(slots, entry.quantity, trial)
             if left > 0:
                 missing.append(entry.name)
             else:
+                used = trial
                 covered += 1
                 total += sum(o.price_czk * n for o, n in taken)
         bundles.append(
@@ -518,6 +610,14 @@ def _build_shop_bundles(
 MAX_SUBSET_SHOPS = 12
 
 
+@dataclass
+class _SubsetCard:
+    quantity: int
+    # (shop bit, slot) lists, `_offer_score` order; bit 0 = shop not enumerated.
+    primary: list[tuple[int, _Slot]]
+    overflow: list[tuple[int, _Slot]]
+
+
 def _build_fewest_shops_picks(
     unique_entries: list[DecklistEntry],
     slots_by_card: dict[str, list[_Slot]],
@@ -525,91 +625,124 @@ def _build_fewest_shops_picks(
     baseline_picks: list[CardPick],
     baseline_total: float,
     tolerance_pct: int,
+    cancel: threading.Event | None = None,
 ) -> tuple[list[CardPick], float]:
     """Pick offers so the final shopping plan uses the fewest distinct shops,
     subject to staying within `tolerance_pct` of the cheapest-split total.
 
     Algorithm: enumerate every non-empty subset S of shops that have at least
     one offer in this query. For each subset, allocate every card from the
-    offers of the shops in S first (respecting stock), then the remainder from
-    the offers of the other shops (overflow). Reject candidates over budget;
-    among the rest, pick the one with the fewest *effective* shops in the
-    plan, ties broken by lowest total.
+    primary slots of the shops in S first, then the primary slots of the other
+    shops, then overflow slots (unknown-stock offers; in S first). Reject
+    candidates over budget; among the rest, pick the one with the fewest
+    *effective* shops in the plan, ties broken by lowest total.
 
     Returns (picks, total). Falls back to (baseline_picks, baseline_total) if
     no candidate fits — only reachable when there is nothing to consolidate
-    (e.g. every card missing).
+    (e.g. every card missing). CPU-bound: run it in a worker thread.
     """
     contributing_shops = sorted({
-        shop for by_shop in per_card_per_shop.values() for shop in by_shop
+        s.offer.shop for slots in slots_by_card.values() for s in slots
     })
     if not contributing_shops or baseline_total <= 0:
         return baseline_picks, baseline_total
 
     if len(contributing_shops) > MAX_SUBSET_SHOPS:
-        coverage: dict[ShopId, tuple[int, float]] = {}
+        # Rank by the value a shop fully covers (so a shop selling a few
+        # expensive cards is not lost behind shops selling many cheap ones).
+        baseline_value = {p.name.lower(): p.chosen_total_czk or 0.0 for p in baseline_picks}
+        rank: dict[ShopId, tuple[float, int, float]] = {}
         for shop in contributing_shops:
-            covered, cost = 0, 0.0
+            value, covered, cost = 0.0, 0, 0.0
             for entry in unique_entries:
+                key = entry.name.lower()
                 taken, left = _take(
-                    per_card_per_shop.get(entry.name.lower(), {}).get(shop, []),
-                    entry.quantity,
+                    per_card_per_shop.get(key, {}).get(shop, []), entry.quantity
                 )
                 if taken and left == 0:
+                    value += baseline_value[key]
                     covered += 1
                     cost += sum(o.price_czk * n for o, n in taken)
-            coverage[shop] = (-covered, cost)
-        contributing_shops = sorted(contributing_shops, key=lambda s: (coverage[s], s))[
+            rank[shop] = (-value, -covered, cost)
+        contributing_shops = sorted(contributing_shops, key=lambda s: (rank[s], s))[
             :MAX_SUBSET_SHOPS
         ]
     n = len(contributing_shops)
     bit = {shop: 1 << i for i, shop in enumerate(contributing_shops)}
 
-    budget = baseline_total * (100 + tolerance_pct) / 100
-
-    # Per card: (quantity, slots with their shop bit; 0 = shop never enumerated).
-    cards = [
-        (
+    cards: list[_SubsetCard] = []
+    seen_keys: set[tuple] = set()
+    shared = False  # one offer feeding several entries: stock must be shared
+    for e in unique_entries:
+        slots = slots_by_card[e.name.lower()]
+        keys = {s.key for s in slots}
+        shared = shared or not keys.isdisjoint(seen_keys)
+        seen_keys |= keys
+        # (shop bit, slot) in order; bit 0 = shop not enumerated.
+        cards.append(_SubsetCard(
             e.quantity,
-            [(bit.get(s.offer.shop, 0), s) for s in slots_by_card[e.name.lower()]],
-        )
-        for e in unique_entries
-    ]
+            [(bit.get(s.offer.shop, 0), s) for s in slots if not s.overflow],
+            [(bit.get(s.offer.shop, 0), s) for s in slots if s.overflow],
+        ))
+    order = _constrained_order([slots_by_card[e.name.lower()] for e in unique_entries])
+    baseline_missing = sum(p.missing_quantity for p in baseline_picks)
 
-    def allocate(mask: int, quantity: int, slots: list[tuple[int, _Slot]]):
-        """In-subset slots first, then the rest; returns (taken, left)."""
-        taken: list[tuple[Offer, int]] = []
-        remaining = quantity
-        for want_in_subset in (True, False):
+    def allocate(mask: int, card: _SubsetCard, used: dict[tuple, int]):
+        """Allocate one card; returns ((offer, copies) pairs, copies left)."""
+        taken: dict[tuple, list] = {}
+        remaining = card.quantity
+        for slots, in_subset in (
+            (card.primary, True), (card.primary, False),
+            (card.overflow, True), (card.overflow, False),
+        ):
             for b, slot in slots:
                 if remaining <= 0:
                     break
-                if bool(b & mask) != want_in_subset:
+                if bool(b & mask) != in_subset:
                     continue
-                k = remaining if slot.cap is None else min(slot.cap, remaining)
-                taken.append((slot.offer, k))
+                k = remaining
+                if slot.cap is not None:
+                    k = min(slot.cap - used.get(slot.key, 0), remaining)
+                    if k <= 0:
+                        continue
+                used[slot.key] = used.get(slot.key, 0) + k
+                if slot.key in taken:
+                    taken[slot.key][1] += k
+                else:
+                    taken[slot.key] = [slot.offer, k]
                 remaining -= k
-        return taken, remaining
+            if remaining <= 0:
+                break
+        return [(o, k) for o, k in taken.values()], remaining
 
-    best_key: tuple[int, float] | None = None
+    limit = _budget_limit(baseline_total, tolerance_pct)
+    best_key: tuple[int, int, float] | None = None
     best_mask = 0
 
     # 2^n - 1 non-empty subsets; n <= MAX_SUBSET_SHOPS keeps this bounded.
     for mask in range(1, 1 << n):
+        if cancel is not None and cancel.is_set():
+            return baseline_picks, baseline_total
         total = 0.0
+        missing = 0
         shops_used: set[ShopId] = set()
         over = False
-        for quantity, slots in cards:
-            taken, _left = allocate(mask, quantity, slots)
+        used: dict[tuple, int] = {}
+        for i in order:
+            if not shared:
+                used = {}
+            taken, left = allocate(mask, cards[i], used)
+            missing += left
             for offer, k in taken:
                 total += offer.price_czk * k
                 shops_used.add(offer.shop)
-            if total > budget + 1e-9:
+            if total > limit or missing > baseline_missing:
                 over = True
                 break
         if over:
             continue
-        key = (len(shops_used), _money(total))
+        # A plan must never buy fewer copies than the cheapest split does.
+        key = (missing, len(shops_used), _money(total))
         if best_key is None or key < best_key:
             best_key = key
             best_mask = mask
@@ -617,13 +750,22 @@ def _build_fewest_shops_picks(
     if best_key is None:
         return baseline_picks, baseline_total
 
-    picks: list[CardPick] = []
-    for entry, (quantity, slots), baseline_pick in zip(unique_entries, cards, baseline_picks):
-        taken, left = allocate(best_mask, quantity, slots)
-        picks.append(
-            _make_pick(entry, _allocations(taken), left, baseline_pick.alternatives)
-        )
-    return picks, best_key[1]
+    results: dict[int, tuple[list[tuple[Offer, int]], int]] = {}
+    used = {}
+    for i in order:
+        if not shared:
+            used = {}
+        results[i] = allocate(best_mask, cards[i], used)
+    picks = [
+        _make_pick(entry, _allocations(results[i][0]), results[i][1], baseline_pick.alternatives)
+        for i, (entry, baseline_pick) in enumerate(zip(unique_entries, baseline_picks))
+    ]
+    return picks, best_key[2]
+
+
+def _budget_limit(baseline_total: float, tolerance_pct: int) -> float:
+    """Most a consolidated plan may cost; not truncated, with float slack."""
+    return baseline_total * (100 + tolerance_pct) / 100 + 1e-9
 
 
 def _build_shopping_plan(picks: list[CardPick]) -> list[ShoppingGroup]:

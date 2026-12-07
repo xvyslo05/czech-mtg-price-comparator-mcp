@@ -78,16 +78,97 @@ async def test_nothing_allocated_is_missing():
     assert result.cheapest_split_missing == ["Counterspell"]
 
 
-async def test_inexact_stock_supplies_whole_remainder():
+async def test_unknown_stock_offer_is_capped_while_exact_stock_exists():
+    # F19 with real data: Untap only says "in stock" (qty 1), Najada has 10.
     agg = _agg(
-        untap={"Brainstorm": [_o("untap", "Brainstorm", 10, qty=1, exact=False)]},
-        najada={"Brainstorm": [_o("najada", "Brainstorm", 20, qty=5)]},
+        untap={"Brainstorm": [_o("untap", "Brainstorm", 49, qty=1, exact=False)]},
+        najada={"Brainstorm": [_o("najada", "Brainstorm", 50, qty=10)]},
     )
     result = await _run(agg, "4 Brainstorm")
-    assert [(a.offer.shop, a.quantity) for a in result.picks[0].allocations] == [("untap", 4)]
+    assert [(a.offer.shop, a.quantity) for a in result.picks[0].allocations] == [
+        ("untap", 1), ("najada", 3)]
     assert result.picks[0].missing_quantity == 0
-    line = result.shopping_plan[0].lines[0]
-    assert line.stock_exact is False and line.quantity == 4
+
+
+async def test_unknown_stock_overflows_only_when_no_exact_stock_is_left():
+    agg = _agg(
+        untap={"Brainstorm": [_o("untap", "Brainstorm", 10, qty=1, exact=False)]},
+        najada={"Brainstorm": [_o("najada", "Brainstorm", 20, qty=2)]},
+    )
+    result = await _run(agg, "5 Brainstorm")
+    # untap primary 1, najada 2, then the rest from untap's overflow: one allocation of 3.
+    assert [(a.offer.shop, a.quantity) for a in result.picks[0].allocations] == [
+        ("untap", 3), ("najada", 2)]
+    assert result.picks[0].missing_quantity == 0
+    lines = {g.shop: g.lines[0] for g in result.shopping_plan}
+    assert lines["untap"].stock_exact is False and lines["untap"].quantity == 3
+
+
+async def test_unknown_stock_alone_supplies_whole_quantity():
+    agg = _agg(untap={"Brainstorm": [_o("untap", "Brainstorm", 10, qty=1, exact=False)]})
+    result = await _run(agg, "4 Brainstorm")
+    assert [(a.quantity) for a in result.picks[0].allocations] == [4]
+    assert result.picks[0].missing_quantity == 0
+
+
+async def test_exact_stock_preferred_at_equal_price():
+    agg = _agg(
+        untap={"A": [_o("untap", "A", 10, qty=1, exact=False)]},
+        najada={"A": [_o("najada", "A", 10, qty=5)]},
+    )
+    assert (await _run(agg, "1 A")).picks[0].chosen.shop == "najada"
+
+
+async def test_bundle_counts_unknown_stock_only_for_its_primary_quantity():
+    agg = _agg(
+        untap={"A": [_o("untap", "A", 10, qty=1, exact=False)]},
+        najada={"A": [_o("najada", "A", 50, qty=10)]},
+    )
+    result = await _run(agg, "4 A")
+    bundles = {b.shop: b for b in result.per_shop_bundles}
+    assert bundles["untap"].covered_cards == 0 and bundles["untap"].missing_cards == ["A"]
+    assert bundles["najada"].covered_cards == 1
+
+
+async def test_fewest_shops_does_not_pick_unknown_stock_shop_for_big_quantity():
+    agg = _agg(
+        untap={"A": [_o("untap", "A", 49, qty=1, exact=False)]},
+        najada={"A": [_o("najada", "A", 50, qty=10)]},
+    )
+    result = await _run(agg, "4 A", strategy="fewest_shops")
+    assert {g.shop for g in result.shopping_plan} == {"najada"}
+    assert result.picks[0].allocations[0].quantity == 4
+    assert result.consolidated_total_czk == 200
+
+
+async def test_fewest_shops_unknown_stock_overflow_in_subset_first():
+    agg = _agg(
+        untap={"A": [_o("untap", "A", 10, qty=1, exact=False)]},
+        najada={"A": [_o("najada", "A", 11, qty=1, exact=False)]},
+    )
+    result = await _run(agg, "4 A", strategy="fewest_shops")
+    # in the {untap} subset: untap primary 1, najada primary 1 (outside), then untap overflow 2
+    assert [(a.offer.shop, a.quantity) for a in result.picks[0].allocations] == [
+        ("untap", 3), ("najada", 1)]
+
+
+async def test_same_card_under_two_names_shares_stock():
+    agg = _agg(untap={
+        "Aether Vial": [_o("untap", "Aether Vial", 40, qty=1)],
+        "Æther Vial": [_o("untap", "Aether Vial", 40, qty=1)],
+    })
+    resolve = _resolver({k: ResolvedName("Aether Vial", ["Aether Vial"])
+                         for k in ("aether vial", "æther vial")})
+    result = await _run(agg, "1 Æther Vial\n1 Aether Vial", resolve_names=resolve)
+    assert sorted(p.missing_quantity for p in result.picks) == [0, 1]
+
+
+async def test_identical_duplicate_offers_do_not_double_stock():
+    dup = _o("untap", "A", 10, qty=1)
+    agg = _agg(untap={"A": [dup, dup.model_copy()]})
+    result = await _run(agg, "2 A")
+    assert result.picks[0].allocations[0].quantity == 1
+    assert result.picks[0].missing_quantity == 1
 
 
 async def test_out_of_stock_offers_uncapped_when_not_in_stock_only():
@@ -287,17 +368,26 @@ async def test_extra_names_are_searched():
 # --- service resolver --------------------------------------------------------
 
 class _FakeScryfall:
-    def __init__(self, exact=None, resolvable=None, fail_collection=False):
+    def __init__(self, exact=None, resolvable=None, fail_collection=False, partial=None):
         from cz_mtg_compare.scryfall import CardInfo
         self.CardInfo = CardInfo
         self.exact = exact or {}
         self.resolvable = resolvable or {}
         self.fail_collection = fail_collection
         self.resolve_calls = []
+        self.printed_calls = []
+        self.exact_many_calls = 0
+        self.partial = partial or {}
 
     async def exact_many(self, names):
+        self.exact_many_calls += 1
         if self.fail_collection:
-            raise RuntimeError("down")
+            err = RuntimeError("down")
+            err.partial = self.partial
+            raise err
+        return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
+
+    def exact_cached(self, names):
         return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
 
     async def resolve(self, name, *, exact=False):
@@ -306,6 +396,7 @@ class _FakeScryfall:
         return self.resolvable.get(name.lower())
 
     async def printed_names(self, name):
+        self.printed_calls.append(name)
         return {"Blesk"} if name == "Lightning Bolt" else set()
 
 
@@ -326,7 +417,11 @@ async def test_service_resolver_collection_then_exact_fallback():
     assert out["æther vial"].search_name == "Aether Vial"
     assert out["delver of secrets"].search_name == "Delver of Secrets"
     assert "Delver of Secrets // Insectile Aberration" in out["delver of secrets"].targets
-    assert "Blesk" in out["lightning bolt"].targets
+    assert out["lightning bolt"].targets == ["Lightning Bolt"]
+    assert await out["lightning bolt"].more_targets() == {"Blesk"}
+    assert out["delver of secrets"].extra_names == ("Delver of Secrets // Insectile Aberration",)
+    assert out["lightning bolt"].extra_names == ()
+    assert "Æther Vial" in out["æther vial"].targets  # the typed name is proven by the exact match
     assert scry.resolve_calls == ["Æther Vial", "Delver of Secrets", "Nope"]
 
 
@@ -360,10 +455,107 @@ async def test_fewest_shops_scales_to_many_shops_and_cards():
                 tables[s][f"Card{c}"] = [_o(s, f"Card{c}", 10 + (c * 7 + i * 3) % 17, qty=2 + i % 3)]
     agg = Aggregator([StubAdapter(s, table=t) for s, t in tables.items()])
     deck = "\n".join(f"3 Card{c}" for c in range(n_cards))
-    start = time.perf_counter()
+    start = time.process_time()
     result = await DecklistOptimizer(agg).optimize(deck, strategy="fewest_shops")
-    elapsed = time.perf_counter() - start
-    assert elapsed < 20, f"fewest_shops took {elapsed:.1f}s"
+    elapsed = time.process_time() - start
+    # CPU time, not wall clock, so machine load cannot flake it. Measured:
+    # about 0.8s CPU; the bound leaves a 6x margin.
+    assert elapsed < 5, f"fewest_shops used {elapsed:.1f}s CPU"
     assert result.consolidated_total_czk is not None
     assert sum(g.subtotal_czk for g in result.shopping_plan) == pytest.approx(
         result.consolidated_total_czk)
+
+
+async def test_printed_names_are_fetched_per_card_during_search_not_upfront():
+    scry = _FakeScryfall(exact={"lightning bolt": _card("Lightning Bolt")})
+    agg = _agg(untap={"Lightning Bolt": [_o("untap", "Blesk", 5), _o("untap", "Lightning Bolt", 12)]})
+    svc = CardCompareService(aggregator=agg, scryfall=scry)
+    result = await svc.optimize_decklist("1 Lightning Bolt")
+    assert result.picks[0].chosen.card_name == "Blesk"  # printed-name target added via more_targets
+    assert scry.printed_calls == ["Lightning Bolt"]
+
+
+async def test_collection_failure_keeps_cache_hits_and_backs_off():
+    scry = _FakeScryfall(fail_collection=True, partial={"lightning bolt": _card("Lightning Bolt")})
+    svc = CardCompareService(aggregator=_agg(untap={}), scryfall=scry)
+    out = await svc._resolve_decklist_names(["Lightning Bolt", "Sol Ring"])
+    assert set(out) == {"lightning bolt"}
+    assert scry.resolve_calls == []
+    assert await svc._resolve_decklist_names(["Sol Ring"]) == {}  # backing off: no lookup
+    assert scry.exact_many_calls == 1
+
+
+async def test_backoff_still_resolves_cached_names():
+    scry = _FakeScryfall(fail_collection=True, exact={"lightning bolt": _card("Lightning Bolt")})
+    svc = CardCompareService(aggregator=_agg(untap={}), scryfall=scry)
+    await svc._resolve_decklist_names(["Sol Ring"])  # fails: starts the backoff
+    out = await svc._resolve_decklist_names(["Lightning Bolt", "Sol Ring"])
+    assert set(out) == {"lightning bolt"}
+    assert scry.exact_many_calls == 1
+
+
+async def test_tokens_are_not_resolved_in_bulk():
+    scry = _FakeScryfall(exact={"goblin": _card("Goblin", "token")})
+    svc = CardCompareService(aggregator=_agg(untap={}), scryfall=scry)
+    assert await svc._resolve_decklist_names(["Goblin"]) == {}
+
+
+async def test_ligature_listing_matches_resolved_ascii_name():
+    agg = _agg(untap={"Aether Vial": [_o("untap", "Æther Vial", 40)]})
+    resolve = _resolver({"æther vial": ResolvedName("Aether Vial", ["Aether Vial"])})
+    result = await _run(agg, "1 Æther Vial", resolve_names=resolve)
+    assert result.picks[0].chosen.card_name == "Æther Vial"
+
+
+async def test_cap_keeps_shop_covering_few_expensive_cards():
+    s = list(get_args(ShopId))
+    x, y, g1, g2, fillers = s[0], s[1], s[2], s[3], s[4:16]
+    table = {sh: {} for sh in s[:16]}
+    for e, g in (("E1", g1), ("E2", g2)):
+        table[g][e] = [_o(g, e, 1000)]
+        table[x][e] = [_o(x, e, 1040)]
+    for c in range(1, 7):
+        table[y][f"C{c}"] = [_o(y, f"C{c}", 10)]
+    for f in fillers:
+        for c in range(1, 4):
+            table[f][f"C{c}"] = [_o(f, f"C{c}", 10)]
+    agg = Aggregator([StubAdapter(sh, table=t) for sh, t in table.items()])
+    deck = "\n".join(["1 E1", "1 E2"] + [f"1 C{c}" for c in range(1, 7)])
+    result = await _run(agg, deck, strategy="fewest_shops")
+    assert {g.shop for g in result.shopping_plan} == {x, y}
+
+
+async def test_fewest_shops_never_drops_a_card_with_shared_stock():
+    # Every search returns both offers (loose shop matching, names unresolved).
+    agg = Aggregator([
+        StubAdapter("untap", offers=[_o("untap", "Island", 10, qty=1)]),
+        StubAdapter("najada", offers=[_o("najada", "Snow-Covered Island", 20, qty=1)]),
+    ])
+    result = await _run(agg, "1 Island\n1 Snow-Covered Island", strategy="fewest_shops")
+    assert result.cheapest_split_missing == []
+    assert all(p.allocations and p.missing_quantity == 0 for p in result.picks)
+    assert result.consolidated_total_czk == 30
+
+
+async def test_shared_stock_goes_to_most_constrained_entry_regardless_of_order():
+    def agg():
+        return _agg(
+            untap={"Alpha": [_o("untap", "Alpha", 10, qty=1)], "Alph": [_o("untap", "Alpha", 10, qty=1)]},
+            najada={"Alpha": [_o("najada", "Alpha", 20, qty=1)]},
+        )
+    for deck in ("1 Alpha\n1 Alph", "1 Alph\n1 Alpha"):
+        result = await _run(agg(), deck)
+        assert all(p.allocations for p in result.picks), deck
+        assert result.cheapest_split_missing == []
+        assert [p.name for p in result.picks] == [l for l in (d.split(" ", 1)[1] for d in deck.split("\n"))]
+
+
+async def test_overflow_prefers_unknown_stock_over_known_out_of_stock():
+    agg = _agg(
+        untap={"Bolt": [_o("untap", "Bolt", 45, qty=1, exact=False)]},
+        najada={"Bolt": [_o("najada", "Bolt", 40, qty=0)]},
+        cernyrytir={"Bolt": [_o("cernyrytir", "Bolt", 50, qty=2)]},
+    )
+    result = await _run(agg, "4 Bolt", in_stock_only=False)
+    assert sorted((a.offer.shop, a.quantity) for a in result.picks[0].allocations) == [
+        ("cernyrytir", 2), ("untap", 2)]

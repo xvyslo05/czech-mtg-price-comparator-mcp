@@ -9,6 +9,7 @@ implementation power multiple delivery surfaces without coupling.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 import unicodedata
@@ -204,58 +205,101 @@ class CardCompareService:
             return None
         return card
 
+    @staticmethod
+    def _card_names(card: CardInfo) -> set[str]:
+        """Names an offer may carry for ``card`` that Scryfall already gave us."""
+        names = {card.name, *card.printed_names.values()}
+        if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
+            names.add(card.name.split(FACE_SEPARATOR, 1)[0].strip())
+        return names
+
     async def _name_targets(self, card: CardInfo | None) -> list[str] | None:
         """Names an offer may carry for the resolved card, or ``None`` to skip filtering."""
         if card is None or not card.name:
             return None
-        targets = {card.name, *card.printed_names.values()}
-        if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
-            targets.add(card.name.split(FACE_SEPARATOR, 1)[0].strip())
+        targets = self._card_names(card)
         try:
             targets |= await self.scryfall.printed_names(card.name)
         except Exception as exc:
             log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
         return sorted(targets)
 
+    async def _printed_names(self, card: CardInfo) -> set[str]:
+        """Printed names of ``card`` in other languages; empty on failure or while Scryfall is backing off."""
+        if time.monotonic() < self._scryfall_down_until:
+            return set()
+        try:
+            return await self.scryfall.printed_names(card.name)
+        except Exception as exc:
+            log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
+            return set()
+
     async def _exact_game_card(self, name: str) -> CardInfo | None:
         """Exact Scryfall lookup for the bulk resolver; ``None`` on a miss, a non-game object or any failure."""
+        if time.monotonic() < self._scryfall_down_until:
+            return None
         try:
             card = await asyncio.wait_for(self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S)
         except Exception as exc:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
             log.warning("scryfall exact lookup failed, name searched as typed: %s", type(exc).__name__)
             return None
         return card if is_game_card(card) else None
+
+    def _resolved_names(self, cards: dict[str, CardInfo], lookups: list[str]) -> dict[str, ResolvedName]:
+        """``ResolvedName`` per resolved game card, keyed by lowercased typed name."""
+        typed = {n.lower(): n for n in reversed(lookups)}
+        out: dict[str, ResolvedName] = {}
+        for key, card in cards.items():
+            if not card.name or not is_game_card(card):
+                continue
+            listed = shop_listed_name(card)
+            out[key] = ResolvedName(
+                search_name=listed,
+                # An exact match proves the typed name is this card.
+                targets=sorted(self._card_names(card) | {typed.get(key, listed)}),
+                extra_names=(card.name,) if listed != card.name else (),
+                more_targets=functools.partial(self._printed_names, card),
+            )
+        return out
 
     async def _resolve_decklist_names(self, names: list[str]) -> dict[str, ResolvedName]:
         """Resolve decklist names for the bulk search (exact only, never fuzzy).
 
         One Scryfall collection request, then a per-name exact lookup for the
-        first ``DECKLIST_RESOLVE_FALLBACK_BUDGET`` misses. Result is keyed by
-        lowercased name; names Scryfall does not know (or any failure) are
-        absent and get searched as typed, unfiltered.
+        first ``DECKLIST_RESOLVE_FALLBACK_BUDGET`` misses. Only tokens and
+        other non-game objects are refused. Result is keyed by lowercased
+        name; names Scryfall does not know (or any failure, which also makes
+        later lookups skip Scryfall for ``SCRYFALL_BACKOFF_S``) are absent and
+        get searched as typed, unfiltered. Printed names in other languages
+        are not fetched here: each card's ``more_targets`` does it while that
+        card's shop search runs.
         """
         lookups = [n for n in names if len(n) <= MAX_CARD_NAME_LENGTH]
+        if time.monotonic() < self._scryfall_down_until:
+            # Backing off: no requests, but cached cards still resolve.
+            try:
+                return self._resolved_names(self.scryfall.exact_cached(lookups), lookups)
+            except Exception as exc:
+                log.warning("scryfall cache read failed, names searched as typed: %s", type(exc).__name__)
+                return {}
 
         async def resolve() -> dict[str, ResolvedName]:
             try:
                 cards = dict(await self.scryfall.exact_many(lookups))
                 collection_ok = True
             except Exception as exc:
-                log.warning("scryfall collection lookup failed, bulk names not resolved: %s", type(exc).__name__)
-                cards, collection_ok = {}, False
+                # Keep what the cache and finished batches gave.
+                cards = dict(getattr(exc, "partial", {}))
+                collection_ok = False
+                self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+                log.warning("scryfall collection lookup failed, unresolved names searched as typed: %s", type(exc).__name__)
             if collection_ok:
                 misses = [n for n in lookups if n.lower() not in cards][:DECKLIST_RESOLVE_FALLBACK_BUDGET]
                 found = await asyncio.gather(*(self._exact_game_card(n) for n in misses))
                 cards.update({n.lower(): c for n, c in zip(misses, found) if c is not None})
 
-            async def one(key: str, card: CardInfo) -> tuple[str, ResolvedName] | None:
-                targets = await self._name_targets(card)
-                if targets is None:
-                    return None
-                return key, ResolvedName(search_name=shop_listed_name(card), targets=targets)
-
-            pairs = await asyncio.gather(*(one(k, c) for k, c in cards.items()))
-            return dict(p for p in pairs if p is not None)
+            return self._resolved_names(cards, lookups)
 
         try:
             return await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
