@@ -115,7 +115,7 @@ async def test_eur_price_converted(load_fixture, adapter):
         if offer.edition
         == "Magic: The Gathering | Avatar: The Last Airbender: Eternal"
     )
-    assert avatar.price_czk == round(4.0 * 25.0)
+    assert avatar.price_czk == round(4.0 * 25.0, 2)
 
 
 @pytest.mark.asyncio

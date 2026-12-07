@@ -189,16 +189,7 @@ class ScryfallClient:
         self._write_cache(cache_path, payload)
         return _to_card_info(payload)
 
-    async def exact_many(self, names: list[str]) -> dict[str, CardInfo]:
-        """Cards whose exact (case-insensitive) name is in ``names``, keyed by
-        lowercased requested name; unknown names are missing.
-
-        Reads the exact on-disk cache first, then asks Scryfall's collection
-        endpoint in batches of ``COLLECTION_BATCH_SIZE`` and caches the hits
-        like :meth:`resolve`, so later ``resolve(exact=True)`` calls reuse them.
-        Misses are not cached (face names of double-faced cards miss here but
-        resolve exactly). Raises ``httpx.HTTPError`` on failure.
-        """
+    def _read_exact_cache(self, names: list[str]) -> tuple[dict[str, CardInfo], list[str]]:
         found: dict[str, CardInfo] = {}
         todo: list[str] = []
         for name in names:
@@ -207,26 +198,49 @@ class ScryfallClient:
                 todo.append(name)
             elif not cached.get("__not_found__"):
                 found[name.lower()] = _to_card_info(cached)
-        client = await get_client()
-        for i in range(0, len(todo), COLLECTION_BATCH_SIZE):
-            batch = todo[i : i + COLLECTION_BATCH_SIZE]
-            await self._throttle()
-            async with host_slot("api.scryfall.com"):
-                resp = await client.post(
-                    f"{API_BASE}/cards/collection",
-                    json={"identifiers": [{"name": n} for n in batch]},
-                    headers={"Accept": "application/json"},
-                )
-            resp.raise_for_status()
-            by_name = {
-                c["name"].lower(): c
-                for c in resp.json().get("data") or []
-                if isinstance(c, dict) and isinstance(c.get("name"), str)
-            }
-            for name in batch:
-                if payload := by_name.get(name.lower()):
-                    self._write_cache(self._cache_path("exact", name), payload)
-                    found[name.lower()] = _to_card_info(payload)
+        return found, todo
+
+    def exact_cached(self, names: list[str]) -> dict[str, CardInfo]:
+        """Like :meth:`exact_many` but from the on-disk cache only (no requests)."""
+        return self._read_exact_cache(names)[0]
+
+    async def exact_many(self, names: list[str]) -> dict[str, CardInfo]:
+        """Cards whose exact (case-insensitive) name is in ``names``, keyed by
+        lowercased requested name; unknown names are missing.
+
+        Reads the exact on-disk cache first, then asks Scryfall's collection
+        endpoint in batches of ``COLLECTION_BATCH_SIZE`` and caches the hits
+        like :meth:`resolve`, so later ``resolve(exact=True)`` calls reuse them.
+        Misses are not cached (face names of double-faced cards miss here but
+        resolve exactly). Raises ``httpx.HTTPError`` on failure; the exception's
+        ``partial`` attribute holds what was found until then.
+        """
+        found, todo = self._read_exact_cache(names)
+        try:
+            client = await get_client()
+            for i in range(0, len(todo), COLLECTION_BATCH_SIZE):
+                batch = todo[i : i + COLLECTION_BATCH_SIZE]
+                await self._throttle()
+                async with host_slot("api.scryfall.com"):
+                    resp = await client.post(
+                        f"{API_BASE}/cards/collection",
+                        json={"identifiers": [{"name": n} for n in batch]},
+                        headers={"Accept": "application/json"},
+                    )
+                resp.raise_for_status()
+                by_name = {
+                    c["name"].lower(): c
+                    for c in resp.json().get("data") or []
+                    if isinstance(c, dict) and isinstance(c.get("name"), str)
+                }
+                for name in batch:
+                    if payload := by_name.get(name.lower()):
+                        self._write_cache(self._cache_path("exact", name), payload)
+                        found[name.lower()] = _to_card_info(payload)
+        except Exception as exc:
+            # Cache hits and finished batches are not lost to a later failure.
+            exc.partial = found  # type: ignore[attr-defined]
+            raise
         return found
 
     async def printed_names(self, name: str) -> set[str]:

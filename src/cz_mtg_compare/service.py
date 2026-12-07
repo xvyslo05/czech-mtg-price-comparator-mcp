@@ -9,16 +9,28 @@ implementation power multiple delivery surfaces without coupling.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import re
+import time
+import unicodedata
 from collections import Counter
+from collections.abc import Callable
+from difflib import SequenceMatcher
 from typing import Any
 
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
-from .models import Offer, SearchQuery, SearchResult, ShopId, ShopStatus
-from .name_match import offer_matches
-from .optimizer import DecklistOptimization, DecklistOptimizer, ProgressCallback, Strategy
+from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
+from .name_match import normalize_name, offer_matches
+from .optimizer import (
+    DecklistOptimization,
+    DecklistOptimizer,
+    ProgressCallback,
+    ResolvedName,
+    Strategy,
+)
 from .scryfall import CardInfo, ScryfallClient
 
 
@@ -30,7 +42,84 @@ FRONT_FACE_LAYOUTS = frozenset(
     {"transform", "modal_dfc", "double_faced_token", "reversible_card", "flip", "adventure"}
 )
 SCRYFALL_LOOKUP_TIMEOUT_S = 5.0
+# Bulk name resolution: how many collection misses get a per-name exact lookup
+# (the rest are searched as typed), and the cap on the whole resolution.
+DECKLIST_RESOLVE_FALLBACK_BUDGET = 25
+MAX_CARD_NAME_LENGTH = 120  # SearchQuery.name limit; longer names are never sent to Scryfall
+DECKLIST_RESOLVE_TIMEOUT_S = 45.0
+# After a failed Scryfall lookup, skip lookups for this long (fail open at once).
+SCRYFALL_BACKOFF_S = 45.0
+# Layouts of objects that are not cards a shop sells; never used to resolve a name.
+NON_GAME_LAYOUTS = frozenset(
+    {"token", "double_faced_token", "emblem", "art_series", "planar", "scheme", "vanguard", "front_card"}
+)
+_UNSET: Any = object()  # "not resolved yet" marker for compare_card's ``card`` argument
 FACE_SEPARATOR = " // "
+# Scryfall's fuzzy match can return an unrelated card ("sol rng" -> "Oathsworn
+# Giant"); a suggestion must contain the typed name or be at least this similar.
+CHECK_SUGGESTION_MIN_RATIO = 0.7
+
+
+def is_plausible_suggestion(typed: str, found: str) -> bool:
+    """Whether a fuzzy Scryfall hit ``found`` is a believable fix of ``typed``."""
+    typed_n, found_n = normalize_name(typed), normalize_name(found)
+    return typed_n in found_n or SequenceMatcher(None, typed_n, found_n).ratio() >= CHECK_SUGGESTION_MIN_RATIO
+
+
+AUTOCOMPLETE_CANDIDATES = 20  # Scryfall returns at most this many completions
+BULK_SHORTHAND_BUDGET = 40  # Scryfall requests per bulk search for legend shorthand guesses
+SUGGESTION_RESOLVE_TRIES = 3  # candidates resolved to a game card per typed name
+
+
+class SuggestionUnavailable(Exception):
+    """No suggestion could be looked up (budget spent, Scryfall failing or backing off):
+    the name is unverified, not unknown."""
+
+
+def _suggestion_candidates(typed: str, completions: list[str]) -> list[str]:
+    """Completions worth suggesting for ``typed``, best first: the single legend
+    shorthand ("Ragavan" -> "Ragavan, Nimble Pilferer"), names containing the typed
+    text as whole words (word at the start first), then as a plain substring, then
+    plausible near-misses by similarity. Several shorthands ("Jace") are ambiguous:
+    no candidates at all."""
+    typed_n = normalize_name(typed)
+    normalized = [(c, normalize_name(c)) for c in completions]
+    shorthand = [c for c, n in normalized if n.startswith(typed_n + ",")]
+    if len(shorthand) > 1:
+        return []
+    word = re.compile(rf"(?<!\w){re.escape(typed_n)}(?!\w)")
+    taken = set(shorthand)
+    at_start, whole, substring = [], [], []
+    for c, n in normalized:
+        if c in taken or typed_n not in n:
+            continue
+        taken.add(c)
+        if word.match(n):
+            at_start.append(c)
+        elif word.search(n):
+            whole.append(c)
+        else:
+            substring.append(c)
+    similar = sorted(
+        (
+            (SequenceMatcher(None, typed_n, n).ratio(), c)
+            for c, n in normalized
+            if c not in taken and is_plausible_suggestion(typed, c)
+        ),
+        reverse=True,
+    )
+    return [*shorthand, *at_start, *whole, *substring, *(c for _, c in similar)]
+
+
+def is_game_card(card: CardInfo | None) -> bool:
+    """False for tokens, emblems, vanguards, planes and other non-sold layouts."""
+    return card is not None and card.layout not in NON_GAME_LAYOUTS
+
+
+def _fold_accents(name: str) -> str:
+    """Case- and accent-insensitive form (no ligature folding), whitespace collapsed."""
+    text = unicodedata.normalize("NFKD", " ".join(name.split()).casefold())
+    return "".join(c for c in text if not unicodedata.combining(c))
 
 
 def shop_listed_name(card: CardInfo) -> str:
@@ -51,6 +140,7 @@ class CardCompareService:
         self.aggregator = aggregator or Aggregator()
         self.optimizer = optimizer or DecklistOptimizer(self.aggregator)
         self.scryfall = scryfall or ScryfallClient()
+        self._scryfall_down_until = 0.0
 
     async def search_card(
         self,
@@ -60,10 +150,12 @@ class CardCompareService:
         shops: list[ShopId] | None = None,
         exclude_shops: list[ShopId] | None = None,
         include_non_playable: bool = False,
+        card: CardInfo | None = _UNSET,
     ) -> list[Offer]:
         # An explicit empty list historically meant "all shops" on this path.
         result = await self.compare_card(
             name,
+            card=card,
             edition=edition,
             in_stock_only=in_stock_only,
             shops=shops or None,
@@ -80,30 +172,43 @@ class CardCompareService:
         shops: list[ShopId] | None = None,
         exclude_shops: list[ShopId] | None = None,
         include_non_playable: bool = False,
+        card: CardInfo | None = _UNSET,
     ) -> SearchResult:
         """Return offers plus query-scoped per-shop status for web clients.
 
-        When ``name`` is an exact Scryfall card name, offers whose shop name is
+        When ``name`` resolves to a Scryfall card (exact, or a plausible fuzzy
+        hit), shops are queried under the card's shop-listed name,
+        ``requested_name`` keeps the typed one, and offers whose shop name is
         not that card (or a printed name of it) are dropped and the per-shop
         counts and overall status recomputed; otherwise nothing is filtered.
+        ``card`` is an already resolved result of :meth:`resolve_card` (``None``
+        = unresolved); left out, the name is resolved here.
         """
+        if card is _UNSET:
+            card = await self.resolve_card(name)
+        query_name = name
+        if card is not None and _fold_accents(name) not in {
+            _fold_accents(card.name),
+            _fold_accents(shop_listed_name(card)),
+        }:
+            query_name = shop_listed_name(card)  # typo / ligature: use the confirmed name
         query = SearchQuery(
-            name=name,
+            name=query_name,
             edition=edition,
             in_stock_only=in_stock_only,
             include_non_playable=include_non_playable,
         )
-        resolving = asyncio.ensure_future(self._resolve_exact(name))
-        targets_task: asyncio.Future[list[str] | None] | None = None
+        extra_names: list[str] = []
+        if (
+            card is not None
+            and query_name == name
+            and FACE_SEPARATOR in name
+            and card.layout in FRONT_FACE_LAYOUTS
+        ):
+            extra_names = [shop_listed_name(card)]
+        targets_task = asyncio.ensure_future(self._name_targets(card))
         try:
-            extra_names: list[str] = []
-            if FACE_SEPARATOR in name:
-                card = await resolving
-                if card is not None and card.layout in FRONT_FACE_LAYOUTS:
-                    front = name.split(FACE_SEPARATOR, 1)[0].strip()
-                    extra_names = [front] if front else []
-            # Scryfall name lookups run alongside the shop searches.
-            targets_task = asyncio.ensure_future(self._name_targets(resolving))
+            # Scryfall printed-name lookups run alongside the shop searches.
             result = await self.aggregator.search_with_status(
                 query,
                 shops=shops,
@@ -112,34 +217,219 @@ class CardCompareService:
             )
             targets = await targets_task
         finally:
-            resolving.cancel()
-            if targets_task is not None:
-                targets_task.cancel()
-        return result if targets is None else _filter_by_name(result, targets)
+            targets_task.cancel()
+        result = result if targets is None else _filter_by_name(result, targets)
+        return result.model_copy(update={"requested_name": name})
 
-    async def _resolve_exact(self, name: str) -> CardInfo | None:
-        """Exact Scryfall lookup bounded by ``SCRYFALL_LOOKUP_TIMEOUT_S``; ``None`` on failure."""
-        try:
-            return await asyncio.wait_for(
-                self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S
-            )
-        except Exception as exc:
-            log.warning("scryfall exact lookup failed, offers not name-filtered: %s", type(exc).__name__)
+    async def resolve_card(self, name: str) -> CardInfo | None:
+        """Scryfall card for a typed name: exact, else a plausible fuzzy hit.
+
+        Both lookups share one ``SCRYFALL_LOOKUP_TIMEOUT_S`` deadline. ``None``
+        when nothing was found, the fuzzy hit is unrelated, the hit is not a
+        game card (token, vanguard, ...), or Scryfall failed (fail open:
+        callers then use the typed name unfiltered). A failure also skips
+        lookups for ``SCRYFALL_BACKOFF_S`` seconds.
+        """
+        if time.monotonic() < self._scryfall_down_until:
             return None
+        fuzzy = False
+        try:
+            async with asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S):
+                card = await self.scryfall.resolve(name, exact=True)
+                if card is None:
+                    fuzzy = True
+                    card = await self.scryfall.resolve(name, exact=False)
+        except Exception as exc:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            log.warning("scryfall lookup failed, using typed name unfiltered: %s", type(exc).__name__)
+            return None
+        if card is None or not card.name or not is_game_card(card):
+            return None
+        if fuzzy and not (
+            is_plausible_suggestion(name, card.name)
+            or is_plausible_suggestion(name, shop_listed_name(card))
+        ):
+            return None
+        return card
 
-    async def _name_targets(self, resolving: asyncio.Future[CardInfo | None]) -> list[str] | None:
+    async def suggest_game_card(
+        self, name: str, spend: Callable[[], bool], *, shorthand_only: bool = False
+    ) -> CardInfo | None:
+        """Game card to offer for a typed name Scryfall could not use as is.
+
+        Looks at Scryfall autocomplete for the typed text and, when that is
+        empty (typos), for its first ``max(4, len // 2)`` characters. Every
+        Scryfall call first asks ``spend()``. Tokens and other non-game objects
+        are never returned. ``None``: the search ran and nothing fits.
+        Raises ``SuggestionUnavailable`` when it could not run: ``spend()`` said
+        no, Scryfall is backing off, or a request failed (which also starts the
+        backoff, so the rest of the check stops asking).
+
+        ``shorthand_only`` (bulk search, where nobody confirms the guess) accepts
+        only a single unambiguous legend shorthand ("Ragavan" -> "Ragavan, Nimble
+        Pilferer") and skips the typo prefix lookup.
+        """
+        if time.monotonic() < self._scryfall_down_until:
+            raise SuggestionUnavailable("scryfall backing off")
+
+        def pay() -> None:
+            if not spend():
+                raise SuggestionUnavailable("suggestion budget spent")
+
+        try:
+            pay()
+            completions = await self.scryfall.autocomplete(name, limit=AUTOCOMPLETE_CANDIDATES)
+            prefix = name[: max(4, len(name) // 2)]
+            if not completions and prefix != name and not shorthand_only:
+                pay()
+                completions = await self.scryfall.autocomplete(prefix, limit=AUTOCOMPLETE_CANDIDATES)
+            candidates = _suggestion_candidates(name, completions)
+            if shorthand_only:
+                candidates = [c for c in candidates[:1] if normalize_name(c).startswith(normalize_name(name) + ",")]
+            for candidate in candidates[:SUGGESTION_RESOLVE_TRIES]:
+                pay()
+                card = await self.scryfall.resolve(candidate, exact=True)
+                if card is not None and card.name and is_game_card(card):
+                    return card
+        except SuggestionUnavailable:
+            raise
+        except Exception as exc:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            log.warning("scryfall suggestion lookup failed: %s", type(exc).__name__)
+            raise SuggestionUnavailable("scryfall failed") from exc
+        return None
+
+    @staticmethod
+    def _card_names(card: CardInfo) -> set[str]:
+        """Names an offer may carry for ``card`` that Scryfall already gave us."""
+        names = {card.name, *card.printed_names.values()}
+        if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
+            names.add(card.name.split(FACE_SEPARATOR, 1)[0].strip())
+        return names
+
+    async def _name_targets(self, card: CardInfo | None) -> list[str] | None:
         """Names an offer may carry for the resolved card, or ``None`` to skip filtering."""
-        card = await resolving
         if card is None or not card.name:
             return None
-        targets = {card.name, *card.printed_names.values()}
-        if card.layout in FRONT_FACE_LAYOUTS and FACE_SEPARATOR in card.name:
-            targets.add(card.name.split(FACE_SEPARATOR, 1)[0].strip())
+        targets = self._card_names(card)
         try:
             targets |= await self.scryfall.printed_names(card.name)
         except Exception as exc:
             log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
         return sorted(targets)
+
+    async def _printed_names(self, card: CardInfo) -> set[str]:
+        """Printed names of ``card`` in other languages; empty on failure or while Scryfall is backing off."""
+        if time.monotonic() < self._scryfall_down_until:
+            return set()
+        try:
+            return await self.scryfall.printed_names(card.name)
+        except Exception as exc:
+            log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
+            return set()
+
+    async def _exact_game_card(self, name: str) -> CardInfo | None:
+        """Exact Scryfall lookup for the bulk resolver; ``None`` on a miss, a non-game object or any failure."""
+        if time.monotonic() < self._scryfall_down_until:
+            return None
+        try:
+            card = await asyncio.wait_for(self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S)
+        except Exception as exc:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            log.warning("scryfall exact lookup failed, name searched as typed: %s", type(exc).__name__)
+            return None
+        return card if is_game_card(card) else None
+
+    def _resolved_names(self, cards: dict[str, CardInfo], lookups: list[str]) -> dict[str, ResolvedName]:
+        """``ResolvedName`` per resolved game card, keyed by lowercased typed name."""
+        typed = {n.lower(): n for n in reversed(lookups)}
+        out: dict[str, ResolvedName] = {}
+        for key, card in cards.items():
+            if not card.name or not is_game_card(card):
+                continue
+            listed = shop_listed_name(card)
+            out[key] = ResolvedName(
+                search_name=listed,
+                # An exact match proves the typed name is this card.
+                targets=sorted(self._card_names(card) | {typed.get(key, listed)}),
+                extra_names=(card.name,) if listed != card.name else (),
+                more_targets=functools.partial(self._printed_names, card),
+            )
+        return out
+
+    async def _shorthand_names(self, unresolved: list[str]) -> dict[str, ResolvedName]:
+        """Resolve names Scryfall gave no game card for ("Ragavan" is a token) when
+        autocomplete has exactly one legend shorthand ("Ragavan, Nimble Pilferer").
+        Nothing else is guessed in bulk. Spends a bounded number of Scryfall
+        requests; when they run out or Scryfall fails the names stay unresolved."""
+        calls = BULK_SHORTHAND_BUDGET
+
+        def spend() -> bool:
+            nonlocal calls
+            calls -= 1
+            return calls >= 0
+
+        async def one(name: str) -> tuple[str, CardInfo | None]:
+            try:
+                return name, await self.suggest_game_card(name, spend, shorthand_only=True)
+            except SuggestionUnavailable:
+                return name, None
+
+        found = await asyncio.gather(*(one(n) for n in unresolved[:DECKLIST_RESOLVE_FALLBACK_BUDGET]))
+        # No lookups: the typed name is not proven by the guess, only the card's own names count.
+        return {
+            n.lower(): rn
+            for n, card in found
+            if card is not None
+            for rn in self._resolved_names({n.lower(): card}, []).values()
+        }
+
+    async def _resolve_decklist_names(self, names: list[str]) -> dict[str, ResolvedName]:
+        """Resolve decklist names for the bulk search (exact only, never fuzzy).
+
+        One Scryfall collection request, then a per-name exact lookup for the
+        first ``DECKLIST_RESOLVE_FALLBACK_BUDGET`` misses. Only tokens and
+        other non-game objects are refused. Result is keyed by lowercased
+        name; names Scryfall does not know (or any failure, which also makes
+        later lookups skip Scryfall for ``SCRYFALL_BACKOFF_S``) are absent and
+        get searched as typed and keep only offers that plainly carry the typed name. Printed names in other languages
+        are not fetched here: each card's ``more_targets`` does it while that
+        card's shop search runs.
+        """
+        lookups = [n for n in names if len(n) <= MAX_CARD_NAME_LENGTH]
+        if time.monotonic() < self._scryfall_down_until:
+            # Backing off: no requests, but cached cards still resolve.
+            try:
+                return self._resolved_names(self.scryfall.exact_cached(lookups), lookups)
+            except Exception as exc:
+                log.warning("scryfall cache read failed, names searched as typed: %s", type(exc).__name__)
+                return {}
+
+        async def resolve() -> dict[str, ResolvedName]:
+            try:
+                cards = dict(await self.scryfall.exact_many(lookups))
+                collection_ok = True
+            except Exception as exc:
+                # Keep what the cache and finished batches gave.
+                cards = dict(getattr(exc, "partial", {}))
+                collection_ok = False
+                self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+                log.warning("scryfall collection lookup failed, unresolved names searched as typed: %s", type(exc).__name__)
+            if collection_ok:
+                misses = [n for n in lookups if n.lower() not in cards][:DECKLIST_RESOLVE_FALLBACK_BUDGET]
+                found = await asyncio.gather(*(self._exact_game_card(n) for n in misses))
+                cards.update({n.lower(): c for n, c in zip(misses, found) if c is not None})
+
+            resolved = self._resolved_names(cards, lookups)
+            if collection_ok:
+                resolved.update(await self._shorthand_names([n for n in lookups if n.lower() not in resolved]))
+            return resolved
+
+        try:
+            return await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
+        except Exception as exc:
+            log.warning("decklist name resolution failed, searching names as typed: %s", type(exc).__name__)
+            return {}
 
     def list_shops(self) -> list[ShopStatus]:
         return self.aggregator.status()
@@ -156,6 +446,7 @@ class CardCompareService:
         exclude_shops: list[ShopId] | None = None,
         strategy: Strategy = "cheapest",
         on_progress: ProgressCallback | None = None,
+        min_condition: Condition | None = None,
     ) -> DecklistOptimization:
         return await self.optimizer.optimize(
             decklist,
@@ -165,6 +456,8 @@ class CardCompareService:
             exclude_shops=exclude_shops,
             strategy=strategy,
             on_progress=on_progress,
+            min_condition=min_condition,
+            resolve_names=self._resolve_decklist_names,
         )
 
     def shop_account_capabilities(self) -> list[dict[str, Any]]:

@@ -163,10 +163,11 @@ class ManaleakAdapter(ShopAdapter):
             # product page is read.
             condition=Condition.UNKNOWN,
             foil=foil,
-            price_czk=int(round(price_gbp * gbp_to_czk)),
+            price_czk=round(price_gbp * gbp_to_czk, 2),
             price_native=price_gbp,
             currency="GBP",
             stock_qty=1 if in_stock else 0,
+            stock_exact=not in_stock,
             url=f"{BASE}/index.php?route=product/product&product_id={product_id}",
             shop_ref=product_id,
         )
@@ -243,8 +244,9 @@ class ManaleakAdapter(ShopAdapter):
                     update={
                         "condition": condition,
                         "price_native": price,
-                        "price_czk": int(round(price * gbp_to_czk)),
+                        "price_czk": round(price * gbp_to_czk, 2),
                         "stock_qty": int(qty_match.group(1)),
+                        "stock_exact": True,
                     }
                 )
             )

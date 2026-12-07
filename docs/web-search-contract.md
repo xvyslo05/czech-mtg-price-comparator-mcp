@@ -246,7 +246,7 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   ```
 
   `card` events arrive in completion order (not list order). `result.data` is
-  the same body as the non-stream endpoint; `quota` has the `charged` shape of
+  the same body as the non-stream endpoint, including `shop_status` (below); `quota` has the `charged` shape of
   `/v1/cards/compare` (`null` when the quota is disabled). The usage is
   charged just before `result`; a repeat of the same list is free
   (`charged: false`). Failures end the stream with a final line instead of
@@ -281,22 +281,37 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
 
   `entries` are the distinct cards in list order (merged case-insensitively as
   in the optimizer, `name` is the first spelling, `count` the summed quantity).
-  `status` is `ok` (the name exists, `card` is the canonical Scryfall name),
-  `suggestion` (no exact match, Scryfall fuzzy found `card`) or `unknown`
-  (`card` is `null`). `card` is the name shops list the card under: the front
+  `status` is `ok` (the name exists, `card` is the canonical Scryfall name, or
+  it could not be verified, see below), `suggestion` (no usable exact match;
+  `card` is a fuzzy hit or an autocomplete completion) or `unknown` (`card` is
+  `null`). A token or other non-game object (`Ragavan`, `Jace` resolve to
+  tokens) is never `ok` and never a suggestion. `card` is the name shops list the card under: the front
   face for double-faced, adventure and flip cards, `A // B` for split cards.
   A fuzzy match is only a `suggestion` when it contains the typed name or is
   at least 70 % similar to it; an unrelated match (`sol rng` → `Oathsworn
-  Giant`) is `unknown`.
+  Giant`) is not offered. For a name with no usable hit (a token, a typo, a
+  too-short name) Scryfall autocomplete of the typed text supplies the
+  suggestion, preferring a single legend shorthand (`Ragavan` → `Ragavan,
+  Nimble Pilferer`; several, as for `Jace`, are ambiguous and give none), then
+  names containing the typed text (whole words first), then similar names; each
+  candidate must resolve to a game card. When that is empty, autocomplete of
+  the first `max(4, len/2)` characters is tried and the most similar plausible
+  completion wins (`Thoughtsieze` → `Thoughtseize`, `sol rnig` → `Sol Ring`).
+  If nothing qualifies the name is `unknown`.
   Names longer than 120 characters are `unknown` without any lookup. At most 25
   names per request that the batch missed get per-name lookups (list order); the
   remaining misses are returned as `ok` with `card` equal to the typed name
-  (unverified). `unparsed` holds the parser's messages (e.g.
+  (unverified). Suggestion lookups share a budget of 20 Scryfall requests per
+  check; once it is spent, or an autocomplete/candidate request fails (which
+  also pauses Scryfall lookups for 45 s) or Scryfall is already backing off,
+  the affected names are `ok` with `card` equal to the typed name
+  (unverified), never `unknown`. `unparsed` holds the parser's messages (e.g.
   `line 3: could not parse '...'`), not raw lines, the same strings as
   `parser_errors` of the optimize result.
   Lookup: the exact-name disk cache, then one Scryfall `cards/collection`
   call per 75 names (hits are cached), then `cards/named` exact and fuzzy for
-  the rest. A Scryfall failure or the 45 s overall timeout returns
+  the rest, then `cards/autocomplete` for names without a usable hit. A
+  failure of the batch or per-name lookups, or the 45 s overall timeout, returns
   `502 {"detail": "Name check unavailable"}` without upstream detail.
 - `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
   `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:
@@ -309,3 +324,12 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   newest first.
 - If the quota store is unavailable, searches fail closed with
   `503 {"detail": "search temporarily unavailable"}`.
+
+### `shop_status` of a bulk result
+
+`DecklistOptimization` (`POST /v1/decklists/optimize` and the stream `result.data`)
+carries `shop_status`: one `{"shop", "status", "failed_cards"}` per shop queried
+during the run. `status` is `unavailable` when the shop's circuit breaker
+skipped it for at least one card, else `error` when it failed for at least one
+card, else `success`; `failed_cards` counts cards for which it errored or was
+unavailable. Use it to tell why totals differ between runs.

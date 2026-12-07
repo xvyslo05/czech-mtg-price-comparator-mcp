@@ -24,14 +24,23 @@ def _isolate_fx_cache(tmp_path, monkeypatch):
 
 class _OfflineScryfall:
     """Default Scryfall client for services built without one: knows no card,
-    so name filtering stays off and tests never touch the network or the
+    so every name stays unresolved and tests never touch the network or the
     developer's real Scryfall cache."""
 
     async def resolve(self, name, *, exact=False):
         return None
 
+    async def exact_many(self, names):
+        return {}
+
+    def exact_cached(self, names):
+        return {}
+
     async def printed_names(self, name):
         return set()
+
+    async def autocomplete(self, query, *, limit=10):
+        return []
 
 
 @pytest.fixture(autouse=True)

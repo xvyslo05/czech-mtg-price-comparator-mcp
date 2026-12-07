@@ -117,7 +117,7 @@ def test_product_attributes_exact_price_stock_and_condition(
         title=options[0][3],
     )
     assert enriched is not None
-    assert enriched.price_czk == round(0.4 * 30.0)
+    assert enriched.price_czk == round(0.4 * 30.0, 2)
     assert enriched.stock_qty == 64
     assert enriched.condition is Condition.NM
 

@@ -1,0 +1,202 @@
+"""Unresolved bulk names (tokens, short names, Scryfall outage) and per-shop run status."""
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from cz_mtg_compare.aggregator import Aggregator
+from cz_mtg_compare.models import SearchQuery
+from cz_mtg_compare.name_match import unresolved_offer_matches
+from cz_mtg_compare.optimizer import DecklistOptimizer
+from cz_mtg_compare.service import CardCompareService
+
+from ._factories import FakeScryfall as _FakeScryfall, StubAdapter, fake_card as _card, make_offer
+
+
+@pytest.mark.parametrize(
+    ("offer", "typed", "expected"),
+    [
+        ("Ragavan, Nimble Pilferer", "Ragavan", True),
+        ("Ragavan Token (R 2/1) // Treasure Token", "Ragavan", False),
+        ("Treasure Token", "Treasure", False),
+        ("Jace's Ingenuity", "Jace", False),
+        ("Wall of Swords", "swords", False),
+        ("Fire // Ice", "Fire", True),
+        ("Fire // Ice", "ice", False),  # back faces never match
+        ("Fire // Ice (V.2)", "fire // ice", True),
+        ("Lightning Bolt [Foil]", "lightning bolt", True),
+        ("Lightning Bolt Token", "Lightning Bolt", False),
+        ("Lightning Bolts", "Lightning Bolt", False),
+        ("anything", "", False),
+        ("Emeritus of Conflict // Lightning Bolt", "Lightning Bolt", False),
+        ("Delver of Secrets", "Delver of Secrets // Insectile Aberration", True),
+        ("Delver of Secrets // Insectile Aberration", "Delver of Secrets", True),
+        ("Fire // Flood", "Fire // Ice", False),
+        ("Jace, the Mind Sculptor", "Jace the Mind Sculptor", True),
+        ("Urza's Saga", "Urzas Saga", True),
+        ("Lightning Bolt", "Lightning Bolt [M11]", True),
+    ],
+)
+def test_unresolved_offer_matches(offer, typed, expected):
+    assert unresolved_offer_matches(offer, typed) is expected
+
+
+def _svc(table, scry):
+    return CardCompareService(aggregator=Aggregator([StubAdapter("tolarie", table=table)]), scryfall=scry)
+
+
+async def test_unresolved_short_names_buy_the_card_never_a_token_or_another_card():
+    table = {
+        "Ragavan": [
+            make_offer(name="Ragavan Token (R 2/1) // Treasure Token", price=5),
+            make_offer(name="Ragavan, Nimble Pilferer", price=1000),
+        ],
+        "Jace": [make_offer(name="Jace's Ingenuity", price=9)],
+        "swords": [make_offer(name="Wall of Swords", price=1)],
+    }
+    # Scryfall resolves "Ragavan" to a token only: unresolved in the bulk search.
+    scry = _FakeScryfall(exact={"ragavan": _card("Ragavan", "token")})
+    result = await _svc(table, scry).optimize_decklist("4 Ragavan\n1 Jace\n1 swords")
+    picks = {p.name: p for p in result.picks}
+    assert picks["Ragavan"].chosen.card_name == "Ragavan, Nimble Pilferer"
+    assert picks["Ragavan"].chosen_total_czk == 1000  # stub stock is 1
+    assert picks["Jace"].missing and picks["swords"].missing
+
+
+async def test_scryfall_outage_still_finds_full_names():
+    table = {
+        "Lightning Bolt": [make_offer(name="Lightning Bolt", price=12), make_offer(name="Lightning Bolt Token", price=1)],
+        "Fire // Ice": [make_offer(name="Fire // Ice", price=20)],
+    }
+    scry = _FakeScryfall(fail_collection=True)
+    result = await _svc(table, scry).optimize_decklist("1 Lightning Bolt\n1 Fire // Ice")
+    assert [p.chosen.card_name for p in result.picks] == ["Lightning Bolt", "Fire // Ice"]
+    assert result.cheapest_split_total_czk == 32
+
+
+async def test_optimizer_without_resolver_keeps_offers_unfiltered():
+    agg = Aggregator([StubAdapter("tolarie", table={"A": [make_offer(name="Something Else", price=3)]})])
+    result = await DecklistOptimizer(agg).optimize("1 A")
+    assert result.picks[0].chosen.card_name == "Something Else"
+
+
+# --- shop_status -------------------------------------------------------------
+
+class _FailsFor(StubAdapter):
+    """Raises for the named queries, answers the others."""
+
+    def __init__(self, shop, fail_names):
+        super().__init__(shop, offers=[make_offer(shop=shop, name="A"), make_offer(shop=shop, name="B")])
+        self._fail = fail_names
+
+    async def search(self, query: SearchQuery):
+        if query.name in self._fail:
+            raise httpx.ConnectError("down")
+        return [o for o in await super().search(query) if o.card_name == query.name]
+
+
+async def test_shop_status_success_error_and_failed_cards():
+    agg = Aggregator([StubAdapter("tolarie", offers=[make_offer(name="A"), make_offer(name="B")]), _FailsFor("najada", {"B"})])
+    result = await DecklistOptimizer(agg).optimize("1 A\n1 B")
+    status = {s.shop: s for s in result.shop_status}
+    assert status["tolarie"].status == "success" and status["tolarie"].failed_cards == 0
+    assert status["najada"].status == "error" and status["najada"].failed_cards == 1
+    assert [s.shop for s in result.shop_status] == ["tolarie", "najada"]
+
+
+async def test_shop_status_unavailable_when_breaker_skipped_the_shop():
+    broken = StubAdapter("najada", raise_exc=httpx.ConnectError("down"))
+    agg = Aggregator([StubAdapter("tolarie", offers=[make_offer(name="A")]), broken], failure_threshold=1)
+    await agg.search_with_status(SearchQuery(name="warm"))  # opens najada's breaker
+    result = await DecklistOptimizer(agg).optimize("1 A\n1 B")
+    status = {s.shop: s for s in result.shop_status}
+    assert status["najada"].status == "unavailable" and status["najada"].failed_cards == 2
+    assert status["tolarie"].status == "success"
+
+
+async def test_shop_status_respects_shop_filters_and_empty_list_means_all():
+    agg = Aggregator([StubAdapter("tolarie", offers=[]), StubAdapter("najada", offers=[])])
+    only = await DecklistOptimizer(agg).optimize("1 A", shops=["najada"])
+    assert [s.shop for s in only.shop_status] == ["najada"]
+    denied = await DecklistOptimizer(agg).optimize("1 A", exclude_shops=["najada"])
+    assert [s.shop for s in denied.shop_status] == ["tolarie"]
+    everything = await DecklistOptimizer(agg).optimize("1 A", shops=[])
+    assert {s.shop for s in everything.shop_status} == {"tolarie", "najada"}
+
+
+# --- ambiguous legend shorthand ---------------------------------------------
+
+async def test_ambiguous_shorthand_buys_nothing_single_shorthand_still_buys():
+    table = {
+        "Jace": [
+            make_offer(name="Jace, the Mind Sculptor", price=800),
+            make_offer(name="Jace, Cunning Castaway", price=5),
+        ],
+        "Atraxa": [
+            make_offer(name="Atraxa, Grand Unifier", price=90),
+            make_offer(name="Atraxa, Praetors' Voice", price=60),
+        ],
+        "Ragavan": [make_offer(name="Ragavan, Nimble Pilferer", price=1000)],
+        "Fire": [make_offer(name="Fire // Ice", price=20), make_offer(name="Fire, Something", price=1)],
+    }
+    result = await _svc(table, _FakeScryfall()).optimize_decklist("1 Jace\n1 Atraxa\n1 Ragavan\n1 Fire")
+    picks = {p.name: p for p in result.picks}
+    assert picks["Jace"].missing and picks["Atraxa"].missing
+    assert picks["Ragavan"].chosen.card_name == "Ragavan, Nimble Pilferer"
+    assert picks["Fire"].chosen.card_name == "Fire // Ice"  # exact beats shorthand
+
+
+async def test_outage_does_not_buy_the_back_face_card():
+    table = {"Lightning Bolt": [
+        make_offer(name="Emeritus of Conflict // Lightning Bolt", price=5),
+        make_offer(name="Lightning Bolt", price=12),
+    ]}
+    result = await _svc(table, _FakeScryfall(fail_collection=True)).optimize_decklist("1 Lightning Bolt")
+    assert result.picks[0].chosen.price_czk == 12
+
+
+# --- traderonline token listings, bulk legend shorthand ----------------------
+
+@pytest.mark.parametrize(
+    "listing",
+    ["Ragavan // Schatz", "Ragavan // Treasure", "Ragavan / Schatz - Spielstein",
+     "Ragavan Jeton", "Ragavan Gettone", "Ragavan Ficha", "Ragavan Žeton"],
+)
+def test_token_listings_in_other_languages_never_match(listing):
+    assert unresolved_offer_matches(listing, "Ragavan") is False
+
+
+def test_back_face_rule_needs_the_typed_front_face():
+    assert unresolved_offer_matches("Ragavan // Treasure", "Ragavan") is False
+    assert unresolved_offer_matches("Fire // Ice", "Fire") is True
+
+
+async def test_bulk_shorthand_resolves_token_name_to_the_legend():
+    table = {"Ragavan, Nimble Pilferer": [
+        make_offer(name="Ragavan, Nimble Pilferer", price=999),
+        make_offer(name="Ragavan // Treasure", price=48),
+        make_offer(name="Ragavan", price=1),
+    ]}
+    scry = _FakeScryfall(
+        exact={"ragavan": _card("Ragavan", "token")},
+        completions={"Ragavan": ["Ragavan Token", "Ragavan, Nimble Pilferer"]},
+        resolvable={"ragavan, nimble pilferer": _card("Ragavan, Nimble Pilferer")},
+    )
+    result = await _svc(table, scry).optimize_decklist("1 Ragavan")
+    assert result.picks[0].chosen.card_name == "Ragavan, Nimble Pilferer"
+    assert result.picks[0].chosen.price_czk == 999
+
+
+async def test_bulk_does_not_guess_ambiguous_or_non_shorthand_names():
+    table = {"Jace": [make_offer(name="Jace's Ingenuity", price=9)]}
+    scry = _FakeScryfall(
+        completions={"Jace": ["Jace, the Mind Sculptor", "Jace, Cunning Castaway", "Jace's Ingenuity"],
+                     "swords": ["Swords to Plowshares"]},
+        resolvable={"swords to plowshares": _card("Swords to Plowshares")},
+    )
+    svc = _svc(table, scry)
+    out = await svc._resolve_decklist_names(["Jace", "swords"])
+    assert out == {}
+    assert scry.autocomplete_calls == ["Jace", "swords"]  # no typo prefix lookups
+    failing = _svc(table, _FakeScryfall(autocomplete_error=RuntimeError("429")))
+    assert await failing._resolve_decklist_names(["Jace"]) == {}

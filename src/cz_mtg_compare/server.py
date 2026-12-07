@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
@@ -28,7 +28,8 @@ async def search_card(
     """Search a Magic: The Gathering single card across Czech shops.
 
     Returns a flat list of offers sorted by price_czk ascending. Each offer has shop, edition,
-    condition, language, foil, price_czk, stock_qty, and a deep-link url.
+    condition, language, foil, price_czk (CZK, up to 2 decimals), stock_qty, stock_exact
+    (false when the shop does not state a quantity), and a deep-link url.
 
     Shop selection:
     - `shops`: optional allow-list. If given, only these shops are queried. None = all.
@@ -78,6 +79,7 @@ async def optimize_decklist(
     shops: list[ShopId] | None = None,
     exclude_shops: list[ShopId] | None = None,
     strategy: Strategy = "cheapest",
+    min_condition: Literal["NM", "EX", "GD", "LP", "PL", "HP"] | None = None,
 ) -> DecklistOptimization:
     """Resolve a Magic decklist (Arena/MTGO text) against all shops in parallel
     and return a `shopping_plan` built under one of two strategies.
@@ -95,20 +97,28 @@ async def optimize_decklist(
 
     Response shape:
     - `strategy`: echoes the strategy that produced the picks/plan.
-    - `picks`: chosen offer per card under the active strategy.
-    - `shopping_plan`: the picks regrouped per shop — render as a summary
-      table. Each group has the shop name, a `lines` list (quantity, card
-      name, edition, condition, foil, unit price, subtotal, url) and a
-      `subtotal_czk`. Groups sorted by descending shop subtotal.
+    - `picks`: per card under the active strategy, the `allocations` (offer,
+      quantity, subtotal) the copies are bought from, cheapest first.
+      Allocation is stock-aware: an offer supplies at most its `stock_qty`
+      (when `stock_exact` is true) and the rest comes from the next offers.
+      `missing_quantity` is the number of copies no offer could supply.
+      `chosen` / `chosen_total_czk` mirror the first allocation / the sum.
+    - `shopping_plan`: the allocations regrouped per shop — render as a
+      summary table. Each group has the shop name, a `lines` list (one per
+      allocation: quantity, card name, edition, condition, foil, language,
+      stock_exact, unit price, subtotal, url) and a `subtotal_czk`. Groups
+      sorted by descending shop subtotal. All CZK amounts are decimals
+      (2 places).
     - `cheapest_split_total_czk`: total of the per-card cheapest split,
       always populated as a reference even in fewest_shops mode.
     - `consolidated_total_czk`: total of the consolidated plan in
       fewest_shops mode (equals the sum of `shopping_plan` subtotals).
       `null` in cheapest mode.
     - `per_shop_bundles`: how each individual shop covers the decklist on
-      its own (cards covered/missing, single-shop total CZK), sorted
-      best-to-worst.
-    - `cheapest_split_missing`: cards no shop has in stock.
+      its own (a card counts as covered only when the shop can supply the
+      full quantity; single-shop total CZK), sorted best-to-worst.
+    - `cheapest_split_missing`: cards no shop has in stock (cards only
+      partly available show a `missing_quantity` in their pick).
 
     When presenting results to the user, render the `shopping_plan` as a
     per-shop chart: one section per shop with a table of cards to buy from
@@ -135,6 +145,16 @@ async def optimize_decklist(
     Display-only products (Art Series, oversized, helper cards) are excluded by
     default. Pass `include_non_playable=True` to keep them in the picks.
 
+    Card names Scryfall knows are matched strictly: only offers of that exact
+    card count (a "Lightning Bolt" never matches "Emeritus of Conflict //
+    Lightning Bolt"); unknown names are searched as typed. Deck lines may use
+    a trailing quantity (`Lightning Bolt x4`, `×4`, `4x`) and `SB: 2 Negate`
+    for sideboard cards.
+
+    `min_condition` (NM, EX, GD, LP, PL or HP; best to worst in that order)
+    drops offers in a worse condition and offers of unknown condition.
+    Default (None) accepts any condition.
+
     Shop selection mirrors `search_card`:
     - `shops`: allow-list (None = all configured shops).
     - `exclude_shops`: deny-list (applied after the allow-list).
@@ -148,6 +168,7 @@ async def optimize_decklist(
         shops=shops,
         exclude_shops=exclude_shops,
         strategy=strategy,
+        min_condition=min_condition,
     )
 
 

@@ -206,3 +206,49 @@ def test_annotations_and_sections_still_work_with_multiple_items():
 def test_total_limit_still_applies_across_items():
     with pytest.raises(ValueError):
         parse_decklist("600 Island, 401 Swamp")
+
+
+@pytest.mark.parametrize("item", ["Lightning Bolt x4", "Lightning Bolt X4", "Lightning Bolt ×4",
+                                  "Lightning Bolt x 4", "Lightning Bolt 4x", "Lightning Bolt 4 ×"])
+def test_trailing_quantity_forms(item):
+    assert _pairs(item) == [(4, "Lightning Bolt")]
+
+
+def test_trailing_quantity_only_without_leading_quantity():
+    assert _pairs("2 Lightning Bolt x4") == [(2, "Lightning Bolt x4")]
+
+
+def test_bare_trailing_number_is_not_a_quantity():
+    assert _pairs("Lightning Bolt 4") == [(1, "Lightning Bolt 4")]
+    assert _pairs("Borrowing 100,000 Arrows") == [(1, "Borrowing 100,000 Arrows")]
+
+
+def test_trailing_quantity_in_multi_item_line():
+    assert _pairs("Sol Ring x2; Island 3x") == [(2, "Sol Ring"), (3, "Island")]
+
+
+def test_sb_prefix_marks_sideboard_item():
+    result = parse_decklist("4 Lightning Bolt\nSB: 2 Negate\nsb:1 Duress\nSB : Island x3")
+    assert [(e.quantity, e.name, e.section.value) for e in result.entries] == [
+        (4, "Lightning Bolt", "main"), (2, "Negate", "sideboard"),
+        (1, "Duress", "sideboard"), (3, "Island", "sideboard")]
+
+
+def test_sb_prefix_does_not_switch_section_for_later_lines():
+    result = parse_decklist("SB: 1 Negate\n1 Island")
+    assert [e.section.value for e in result.entries] == ["sideboard", "main"]
+
+
+def test_bare_sb_header_still_a_section():
+    result = parse_decklist("SB:\n1 Negate")
+    assert [e.section.value for e in result.entries] == ["sideboard"]
+
+
+def test_comma_after_trailing_quantity_splits_items():
+    assert _pairs("Sol Ring x2, Lightning Bolt x3") == [(2, "Sol Ring"), (3, "Lightning Bolt")]
+    assert _pairs("Sol Ring 2x, Island x1, Swamp x4") == [(2, "Sol Ring"), (1, "Island"), (4, "Swamp")]
+    assert _pairs("Jace, the Mind Sculptor x2") == [(2, "Jace, the Mind Sculptor")]
+
+
+def test_trailing_quantity_after_set_annotation_is_not_read():
+    assert _pairs("Lightning Bolt (M10) x4") == [(1, "Lightning Bolt")]

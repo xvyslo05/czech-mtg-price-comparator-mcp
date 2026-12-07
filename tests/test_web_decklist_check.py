@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 import respx
 
 from cz_mtg_compare.aggregator import Aggregator
@@ -16,9 +17,17 @@ from ._factories import StubAdapter
 from ._web_env import Env
 
 U = SearchUsage.__table__
+
+
+@pytest.fixture(autouse=True)
+def _no_scryfall_throttle(monkeypatch):
+    monkeypatch.setattr("cz_mtg_compare.scryfall.MIN_REQUEST_INTERVAL_S", 0)
+
 CHECK = "/v1/decklists/check"
 COLLECTION = "https://api.scryfall.com/cards/collection"
 NAMED = "https://api.scryfall.com/cards/named"
+AUTOCOMPLETE = "https://api.scryfall.com/cards/autocomplete"
+NO_COMPLETIONS = {"data": []}
 
 
 def settings(**kw) -> QuotaSettings:
@@ -56,6 +65,7 @@ async def test_ok_suggestion_unknown_and_case_insensitive_merge(tmp_path):
             mock.get(NAMED, params={"fuzzy": "soulring"}).respond(200, json=card("Sol Ring"))
             mock.get(NAMED, params={"exact": "Zzzz"}).respond(404, json={})
             mock.get(NAMED, params={"fuzzy": "Zzzz"}).respond(404, json={})
+            mock.get(AUTOCOMPLETE).respond(200, json=NO_COMPLETIONS)
             r = await free.post(CHECK, json={"decklist": "1 sol ring\n5 soulring\n2 Zzzz\n3 Sol Ring"})
         assert r.status_code == 200
         assert r.json() == {
@@ -180,19 +190,28 @@ async def test_unparsed_lines_are_reported(tmp_path):
         assert "0 Island" in body["unparsed"][0] and "(not a card)" in body["unparsed"][1]
 
 
-async def test_quota_disabled_allows_anonymous(tmp_path):
+async def test_quota_disabled_still_requires_verified_login(tmp_path):
     async with env_for(tmp_path, quota=QuotaSettings(enabled=False)) as env:
         with respx.mock() as mock:
             mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
-            r = await env.client().post(CHECK, json={"decklist": "1 Sol Ring"})
-        assert r.status_code == 200
+            anon = await env.client().post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert anon.status_code == 401
+            unverified, _ = await env.user("u@example.com", verified=False)
+            denied = await unverified.post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert denied.status_code == 402 and denied.json()["code"] == "plan_required"
+            verified, _ = await env.user("v@example.com", ip="198.51.100.7")
+            ok = await verified.post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert ok.status_code == 200
 
 
 async def test_exhausted_budget_denies_only_what_the_search_would(tmp_path):
     async with env_for(tmp_path, quota=settings(free_per_day=1)) as env:
         free, _ = await env.user()
-        assert (await free.post("/v1/decklists/optimize", json={"decklist": "1 Sol Ring"})).status_code == 200
-        with respx.mock() as mock:
+        # The bulk search resolves names through Scryfall too (and caches Sol Ring).
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
+            assert (await free.post("/v1/decklists/optimize", json={"decklist": "1 Sol Ring"})).status_code == 200
+        with respx.mock(assert_all_called=False) as mock:
             mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
             same = await free.post(CHECK, json={"decklist": "1 sol ring"})
             assert same.status_code == 200
@@ -211,12 +230,14 @@ async def test_fallback_budget_limits_per_name_requests(tmp_path):
         with respx.mock() as mock:
             mock.post(COLLECTION).mock(return_value=collection([], names))
             named = mock.get(NAMED).respond(404, json={})
+            mock.get(AUTOCOMPLETE).respond(200, json=NO_COMPLETIONS)
             r = await free.post(CHECK, json={"decklist": "\n".join(f"1 {n}" for n in names)})
         assert r.status_code == 200
         modes = sorted(next(iter(c.request.url.params.keys())) for c in named.calls)
         assert modes == ["exact"] * 25 + ["fuzzy"] * 25
         entries = r.json()["entries"]
-        assert [e["status"] for e in entries[:25]] == ["unknown"] * 25
+        # Names whose suggestion lookup ran are unknown; once that budget is spent the rest stay unverified.
+        assert {e["status"] for e in entries[:25]} <= {"unknown", "ok"}
         assert entries[25:] == [
             {"name": n, "count": 1, "status": "ok", "card": n} for n in names[25:]
         ]
@@ -257,6 +278,7 @@ async def test_unrelated_fuzzy_match_is_unknown_and_partial_name_is_a_suggestion
             mock.post(COLLECTION).mock(return_value=collection([], ["sol rng", "atraxa"]))
             mock.get(NAMED, params={"exact": "sol rng"}).respond(404, json={})
             mock.get(NAMED, params={"fuzzy": "sol rng"}).respond(200, json=card("Oathsworn Giant"))
+            mock.get(AUTOCOMPLETE).respond(200, json=NO_COMPLETIONS)
             mock.get(NAMED, params={"exact": "atraxa"}).respond(404, json={})
             mock.get(NAMED, params={"fuzzy": "atraxa"}).respond(200, json=card("Atraxa, Praetors' Voice"))
             r = await free.post(CHECK, json={"decklist": "5 sol rng\n1 atraxa"})
@@ -265,3 +287,120 @@ async def test_unrelated_fuzzy_match_is_unknown_and_partial_name_is_a_suggestion
             {"name": "sol rng", "count": 5, "status": "unknown", "card": None},
             {"name": "atraxa", "count": 1, "status": "suggestion", "card": "Atraxa, Praetors' Voice"},
         ]
+
+
+def token(name: str) -> dict:
+    return {**card(name), "layout": "token"}
+
+
+def completions(*names: str) -> dict:
+    return {"data": list(names)}
+
+
+async def test_token_hits_are_never_ok_and_legend_shorthand_is_suggested(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock(assert_all_called=True) as mock:
+            mock.post(COLLECTION).mock(
+                return_value=httpx.Response(
+                    200, json={"data": [token("Ragavan"), token("Jace")], "not_found": []}
+                )
+            )
+            mock.get(AUTOCOMPLETE, params={"q": "Ragavan"}).respond(
+                200, json=completions("Ragavan Token", "Ragavan, Nimble Pilferer")
+            )
+            mock.get(AUTOCOMPLETE, params={"q": "Jace"}).respond(
+                200, json=completions("Jace's Ingenuity", "Jace, the Mind Sculptor")
+            )
+            mock.get(NAMED, params={"exact": "Ragavan, Nimble Pilferer"}).respond(
+                200, json=card("Ragavan, Nimble Pilferer")
+            )
+            mock.get(NAMED, params={"exact": "Jace, the Mind Sculptor"}).respond(
+                200, json=card("Jace, the Mind Sculptor")
+            )
+            r = await free.post(CHECK, json={"decklist": "4 Ragavan\n1 Jace"})
+        assert r.json()["entries"] == [
+            {"name": "Ragavan", "count": 4, "status": "suggestion", "card": "Ragavan, Nimble Pilferer"},
+            {"name": "Jace", "count": 1, "status": "suggestion", "card": "Jace, the Mind Sculptor"},
+        ]
+
+
+async def test_fuzzy_token_is_not_suggested_and_token_completions_are_skipped(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock(assert_all_called=True) as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], ["swords"]))
+            mock.get(NAMED, params={"exact": "swords"}).respond(404, json={})
+            mock.get(NAMED, params={"fuzzy": "swords"}).respond(200, json=token("Sword"))
+            mock.get(AUTOCOMPLETE, params={"q": "swords"}).respond(200, json=completions("Swords Token"))
+            mock.get(NAMED, params={"exact": "Swords Token"}).respond(200, json=token("Sword"))
+            r = await free.post(CHECK, json={"decklist": "1 swords"})
+        assert r.json()["entries"] == [{"name": "swords", "count": 1, "status": "unknown", "card": None}]
+
+
+async def test_transposed_typos_are_completed_through_autocomplete(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        typed = ["Thoughtsieze", "Sol Rnig", "Xyzzy"]
+        with respx.mock(assert_all_called=True) as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], typed))
+            for n in typed:
+                mock.get(NAMED, params={"exact": n}).respond(404, json={})
+                mock.get(NAMED, params={"fuzzy": n}).respond(404, json={})
+                mock.get(AUTOCOMPLETE, params={"q": n}).respond(200, json=completions())
+            mock.get(AUTOCOMPLETE, params={"q": "Though"}).respond(
+                200, json=completions("Thought Scour", "Thoughtseize")
+            )
+            mock.get(AUTOCOMPLETE, params={"q": "Sol "}).respond(
+                200, json=completions("Sol Talisman", "Sol Ring")
+            )
+            mock.get(AUTOCOMPLETE, params={"q": "Xyzz"}).respond(200, json=completions())
+            mock.get(NAMED, params={"exact": "Thoughtseize"}).respond(200, json=card("Thoughtseize"))
+            mock.get(NAMED, params={"exact": "Sol Ring"}).respond(200, json=card("Sol Ring"))
+            r = await free.post(CHECK, json={"decklist": "\n".join(f"1 {n}" for n in typed)})
+        assert [(e["status"], e["card"]) for e in r.json()["entries"]] == [
+            ("suggestion", "Thoughtseize"),
+            ("suggestion", "Sol Ring"),
+            ("unknown", None),
+        ]
+
+
+async def test_suggestion_lookups_are_capped_per_check(tmp_path):
+    names = [f"Qqq{i}" for i in range(30)]
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock() as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], names))
+            mock.get(NAMED).respond(404, json={})
+            auto = mock.get(AUTOCOMPLETE).respond(200, json=completions())
+            r = await free.post(CHECK, json={"decklist": "\n".join(f"1 {n}" for n in names)})
+        assert r.status_code == 200
+        assert auto.call_count == 20
+        assert {e["status"] for e in r.json()["entries"]} == {"unknown", "ok"}
+
+
+async def test_scryfall_error_leaves_names_unverified_not_unknown(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock() as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], ["Ragavan", "Jace"]))
+            mock.get(NAMED).respond(404, json={})
+            auto = mock.get(AUTOCOMPLETE).respond(429, json={})
+            r = await free.post(CHECK, json={"decklist": "4 Ragavan\n1 Jace"})
+        assert r.status_code == 200
+        assert [e["status"] for e in r.json()["entries"]] == ["ok", "ok"]
+        assert auto.call_count == 1  # the failure stops further suggestion lookups
+        assert env.service._scryfall_down_until > 0
+
+
+async def test_ambiguous_legend_shorthand_is_not_suggested(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock() as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], ["Jace"]))
+            mock.get(NAMED).respond(404, json={})
+            mock.get(AUTOCOMPLETE).respond(
+                200, json=completions("Jace, Cunning Castaway", "Jace, the Mind Sculptor", "Jace's Ingenuity")
+            )
+            r = await free.post(CHECK, json={"decklist": "1 Jace"})
+        assert r.json()["entries"] == [{"name": "Jace", "count": 1, "status": "unknown", "card": None}]
