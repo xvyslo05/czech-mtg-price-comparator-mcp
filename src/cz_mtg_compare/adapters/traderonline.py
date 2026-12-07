@@ -183,10 +183,11 @@ class TraderOnlineAdapter(ShopAdapter):
             condition=Condition.NM,
             language=language,
             foil=foil,
-            price_czk=int(round(price_eur * eur_to_czk)),
+            price_czk=round(price_eur * eur_to_czk, 2),
             price_native=price_eur,
             currency="EUR",
             stock_qty=stock_qty,
+            stock_exact=stock_qty == 0,
             url=url,
             shop_ref=shop_ref,
         )

@@ -31,8 +31,8 @@ _LANGUAGES = {
     "portuguese": "PT",
     "russian": "RU",
     "korean": "KO",
-    "chinese simplified": "ZH",
-    "chinese traditional": "ZH",
+    "chinese simplified": "ZHS",
+    "chinese traditional": "ZHT",
 }
 
 
@@ -195,7 +195,7 @@ class MtgspotAdapter(ShopAdapter):
             condition=condition,
             language=language,
             foil=attributes.get("is_foil") is True,
-            price_czk=int(round(price_pln * pln_to_czk)),
+            price_czk=round(price_pln * pln_to_czk, 2),
             price_native=price_pln,
             currency="PLN",
             stock_qty=stock_qty,

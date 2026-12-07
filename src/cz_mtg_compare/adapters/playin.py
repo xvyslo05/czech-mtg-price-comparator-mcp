@@ -52,8 +52,8 @@ _LANGUAGES = {
     "japanese": "JP",
     "korean": "KO",
     "russian": "RU",
-    "chinese simplified": "ZH",
-    "chinese traditional": "ZH",
+    "chinese simplified": "ZHS",
+    "chinese traditional": "ZHT",
 }
 
 
@@ -276,7 +276,7 @@ class PlayinAdapter(ShopAdapter):
             condition=condition,
             language=language,
             foil=bool(decl.get("foil")),
-            price_czk=int(round(eur * eur_to_czk)),
+            price_czk=round(eur * eur_to_czk, 2),
             price_native=eur,
             currency="EUR",
             stock_qty=stock,

@@ -131,10 +131,11 @@ class ArcanaInnAdapter(ShopAdapter):
                     condition=Condition.NM,
                     language=None,
                     foil=foil,
-                    price_czk=int(round(price_ron * ron_to_czk)),
+                    price_czk=round(price_ron * ron_to_czk, 2),
                     price_native=price_ron,
                     currency="RON",
                     stock_qty=stock_qty,
+                    stock_exact=stock_qty == 0,
                     url=f"{SHOP_BASE}/products/{handle}",
                     shop_ref=None,
                 )

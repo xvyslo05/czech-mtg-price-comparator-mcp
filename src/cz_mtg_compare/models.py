@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
@@ -98,15 +99,39 @@ class Offer(BaseModel):
     condition: Condition = Condition.UNKNOWN
     language: str | None = None
     foil: bool = False
-    price_czk: int
+    price_czk: float
     price_native: float | None = None
     currency: str = "CZK"
     stock_qty: int = 0
+    # False when the shop does not state a quantity and the adapter invented one (e.g. 1 for
+    # "in stock"). stock_qty > 0 still means in stock.
+    stock_exact: bool = True
     url: str
     # Opaque per-shop identifier used by account features (add_to_cart, watchlist).
     # Populated by adapters that capture it during search; remains None otherwise.
     shop_ref: str | None = None
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("price_czk")
+    @classmethod
+    def round_price(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("price_czk must be finite")
+        return round(float(value), 2)
+
+    @field_validator("language")
+    @classmethod
+    def normalize_language_field(cls, value: str | None) -> str | None:
+        from .normalize import normalize_language
+
+        return normalize_language(value)
+
+    @field_validator("edition")
+    @classmethod
+    def normalize_edition_field(cls, value: str | None) -> str | None:
+        from .normalize import normalize_edition
+
+        return normalize_edition(value)
 
 
 class ShopStatus(BaseModel):

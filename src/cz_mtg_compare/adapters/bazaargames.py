@@ -146,6 +146,8 @@ class BazaarGamesAdapter(ShopAdapter):
             return None
 
         stock_qty = 1 if tile.css_first("a.button.cta.cart.buy") else 0
+        # The buy button only says "in stock"; the quantity is invented.
+        stock_exact = stock_qty == 0
         shop_ref = self._product_id(url, tile)
         return Offer(
             shop=self.shop_id,
@@ -155,10 +157,11 @@ class BazaarGamesAdapter(ShopAdapter):
             condition=Condition.NM,
             language=None,
             foil=foil,
-            price_czk=int(round(price_eur * eur_to_czk)),
+            price_czk=round(price_eur * eur_to_czk, 2),
             price_native=price_eur,
             currency="EUR",
             stock_qty=stock_qty,
+            stock_exact=stock_exact,
             url=url,
             shop_ref=shop_ref,
         )
@@ -229,12 +232,15 @@ class BazaarGamesAdapter(ShopAdapter):
         if not card_name or not detail_url:
             return None
         availability = str(offers_data.get("availability") or "").casefold()
+        stock_exact = True
         if availability.endswith("outofstock"):
             stock_qty = 0
         elif availability.endswith("instock"):
             stock_qty = 1
+            stock_exact = False
         else:
             stock_qty = listing_stock_qty
+            stock_exact = listing_stock_qty == 0
         sku = product.get("sku")
         return Offer(
             shop=self.shop_id,
@@ -244,10 +250,11 @@ class BazaarGamesAdapter(ShopAdapter):
             condition=Condition.NM,
             language=None,
             foil=foil,
-            price_czk=int(round(price_eur * rate)),
+            price_czk=round(price_eur * rate, 2),
             price_native=price_eur,
             currency="EUR",
             stock_qty=stock_qty,
+            stock_exact=stock_exact,
             url=detail_url,
             shop_ref=str(sku) if sku is not None else None,
         )
@@ -274,6 +281,7 @@ class BazaarGamesAdapter(ShopAdapter):
         offer.price_native = detail.price_native
         offer.currency = detail.currency
         offer.stock_qty = detail.stock_qty
+        offer.stock_exact = detail.stock_exact
         offer.shop_ref = detail.shop_ref
 
     @classmethod

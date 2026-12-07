@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import asyncio
 import re
 import urllib.parse
@@ -148,14 +149,16 @@ class UntapAdapter(ShopAdapter):
 
         # Price — the schema-like `content` attribute is the cleanest source
         # because it strips formatting/currency.
-        price_czk: int | None = None
+        price_czk: float | None = None
         price_node = article.css_first("span.product-price")
         if price_node is not None:
             content_attr = price_node.attributes.get("content")
             if content_attr:
                 try:
-                    price_czk = int(round(float(content_attr)))
+                    price_czk = round(float(content_attr), 2)
                 except (TypeError, ValueError):
+                    price_czk = None
+                if price_czk is not None and not math.isfinite(price_czk):
                     price_czk = None
             if price_czk is None:
                 price_czk = parse_price_czk(unescape(price_node.text(strip=True)))
@@ -219,6 +222,7 @@ class UntapAdapter(ShopAdapter):
             foil=foil,
             price_czk=price_czk,
             stock_qty=stock_qty,
+            stock_exact=out_of_stock,
             url=url,
             shop_ref=shop_ref,
         )

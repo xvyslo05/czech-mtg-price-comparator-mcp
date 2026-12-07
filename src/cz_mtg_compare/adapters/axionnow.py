@@ -254,10 +254,11 @@ class AxionNowAdapter(ShopAdapter):
                     condition=normalize_condition(condition_raw),
                     language=None,
                     foil=finish.casefold() == "foil",
-                    price_czk=int(round((price_pence / 100) * gbp_to_czk)),
+                    price_czk=round((price_pence / 100) * gbp_to_czk, 2),
                     price_native=price_pence / 100,
                     currency="GBP",
                     stock_qty=stock_qty,
+                    stock_exact=stock_qty == 0,
                     url=f"{SHOP_BASE}/products/{handle}",
                     shop_ref=str(variant_id) if variant_id is not None else None,
                 )

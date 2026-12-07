@@ -175,6 +175,7 @@ class MagicMadhouseAdapter(ShopAdapter):
 
         language = self._language_code(custom_fields.get("language"))
         single_cards = custom_fields.get("single cards", "")
+        stock_qty = self._listing_stock(product)
         return Offer(
             shop="magicmadhouse",
             card_name=card_name,
@@ -183,10 +184,12 @@ class MagicMadhouseAdapter(ShopAdapter):
             condition=Condition.UNKNOWN,
             language=language,
             foil=self._foil_from(sku, raw_name, single_cards),
-            price_czk=int(round(price_gbp * rate)),
+            price_czk=round(price_gbp * rate, 2),
             price_native=price_gbp,
             currency="GBP",
-            stock_qty=self._listing_stock(product),
+            stock_qty=stock_qty,
+            # Without a numeric stock_level the quantity is inferred from availability text.
+            stock_exact=stock_qty == 0 or self._int_stock(product.get("stock_level")) is not None,
             url=url,
             shop_ref=str(product_id),
         )
@@ -370,10 +373,11 @@ class MagicMadhouseAdapter(ShopAdapter):
             condition = normalize_condition(title)
         return fallback.model_copy(
             update={
-                "price_czk": int(round(price_gbp * rate)),
+                "price_czk": round(price_gbp * rate, 2),
                 "price_native": price_gbp,
                 "currency": "GBP",
                 "stock_qty": stock_qty,
+                "stock_exact": True,
                 "condition": condition,
             }
         )

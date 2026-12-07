@@ -120,7 +120,7 @@ async def test_split_eur_price_ignores_other_tile_text(load_fixture, adapter):
     )
 
     strixhaven = next(offer for offer in offers if offer.set_code == "SOC")
-    assert strixhaven.price_czk == round(2.99 * 24.5)
+    assert strixhaven.price_czk == round(2.99 * 24.5, 2)
 
 
 @pytest.mark.asyncio

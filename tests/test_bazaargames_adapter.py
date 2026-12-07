@@ -50,7 +50,7 @@ async def test_bazaar_parses_lightning_bolt_tiles(load_fixture):
         assert (offer.shop_ref or "").isdigit()
     assert any(offer.edition == "Magic 2011" for offer in offers)
     m11 = next(offer for offer in offers if offer.shop_ref == "4065135")
-    assert m11.price_czk == round(2.40 * 25.0)
+    assert m11.price_czk == round(2.40 * 25.0, 2)
     assert m11.stock_qty == 0
 
 
@@ -84,7 +84,7 @@ async def test_bazaar_foil_variant(load_fixture):
     foil = next(offer for offer in offers if offer.foil)
     assert foil.card_name == "Sol Ring"
     assert foil.edition == "Kaladesh Inventions"
-    assert foil.price_czk == round(1540.00 * 25.0)
+    assert foil.price_czk == round(1540.00 * 25.0, 2)
 
 
 @pytest.mark.asyncio

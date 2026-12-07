@@ -38,14 +38,14 @@ async def test_parse_card_page(load_fixture, adapter: PlayinAdapter):
         assert o.shop == "playin"
         assert o.currency == "EUR"
         assert o.card_name == "Lightning Bolt"
-        assert o.price_czk == round(o.price_native * 25.0)
+        assert o.price_czk == round(o.price_native * 25.0, 2)
     assert any(o.foil for o in offers) and any(not o.foil for o in offers)
     assert {o.language for o in offers} == {"EN", "FR"}
     assert {o.condition for o in offers} == {Condition.NM, Condition.EX, Condition.PL}
     by_ref = {o.shop_ref: o for o in offers}
     o = by_ref["430334"]
     assert (o.set_code, o.price_native, o.stock_qty, o.language) == ("2X2E", 4.5, 4, "FR")
-    assert o.price_czk == 112 or o.price_czk == 113  # 4.5 * 25 = 112.5
+    assert o.price_czk == 112.5
 
 
 @pytest.mark.asyncio
