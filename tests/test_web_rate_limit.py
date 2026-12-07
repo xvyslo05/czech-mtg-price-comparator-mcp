@@ -72,16 +72,18 @@ async def test_path_categories_and_unlimited_paths(limiter):
 
 
 @pytest.mark.asyncio
-async def test_key_capacity_fails_closed_then_cleans_expired(limiter):
+async def test_key_capacity_evicts_least_recently_used_key(limiter):
     app, clock = limiter
     for index in range(4):
         assert (await request(app, "/v1/cards/search", client=f"192.0.2.{index}")).status_code == 200
-    response = await request(app, "/v1/cards/search", client="192.0.2.10")
-    assert response.status_code == 429
-    assert response.headers["retry-after"] == "60"
-    assert len(app._buckets) == 4
-    clock.now += 60
+    # Touch the oldest key: the second one becomes the least recently used.
+    assert (await request(app, "/v1/cards/search", client="192.0.2.0")).status_code == 200
     assert (await request(app, "/v1/cards/search", client="192.0.2.10")).status_code == 200
+    assert len(app._buckets) == 4
+    assert ("search", "192.0.2.1") not in app._buckets
+    assert ("search", "192.0.2.0") in app._buckets
+    clock.now += 60
+    assert (await request(app, "/v1/cards/search", client="192.0.2.11")).status_code == 200
     assert len(app._buckets) == 1
 
 

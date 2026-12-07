@@ -20,7 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..db.models import Session
 from .auth_config import AuthCookieSettings
-from .sessions import load_session
+from .sessions import hash_session_id, load_session
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class SessionLoaderMiddleware:
                                 "session touch failed: %s", type(exc).__name__
                             )
                             await db.rollback()
-                            session = await db.get(Session, session_id)
+                            session = await db.get(Session, hash_session_id(session_id))
                     if session is not None:
                         state["session"] = session
                         state["user_id"] = session.user_id

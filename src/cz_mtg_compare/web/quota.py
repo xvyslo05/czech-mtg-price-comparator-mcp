@@ -13,11 +13,14 @@ import hmac
 import ipaddress
 import logging
 import os
+import math
 import secrets
 import uuid
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
+from time import monotonic
 from typing import Any, Generic, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -42,7 +45,7 @@ MAX_KEY_LENGTH = 160
 MAX_LABEL_LENGTH = 200
 
 
-def _positive_int_env(name: str, default: int) -> int:
+def positive_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name)
     if raw is None:
         return default
@@ -71,9 +74,69 @@ def _validated_shops(name: str, shops: tuple[str, ...]) -> tuple[str, ...]:
     return shops
 
 
+MAX_COUNTER_SUBJECTS = 100_000
+# A bulk-search slot not released after this long (a stream that never started)
+# is treated as free, so a lost release cannot lock a subject out for good.
+RUN_SLOT_MAX_AGE_S = 900.0
+
+
+class DailyCounter:
+    """In-memory per-key counter that resets when the day changes. Bounded:
+    past ``max_keys`` the oldest keys are dropped. Per process; reset on
+    restart."""
+
+    def __init__(self, max_keys: int = MAX_COUNTER_SUBJECTS) -> None:
+        self.max_keys = max_keys
+        self._day: date | None = None
+        self._counts: OrderedDict[str, int] = OrderedDict()
+
+    def hit(self, key: str, day: date, limit: int) -> bool:
+        """Count one event for ``key``; False (nothing counted) when the
+        key already reached ``limit`` today."""
+        if self._day != day:
+            self._day = day
+            self._counts.clear()
+        used = self._counts.get(key, 0)
+        if used >= limit:
+            return False
+        self._counts[key] = used + 1
+        while len(self._counts) > self.max_keys:
+            self._counts.popitem(last=False)
+        return True
+
+    def used(self, key: str, day: date) -> int:
+        return self._counts.get(key, 0) if self._day == day else 0
+
+
+class RunningGuard:
+    """At most one running bulk search per subject (per process)."""
+
+    def __init__(self, clock: Callable[[], float] = monotonic) -> None:
+        self.clock = clock
+        self._slots: dict[str, tuple[float, int]] = {}
+        self._serial = 0
+
+    def acquire(self, subject: str) -> int | None:
+        """A slot token, or None while the subject's search is still running."""
+        now = self.clock()
+        held = self._slots.get(subject)
+        if held is not None and now - held[0] < RUN_SLOT_MAX_AGE_S:
+            return None
+        self._serial += 1
+        self._slots[subject] = (now, self._serial)
+        return self._serial
+
+    def release(self, subject: str, token: int) -> None:
+        held = self._slots.get(subject)
+        if held is not None and held[1] == token:
+            del self._slots[subject]
+
+
 @dataclass(frozen=True)
 class QuotaSettings:
     enabled: bool = True
+    anon_attempts_per_day: int = 20
+    attempts_per_day: int = 300
     anon_per_day: int = ANONYMOUS.daily_searches
     free_per_day: int = FREE.daily_searches
     anon_shops: tuple[str, ...] = ANONYMOUS_SHOPS
@@ -84,7 +147,8 @@ class QuotaSettings:
     hash_secret: str = field(default_factory=lambda: secrets.token_hex(32))
 
     def __post_init__(self) -> None:
-        if min(self.anon_per_day, self.free_per_day) < 1:
+        if min(self.anon_per_day, self.free_per_day,
+               self.anon_attempts_per_day, self.attempts_per_day) < 1:
             raise ValueError("quota limits must be positive")
         _validated_shops("CZ_MTG_QUOTA_ANON_SHOPS", self.anon_shops)
         if self.free_shops is not None:
@@ -118,8 +182,10 @@ class QuotaSettings:
                 )
         return cls(
             enabled=enabled,
-            anon_per_day=_positive_int_env("CZ_MTG_QUOTA_ANON_PER_DAY", ANONYMOUS.daily_searches),
-            free_per_day=_positive_int_env("CZ_MTG_QUOTA_FREE_PER_DAY", free_plan.daily_searches),
+            anon_attempts_per_day=positive_int_env("CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY", 20),
+            attempts_per_day=positive_int_env("CZ_MTG_QUOTA_ATTEMPTS_PER_DAY", 300),
+            anon_per_day=positive_int_env("CZ_MTG_QUOTA_ANON_PER_DAY", ANONYMOUS.daily_searches),
+            free_per_day=positive_int_env("CZ_MTG_QUOTA_FREE_PER_DAY", free_plan.daily_searches),
             anon_shops=_shops_env("CZ_MTG_QUOTA_ANON_SHOPS", ANONYMOUS_SHOPS),
             free_shops=free_shops,
             free_bulk_max_cards=free_plan.bulk_max_cards,
@@ -209,6 +275,8 @@ class QuotaService:
     def __init__(self, settings: QuotaSettings, clock: Callable[[], datetime]) -> None:
         self.settings = settings
         self.clock = clock
+        self._attempts = DailyCounter()
+        self._running = RunningGuard()
 
     @property
     def enabled(self) -> bool:
@@ -230,6 +298,32 @@ class QuotaService:
             hashlib.sha256,
         ).hexdigest()
         return f"ip:{digest[:32]}"
+
+    def ip_subject(self, request: Request) -> str:
+        """The HMAC subject of the client address (shared with other caps)."""
+        return self._subject_for_ip(request)
+
+    def acquire_run(self, caller: Caller) -> int | None:
+        return self._running.acquire(caller.subject)
+
+    def release_run(self, caller: Caller, token: int) -> None:
+        self._running.release(caller.subject, token)
+
+    @staticmethod
+    def running_response() -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "a list search is already running", "code": "optimize_running"},
+            headers={"Retry-After": "5"},
+        )
+
+    def _attempts_exceeded(self, caller: Caller) -> JSONResponse:
+        retry = max(1, math.ceil((self._resets_at(caller.day) - caller.now).total_seconds()))
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "too many searches today", "code": "attempts_exceeded"},
+            headers={"Retry-After": str(retry)},
+        )
 
     def _resets_at(self, day: date) -> datetime:
         midnight = datetime.combine(day + timedelta(days=1), time.min, tzinfo=self.settings.tz)
@@ -370,9 +464,12 @@ class QuotaService:
         shops: list[str] | None = None,
         empty_means_all: bool = False,
         cards: int | None = None,
+        attempt: bool = False,
     ) -> Reservation | JSONResponse:
         """Pre-run checks. Returns a denial response or a ``Reservation`` to
-        pass to ``charge`` once the search has finished. Nothing is written."""
+        pass to ``charge`` once the search has finished. Nothing is written
+        to the database. ``attempt`` counts the request against the in-memory
+        daily attempts cap (set by every call that goes on to query shops)."""
         try:
             caller = await self.resolve(request)
         except QuotaUnavailable as exc:
@@ -409,6 +506,14 @@ class QuotaService:
             return self._denied(caller, kind, used, "shop_locked")
         if not exists and used >= limit:
             return self._denied(caller, kind, used, "quota_exceeded")
+        if attempt:
+            cap = (
+                self.settings.attempts_per_day
+                if caller.user_id is not None
+                else self.settings.anon_attempts_per_day
+            )
+            if not self._attempts.hit(caller.subject, caller.day, cap):
+                return self._attempts_exceeded(caller)
         return Reservation(caller, kind, key, limit, used, exists, effective)
 
     async def charge(
@@ -469,17 +574,34 @@ class QuotaService:
         shops: list[str] | None = None,
         empty_means_all: bool = False,
         cards: int | None = None,
+        exclusive: bool = False,
     ) -> Gated[T] | JSONResponse:
         """``run`` receives the caller's effective shops (``None`` = all).
         ``shops`` is the requested list; ``cards`` the distinct card count of
         a bulk search; ``empty_means_all`` mirrors endpoints where an empty
-        ``shops`` list already means all shops."""
+        ``shops`` list already means all shops. ``exclusive``: one running
+        search per subject (bulk)."""
         reservation = await self.reserve(
-            request, kind=kind, key=key, shops=shops, empty_means_all=empty_means_all, cards=cards
+            request,
+            kind=kind,
+            key=key,
+            shops=shops,
+            empty_means_all=empty_means_all,
+            cards=cards,
+            attempt=True,
         )
         if isinstance(reservation, JSONResponse):
             return reservation
-        result = await run(reservation.effective_shops)  # exceptions propagate, nothing is charged
+        token = None
+        if exclusive:
+            token = self.acquire_run(reservation.caller)
+            if token is None:
+                return self.running_response()
+        try:
+            result = await run(reservation.effective_shops)  # exceptions propagate, nothing is charged
+        finally:
+            if token is not None:
+                self.release_run(reservation.caller, token)
         charged = await self.charge(
             request, reservation, label=label, chargeable=chargeable(result)
         )

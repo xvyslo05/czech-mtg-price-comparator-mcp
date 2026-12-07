@@ -217,6 +217,26 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
 
   (the 402 `quota` has no `charged`). The legacy `/v1/cards/search` list body
   has no `quota` field.
+- Attempts cap: every card search (`/v1/cards/compare`, `/v1/cards/search`)
+  and bulk search (`/v1/decklists/optimize`, `/optimize/stream`) counts one
+  attempt per quota subject and quota day before any shop is queried, charged
+  or not (free repeats and searches without offers included;
+  `/v1/decklists/check` does not count). Over `CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY`
+  (anonymous, default 20) or `CZ_MTG_QUOTA_ATTEMPTS_PER_DAY` (default 300):
+
+  ```json
+  {"detail": "too many searches today", "code": "attempts_exceeded"}
+  ```
+
+  with status `429` and `Retry-After` = seconds until `resets_at`. A `402`
+  (plan, card cap, charged limit) is checked first and wins. In memory per
+  process; off when the quota is disabled.
+- One running bulk search per quota subject across `/v1/decklists/optimize` and
+  `/optimize/stream`; a second concurrent one answers `429`
+  `{"detail": "a list search is already running", "code": "optimize_running"}`
+  with `Retry-After: 5`. The slot is freed when the search finishes, fails or
+  the client disconnects. Like the attempts denial it is a plain JSON response
+  sent before any stream starts.
 - `POST /v1/decklists/optimize` (bulk search): `401` without login,
   `402 {"detail": "plan required", "code": "plan_required", "quota": {...}}`
   on plans with no bulk searches, `402 {"detail": "bulk search too large for
