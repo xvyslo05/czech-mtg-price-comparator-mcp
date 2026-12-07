@@ -12,6 +12,10 @@ and oauth_identities.
 
 from __future__ import annotations
 
+import base64
+import json
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -29,6 +33,7 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 GOOGLE_SCOPE = "openid email profile"
+JWKS_TTL_SECONDS = 3600
 
 
 @dataclass(frozen=True)
@@ -68,10 +73,22 @@ class AuthlibGoogleOAuthClient:
     body of the token response without it.
     """
 
-    def __init__(self, settings: GoogleOAuthSettings) -> None:
+    def __init__(
+        self,
+        settings: GoogleOAuthSettings,
+        *,
+        http: Any | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         if not settings.is_configured:
             raise ValueError("Google OAuth client requires both client_id and client_secret")
         self._settings = settings
+        # ``http`` (an httpx.AsyncClient-like with ``get``) is for tests; None
+        # opens a short-lived client per JWKS fetch.
+        self._http = http
+        self._clock = clock
+        self._jwks: KeySet | None = None
+        self._jwks_fetched_at = 0.0
         # ``aud`` must equal our client_id; ``iss`` must come from Google.
         # Expiry / not-before checks happen inside ``validate`` based on
         # standard registered claims.
@@ -111,14 +128,32 @@ class AuthlibGoogleOAuthClient:
         claims = await self._validate_id_token(id_token)
         return _claims_to_user(claims)
 
-    async def _validate_id_token(self, id_token: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=10.0) as http:
-            try:
-                resp = await http.get(GOOGLE_JWKS_URL)
-                resp.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise OAuthExchangeError("could not load Google JWKS") from exc
+    async def _fetch_jwks(self) -> KeySet:
+        try:
+            if self._http is not None:
+                resp = await self._http.get(GOOGLE_JWKS_URL)
+            else:
+                async with httpx.AsyncClient(timeout=10.0) as http:
+                    resp = await http.get(GOOGLE_JWKS_URL)
+            resp.raise_for_status()
             jwks = KeySet.import_key_set(resp.json())
+        except (httpx.HTTPError, ValueError, JoseError) as exc:
+            raise OAuthExchangeError("could not load Google JWKS") from exc
+        self._jwks = jwks
+        self._jwks_fetched_at = self._clock()
+        return jwks
+
+    async def _validate_id_token(self, id_token: str) -> dict[str, Any]:
+        """Keys are cached for an hour; a token signed with an unknown ``kid``
+        (Google rotated) triggers one refetch."""
+        jwks = self._jwks
+        fresh = False
+        if jwks is None or self._clock() - self._jwks_fetched_at >= JWKS_TTL_SECONDS:
+            jwks = await self._fetch_jwks()
+            fresh = True
+        kid = _token_kid(id_token)
+        if not fresh and kid is not None and kid not in {k.kid for k in jwks.keys}:
+            jwks = await self._fetch_jwks()
 
         try:
             token = jwt.decode(id_token, jwks, algorithms=["RS256"])
@@ -127,6 +162,16 @@ class AuthlibGoogleOAuthClient:
             raise OAuthExchangeError("id_token validation failed") from exc
 
         return dict(token.claims)
+
+
+def _token_kid(id_token: str) -> str | None:
+    try:
+        header = id_token.split(".", 1)[0]
+        raw = base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
+        kid = json.loads(raw).get("kid")
+    except (ValueError, AttributeError):
+        return None
+    return kid if isinstance(kid, str) else None
 
 
 def _claims_to_user(claims: dict[str, Any]) -> GoogleUserInfo:

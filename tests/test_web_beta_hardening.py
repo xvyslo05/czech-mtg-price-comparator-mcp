@@ -40,8 +40,8 @@ from ._web_env import Env, utc
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Bare ``create_app()`` reads these; never let the developer's shell leak in."""
+    monkeypatch.setenv("CZ_MTG_PUBLIC_BASE_URL", "http://localhost:8080")
     for name in (
-        "CZ_MTG_PUBLIC_BASE_URL",
         "CZ_MTG_DATABASE_URL",
         "CZ_MTG_SMTP_HOST",
         "CZ_MTG_SMTP_FROM",
@@ -209,12 +209,13 @@ def test_guard_each_item_alone(monkeypatch, override, name):
         create_app()
 
 
-def test_guard_ignores_secret_when_quota_disabled(monkeypatch):
+def test_guard_refuses_disabled_quota_even_without_secret(monkeypatch):
     _prod_env(monkeypatch, CZ_MTG_QUOTA_ENABLED="false", CZ_MTG_QUOTA_HASH_SECRET=None)
-    create_app()
+    with pytest.raises(RuntimeError, match="CZ_MTG_QUOTA_ENABLED"):
+        create_app()
 
 
-@pytest.mark.parametrize("base", [None, "http://localhost:8080", "http://127.0.0.1:8080"])
+@pytest.mark.parametrize("base", ["http://localhost:8080", "http://127.0.0.1:8080"])
 def test_guard_silent_for_dev_and_unset(monkeypatch, base):
     _prod_env(
         monkeypatch,
