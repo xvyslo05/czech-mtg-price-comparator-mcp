@@ -47,7 +47,11 @@ class BlockingAdapter(StubAdapter):
 
 
 async def test_stream_happy_path_matches_non_stream_and_charges_once(tmp_path):
-    async with Env(tmp_path, quota=settings()) as env:
+    shop = StubAdapter("cernyrytir", table={
+        "Lightning Bolt": [make_offer(shop="cernyrytir", name="Lightning Bolt")],
+        "Counterspell": [make_offer(shop="cernyrytir", name="Counterspell")],
+    })
+    async with Env(tmp_path, quota=settings(), adapter=shop) as env:
         free, _ = await env.user()
         r = await free.post(STREAM, json={"decklist": DECK})
         assert r.status_code == 200
@@ -61,6 +65,9 @@ async def test_stream_happy_path_matches_non_stream_and_charges_once(tmp_path):
         assert {e["name"] for e in evs[1:3]} == {"Lightning Bolt", "Counterspell"}
         assert all(e["offers"] == 1 for e in evs[1:3])
         result = evs[3]
+        assert result["data"]["shop_status"] == [
+            {"shop": "cernyrytir", "status": "success", "failed_cards": 0}
+        ]
         assert result["charged"] is True
         assert result["quota"]["charged"] is True and result["quota"]["used"] == 1
         assert result["quota"]["plan"] == "free"

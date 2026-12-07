@@ -15,7 +15,7 @@ from cz_mtg_compare.optimizer import (
 )
 from cz_mtg_compare.service import CardCompareService
 
-from ._factories import StubAdapter, make_offer
+from ._factories import FakeScryfall as _FakeScryfall, StubAdapter, fake_card as _card, make_offer
 
 
 class LooseOffer(Offer):
@@ -366,44 +366,6 @@ async def test_extra_names_are_searched():
 
 
 # --- service resolver --------------------------------------------------------
-
-class _FakeScryfall:
-    def __init__(self, exact=None, resolvable=None, fail_collection=False, partial=None):
-        from cz_mtg_compare.scryfall import CardInfo
-        self.CardInfo = CardInfo
-        self.exact = exact or {}
-        self.resolvable = resolvable or {}
-        self.fail_collection = fail_collection
-        self.resolve_calls = []
-        self.printed_calls = []
-        self.exact_many_calls = 0
-        self.partial = partial or {}
-
-    async def exact_many(self, names):
-        self.exact_many_calls += 1
-        if self.fail_collection:
-            err = RuntimeError("down")
-            err.partial = self.partial
-            raise err
-        return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
-
-    def exact_cached(self, names):
-        return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
-
-    async def resolve(self, name, *, exact=False):
-        assert exact is True
-        self.resolve_calls.append(name)
-        return self.resolvable.get(name.lower())
-
-    async def printed_names(self, name):
-        self.printed_calls.append(name)
-        return {"Blesk"} if name == "Lightning Bolt" else set()
-
-
-def _card(name, layout="normal"):
-    from cz_mtg_compare.scryfall import CardInfo
-    return CardInfo(name=name, layout=layout)
-
 
 async def test_service_resolver_collection_then_exact_fallback():
     scry = _FakeScryfall(

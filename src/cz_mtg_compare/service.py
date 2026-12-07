@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import re
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -62,6 +64,50 @@ def is_plausible_suggestion(typed: str, found: str) -> bool:
     """Whether a fuzzy Scryfall hit ``found`` is a believable fix of ``typed``."""
     typed_n, found_n = normalize_name(typed), normalize_name(found)
     return typed_n in found_n or SequenceMatcher(None, typed_n, found_n).ratio() >= CHECK_SUGGESTION_MIN_RATIO
+
+
+AUTOCOMPLETE_CANDIDATES = 20  # Scryfall returns at most this many completions
+SUGGESTION_RESOLVE_TRIES = 3  # candidates resolved to a game card per typed name
+
+
+class SuggestionUnavailable(Exception):
+    """No suggestion could be looked up (budget spent, Scryfall failing or backing off):
+    the name is unverified, not unknown."""
+
+
+def _suggestion_candidates(typed: str, completions: list[str]) -> list[str]:
+    """Completions worth suggesting for ``typed``, best first: the single legend
+    shorthand ("Ragavan" -> "Ragavan, Nimble Pilferer"), names containing the typed
+    text as whole words (word at the start first), then as a plain substring, then
+    plausible near-misses by similarity. Several shorthands ("Jace") are ambiguous:
+    no candidates at all."""
+    typed_n = normalize_name(typed)
+    normalized = [(c, normalize_name(c)) for c in completions]
+    shorthand = [c for c, n in normalized if n.startswith(typed_n + ",")]
+    if len(shorthand) > 1:
+        return []
+    word = re.compile(rf"(?<!\w){re.escape(typed_n)}(?!\w)")
+    taken = set(shorthand)
+    at_start, whole, substring = [], [], []
+    for c, n in normalized:
+        if c in taken or typed_n not in n:
+            continue
+        taken.add(c)
+        if word.match(n):
+            at_start.append(c)
+        elif word.search(n):
+            whole.append(c)
+        else:
+            substring.append(c)
+    similar = sorted(
+        (
+            (SequenceMatcher(None, typed_n, n).ratio(), c)
+            for c, n in normalized
+            if c not in taken and is_plausible_suggestion(typed, c)
+        ),
+        reverse=True,
+    )
+    return [*shorthand, *at_start, *whole, *substring, *(c for _, c in similar)]
 
 
 def is_game_card(card: CardInfo | None) -> bool:
@@ -205,6 +251,44 @@ class CardCompareService:
             return None
         return card
 
+    async def suggest_game_card(self, name: str, spend: Callable[[], bool]) -> CardInfo | None:
+        """Game card to offer for a typed name Scryfall could not use as is.
+
+        Looks at Scryfall autocomplete for the typed text and, when that is
+        empty (typos), for its first ``max(4, len // 2)`` characters. Every
+        Scryfall call first asks ``spend()``. Tokens and other non-game objects
+        are never returned. ``None``: the search ran and nothing fits.
+        Raises ``SuggestionUnavailable`` when it could not run: ``spend()`` said
+        no, Scryfall is backing off, or a request failed (which also starts the
+        backoff, so the rest of the check stops asking).
+        """
+        if time.monotonic() < self._scryfall_down_until:
+            raise SuggestionUnavailable("scryfall backing off")
+
+        def pay() -> None:
+            if not spend():
+                raise SuggestionUnavailable("suggestion budget spent")
+
+        try:
+            pay()
+            completions = await self.scryfall.autocomplete(name, limit=AUTOCOMPLETE_CANDIDATES)
+            prefix = name[: max(4, len(name) // 2)]
+            if not completions and prefix != name:
+                pay()
+                completions = await self.scryfall.autocomplete(prefix, limit=AUTOCOMPLETE_CANDIDATES)
+            for candidate in _suggestion_candidates(name, completions)[:SUGGESTION_RESOLVE_TRIES]:
+                pay()
+                card = await self.scryfall.resolve(candidate, exact=True)
+                if card is not None and card.name and is_game_card(card):
+                    return card
+        except SuggestionUnavailable:
+            raise
+        except Exception as exc:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            log.warning("scryfall suggestion lookup failed: %s", type(exc).__name__)
+            raise SuggestionUnavailable("scryfall failed") from exc
+        return None
+
     @staticmethod
     def _card_names(card: CardInfo) -> set[str]:
         """Names an offer may carry for ``card`` that Scryfall already gave us."""
@@ -271,7 +355,7 @@ class CardCompareService:
         other non-game objects are refused. Result is keyed by lowercased
         name; names Scryfall does not know (or any failure, which also makes
         later lookups skip Scryfall for ``SCRYFALL_BACKOFF_S``) are absent and
-        get searched as typed, unfiltered. Printed names in other languages
+        get searched as typed and keep only offers that plainly carry the typed name. Printed names in other languages
         are not fetched here: each card's ``more_targets`` does it while that
         card's shop search runs.
         """

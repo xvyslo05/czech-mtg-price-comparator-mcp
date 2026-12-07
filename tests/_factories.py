@@ -106,3 +106,51 @@ class StubAdapter(ShopAdapter):
             if self._track:
                 async with self._lock:
                     self._in_flight -= 1
+
+
+class FakeScryfall:
+    def __init__(self, exact=None, resolvable=None, fail_collection=False, partial=None,
+                 completions=None, autocomplete_error=None):
+        from cz_mtg_compare.scryfall import CardInfo
+        self.CardInfo = CardInfo
+        self.exact = exact or {}
+        self.resolvable = resolvable or {}
+        self.fail_collection = fail_collection
+        self.resolve_calls = []
+        self.printed_calls = []
+        self.exact_many_calls = 0
+        self.partial = partial or {}
+        self.completions = completions or {}  # query -> autocomplete names
+        self.autocomplete_error = autocomplete_error
+        self.autocomplete_calls = []
+
+    async def autocomplete(self, query, *, limit=10):
+        self.autocomplete_calls.append(query)
+        if self.autocomplete_error is not None:
+            raise self.autocomplete_error
+        return list(self.completions.get(query, []))[:limit]
+
+    async def exact_many(self, names):
+        self.exact_many_calls += 1
+        if self.fail_collection:
+            err = RuntimeError("down")
+            err.partial = self.partial
+            raise err
+        return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
+
+    def exact_cached(self, names):
+        return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
+
+    async def resolve(self, name, *, exact=False):
+        assert exact is True
+        self.resolve_calls.append(name)
+        return self.resolvable.get(name.lower())
+
+    async def printed_names(self, name):
+        self.printed_calls.append(name)
+        return {"Blesk"} if name == "Lightning Bolt" else set()
+
+
+def fake_card(name, layout="normal"):
+    from cz_mtg_compare.scryfall import CardInfo
+    return CardInfo(name=name, layout=layout)

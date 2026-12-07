@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from .aggregator import Aggregator
 from .decklist import DeckSection, DecklistEntry, DecklistParseResult, parse_decklist
 from .models import Condition, Offer, SearchQuery, ShopId
-from .name_match import offer_matches
+from .name_match import normalize_name, offer_matches, strip_decorations, unresolved_match_kind
 
 log = logging.getLogger(__name__)
 
@@ -172,6 +172,16 @@ class ShoppingGroup(BaseModel):
     subtotal_czk: float  # sum of line subtotals
 
 
+class ShopRunStatus(BaseModel):
+    """How one shop fared across all card searches of a bulk run."""
+
+    shop: ShopId
+    # "unavailable": the circuit breaker skipped the shop for at least one card;
+    # "error": it failed for at least one card; otherwise "success".
+    status: Literal["success", "error", "unavailable"]
+    failed_cards: int  # cards for which the shop errored or was unavailable
+
+
 class DecklistOptimization(BaseModel):
     total_cards: int
     unique_cards: int
@@ -199,6 +209,9 @@ class DecklistOptimization(BaseModel):
 
     per_shop_bundles: list[ShopBundle]
 
+    # Per queried shop: did it answer for every card of this run.
+    shop_status: list[ShopRunStatus] = Field(default_factory=list)
+
 
 @dataclass(frozen=True)
 class ResolvedName:
@@ -213,8 +226,24 @@ class ResolvedName:
 
 
 # Resolves distinct decklist names; result keyed by lowercased name, missing
-# keys are unresolved (searched as typed, offers not filtered).
+# keys are unresolved (searched as typed; see ``_filter_unresolved``).
 NameResolver = Callable[[list[str]], Awaitable[dict[str, ResolvedName]]]
+
+
+def _filter_unresolved(offers: list[Offer], typed: str) -> list[Offer]:
+    """Offers that plainly carry a typed name Scryfall did not resolve.
+
+    Exact matches win. Without one, offers matching through legend shorthand
+    (``Ragavan`` for ``Ragavan, Nimble Pilferer``) count only when they are all
+    the same card; several different cards (``Jace``) are ambiguous, so none.
+    """
+    kinds = [(o, unresolved_match_kind(o.card_name, typed)) for o in offers]
+    exact = [o for o, kind in kinds if kind == "exact"]
+    if exact:
+        return exact
+    shorthand = [o for o, kind in kinds if kind == "shorthand"]
+    cards = {strip_decorations(normalize_name(o.card_name)) for o in shorthand}
+    return shorthand if len(cards) <= 1 else []
 
 
 def _offer_score(offer: Offer) -> tuple[float, int, int, int]:
@@ -412,7 +441,8 @@ class DecklistOptimizer:
 
         # Strict card identity: names Scryfall knows are searched under the
         # name shops list and only offers carrying one of the card's names
-        # survive. Unresolved names keep the raw name and no filtering.
+        # survive. Unresolved names keep the raw name and only offers that plainly
+        # carry it survive (``_filter_unresolved``).
         resolved: dict[str, ResolvedName] = {}
         if resolve_names is not None and unique_entries:
             resolved = await resolve_names([e.name for e in unique_entries])
@@ -423,6 +453,13 @@ class DecklistOptimizer:
         sem = asyncio.Semaphore(self._concurrency)
         total = len(unique_entries)
         done = 0
+        # An empty ``shops`` list means all shops, as in Aggregator.search().
+        shop_filter = list(shops) if shops is not None else None
+        if shop_filter == []:
+            shop_filter = None
+        deny_filter = list(exclude_shops) if exclude_shops is not None else None
+        shop_order: list[ShopId] = []  # shops in order of first answer
+        shop_failures: dict[ShopId, list[str]] = {}  # failed cards, error codes
 
         async def _search(entry: DecklistEntry) -> tuple[DecklistEntry, list[Offer]]:
             nonlocal done
@@ -432,17 +469,29 @@ class DecklistOptimizer:
                 async with sem:
                     if card is not None and card.more_targets is not None:
                         more = asyncio.ensure_future(card.more_targets())
-                    offers = await self._aggregator.search(
+                    result = await self._aggregator.search_with_status(
                         SearchQuery(
                             name=card.search_name if card else entry.name,
                             in_stock_only=in_stock_only,
                             include_non_playable=include_non_playable,
                         ),
-                        shops=shops,
-                        exclude_shops=exclude_shops,
+                        shops=shop_filter,
+                        exclude_shops=deny_filter,
                         extra_names=card.extra_names if card else (),
                     )
-                if card is not None:
+                offers = result.offers
+                for shop_result in result.shops:
+                    codes = shop_failures.setdefault(shop_result.shop, [])
+                    if shop_result.shop not in shop_order:
+                        shop_order.append(shop_result.shop)
+                    if shop_result.status == "error":
+                        codes.append(shop_result.error.code if shop_result.error else "error")
+                if card is None:
+                    # Unresolved (Scryfall unknown, non-game or down): keep only
+                    # offers that plainly carry the typed name, never tokens.
+                    if resolve_names is not None:
+                        offers = _filter_unresolved(offers, entry.name)
+                else:
                     targets = list(card.targets)
                     if more is not None:
                         try:
@@ -537,6 +586,18 @@ class DecklistOptimizer:
             consolidated_total_czk=consolidated_total,
             shopping_plan=shopping_plan,
             per_shop_bundles=per_shop_bundles,
+            shop_status=[
+                ShopRunStatus(
+                    shop=shop,
+                    status=(
+                        "unavailable" if "unavailable" in shop_failures[shop]
+                        else "error" if shop_failures[shop]
+                        else "success"
+                    ),
+                    failed_cards=len(shop_failures[shop]),
+                )
+                for shop in shop_order
+            ],
         )
 
     def _active_shops(
