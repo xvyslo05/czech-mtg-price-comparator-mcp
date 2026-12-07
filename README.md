@@ -510,6 +510,8 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_MAX_UNIQUE_CARDS`     | Hard cap on unique cards per `optimize_decklist` call (one HTTP request per unique card per shop). Invalid / non-positive values are ignored | `100` |
 | `CZ_MTG_OPTIMIZE_CONCURRENCY` | How many cards the decklist optimizer searches at once (each fans out to all shops). Positive integer; an invalid value fails startup | `6` |
 | `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT` | How much extra (in %) the `fewest_shops` strategy may pay vs. the cheapest-split total in exchange for consolidating into fewer shops. Integer percent; invalid / non-positive values are ignored | `10` |
+| `CZ_MTG_SHOP_FAILURE_THRESHOLD` | Consecutive shop-fault searches (transport errors, HTTP 5xx/429) after which a shop's circuit breaker opens and the shop is skipped. Positive integer; an invalid value fails startup | `3` |
+| `CZ_MTG_SHOP_COOLDOWN_S` | Seconds an open shop stays skipped before one trial request probes it again. Positive number; an invalid value fails startup | `900` |
 | `CZ_MTG_NAJADA_USER` / `CZ_MTG_NAJADA_PASS`         | Najada (`wizardshop.cz`) account credentials for login + cart. Literal or `op://...` 1Password reference. See [Account features](#optional-account-features-login--cart) | unset (login disabled for najada) |
 | `CZ_MTG_BLACKLOTUS_USER` / `CZ_MTG_BLACKLOTUS_PASS` | Blacklotus account credentials for login + cart | unset (login disabled for blacklotus) |
 | `CZ_MTG_UNTAP_USER` / `CZ_MTG_UNTAP_PASS`           | Untap (Prestashop) account credentials for login + cart | unset (login disabled for untap) |
@@ -654,6 +656,7 @@ Three ways, in increasing scope:
 ```
 
 - A single `search_card` call dispatches to every adapter concurrently, with per-host concurrency capped at 3 and a 20-second timeout per shop.
+- Per-shop circuit breaker: after `CZ_MTG_SHOP_FAILURE_THRESHOLD` (3) consecutive failed searches a shop is skipped for `CZ_MTG_SHOP_COOLDOWN_S` (15 minutes) and reported in `shops[]` with `error.code="unavailable"` (`/v1/shops` shows it as not ok). Skipped shops do not make a search `partial`; the status is computed over the shops actually queried. After the cooldown one trial request decides: success closes the breaker, failure reopens it. A success resets the failure count. Only shop faults count as failures: transport errors (connect/read timeouts, protocol errors) and HTTP 5xx or 429. Other 4xx, parse errors and our own 20-second timeout depend on the query or our load, so they are neutral (they neither count nor reset the counter, and a neutral trial just releases it). A search with several name variants counts once: any success wins, else any shop fault. Cache hits never touch the breaker; a search served entirely from cache still works while a shop is open.
 - Axion Now uses a bounded two-stage Shopify lookup: predictive search finds at most 10 product handles, then the adapter fetches each handle's `.js` variants under the same per-host concurrency cap.
 - Černý rytíř is searched through the shop's JSON API (anonymous `POST https://eshop-api.cernyrytir.eu/api/public/card/list?eshop_mode=STANDARD`); the old PHP storefront and its login/cart code were removed on 2026-11-26. See `docs/adapter-plans/cz-cerny-rytir-update.md`.
 - Three for One Trading uses the same bounded Shopify pattern as Axion Now. Manaleak parses its OpenCart result page and makes a bounded number of detail-page fetches. Play-in uses a Next.js server action plus detail pages.
@@ -848,6 +851,7 @@ Caveats:
 
 ## Limitations
 
+- **Circuit-breaker state is process-local and in memory.** It resets on restart and is not shared between server processes.
 - **Shipping cost isn't modelled explicitly.** The `cheapest` strategy minimizes card prices only and ignores per-shop shipping fees. Use `strategy="fewest_shops"` to consolidate into fewer orders (within 10% of the cheapest-split total by default, configurable via `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT`). Per-shop totals still let you eyeball trade-offs manually.
 - **blacklotus condition can occasionally still be `?`** if the product page lacks the gtag variant marker — best-effort only.
 - **Cardmarket per-seller offers** require a paid Trader-tier API key, not yet wired up. Free tier surfaces priceGuide aggregates only.

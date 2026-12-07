@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+import os
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from time import perf_counter
+
+import httpx
 
 from .adapters import ShopAdapter, build_default_adapters
 from .cache import TTLCache
@@ -24,14 +29,87 @@ PER_SHOP_TIMEOUT_S = 20.0
 CACHE_TTL_S = 600.0  # 10 min
 CACHE_MAX_ENTRIES = 5000
 
+# Per-shop circuit breaker: after this many consecutive failed searches a shop
+# is skipped for the cooldown, then a single trial request probes it again.
+DEFAULT_FAILURE_THRESHOLD = 3
+DEFAULT_COOLDOWN_S = 900.0  # 15 min
+FAILURE_THRESHOLD_ENV = "CZ_MTG_SHOP_FAILURE_THRESHOLD"
+COOLDOWN_ENV = "CZ_MTG_SHOP_COOLDOWN_S"
+
+
+def _failure_threshold() -> int:
+    raw = os.environ.get(FAILURE_THRESHOLD_ENV)
+    if raw is None:
+        return DEFAULT_FAILURE_THRESHOLD
+    try:
+        value = int(raw)
+        if value < 1:
+            raise ValueError
+        return value
+    except ValueError as exc:
+        raise ValueError(f"{FAILURE_THRESHOLD_ENV} must be a positive integer") from exc
+
+
+def _cooldown_s() -> float:
+    raw = os.environ.get(COOLDOWN_ENV)
+    if raw is None:
+        return DEFAULT_COOLDOWN_S
+    try:
+        value = float(raw)
+        if not value > 0 or value == float("inf"):
+            raise ValueError
+        return value
+    except ValueError as exc:
+        raise ValueError(f"{COOLDOWN_ENV} must be a positive number") from exc
+
+
+def _is_shop_fault(exc: BaseException) -> bool:
+    """True if ``exc`` shows the shop itself is unhealthy.
+
+    Only transport failures (connect/read timeouts, protocol errors) and HTTP
+    5xx/429 count. Other 4xx, parse errors and our own outer timeout depend on
+    the query or on our load, so they must not open the breaker for everyone.
+    The ``__cause__``/``__context__`` chain is walked because adapters may wrap
+    httpx errors.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.TransportError):
+            return True
+        if isinstance(current, httpx.HTTPStatusError):
+            code = current.response.status_code
+            return code >= 500 or code == 429
+        current = current.__cause__ or current.__context__
+    return False
+
+
+@dataclass
+class _Breaker:
+    failures: int = 0
+    opened_at: float | None = None
+    trial_in_flight: bool = False
+
 
 class Aggregator:
-    def __init__(self, adapters: Iterable[ShopAdapter] | None = None) -> None:
+    def __init__(
+        self,
+        adapters: Iterable[ShopAdapter] | None = None,
+        *,
+        failure_threshold: int | None = None,
+        cooldown_s: float | None = None,
+        time_func: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._failure_threshold = failure_threshold if failure_threshold is not None else _failure_threshold()
+        self._cooldown_s = cooldown_s if cooldown_s is not None else _cooldown_s()
+        self._time = time_func
         self._adapters: list[ShopAdapter] = list(adapters) if adapters is not None else build_default_adapters()
         self._cache: TTLCache[list[Offer]] = TTLCache(CACHE_TTL_S, max_entries=CACHE_MAX_ENTRIES)
         self._last_status: dict[ShopId, ShopStatus] = {
             a.shop_id: ShopStatus(shop=a.shop_id, ok=True) for a in self._adapters
         }
+        self._breakers: dict[ShopId, _Breaker] = {a.shop_id: _Breaker() for a in self._adapters}
 
     @property
     def shop_ids(self) -> list[ShopId]:
@@ -107,13 +185,9 @@ class Aggregator:
         for extra in extra_names:
             if extra.lower().strip() not in {q.name.lower().strip() for q in queries}:
                 queries.append(query.model_copy(update={"name": extra}))
-        flat = await asyncio.gather(
-            *(self._search_one_with_status(adapter, q) for adapter in adapters for q in queries)
+        responses = await asyncio.gather(
+            *(self._search_shop(adapter, queries) for adapter in adapters)
         )
-        n = len(queries)
-        responses = [
-            _merge_responses(flat[i * n : (i + 1) * n]) for i in range(len(adapters))
-        ]
         offers: list[Offer] = []
         shop_results: list[ShopSearchResult] = []
         for adapter, shop_result, shop_offers, raw_count, legacy_error in responses:
@@ -131,8 +205,11 @@ class Aggregator:
             offers.extend(shop_offers)
 
         offers.sort(key=lambda offer: (offer.price_czk, offer.shop))
-        failures = sum(result.status == "error" for result in shop_results)
-        if failures == len(shop_results):
+        # Shops skipped by the breaker are listed but do not make the search
+        # "partial"; status is computed over the shops actually queried.
+        queried = [r for r in shop_results if not (r.error and r.error.code == "unavailable")]
+        failures = sum(result.status == "error" for result in queried)
+        if failures == len(queried):
             outcome = "failed"
         elif failures:
             outcome = "partial"
@@ -149,12 +226,88 @@ class Aggregator:
             duration_ms=elapsed_ms(started),
         )
 
+    def _admit(self, shop_id: ShopId) -> str:
+        """Return "pass" (closed), "trial" (this request is the half-open trial) or "skip"."""
+        breaker = self._breakers[shop_id]
+        if breaker.opened_at is None:
+            return "pass"
+        if self._time() - breaker.opened_at < self._cooldown_s or breaker.trial_in_flight:
+            return "skip"
+        breaker.trial_in_flight = True
+        return "trial"
+
+    def _record(self, shop_id: ShopId, outcome: str, is_trial: bool) -> None:
+        """Apply a fetched outcome ("success", "fault" or "neutral") to the breaker."""
+        breaker = self._breakers[shop_id]
+        if is_trial:
+            breaker.trial_in_flight = False
+        elif breaker.opened_at is not None:
+            return  # late result from a request admitted before the breaker opened
+        if outcome == "neutral":
+            return
+        if outcome == "success":
+            breaker.failures = 0
+            breaker.opened_at = None
+            return
+        breaker.failures += 1
+        if breaker.opened_at is not None or breaker.failures >= self._failure_threshold:
+            if breaker.opened_at is None:
+                log.warning("shop %s unavailable: circuit open", shop_id)
+            breaker.opened_at = self._time()
+
+    async def _search_shop(
+        self, adapter: ShopAdapter, queries: list[SearchQuery]
+    ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
+        """One logical shop search (all sub-queries) = one breaker outcome.
+
+        Cache hits never touch the breaker: if every sub-query is cached they
+        are served even while open. Otherwise the outcome is folded from the
+        sub-queries actually fetched: any success -> success, else any shop
+        fault -> failure, else neutral (neither counts nor resets).
+        """
+        outcomes: list[str] = []
+        mode = "pass"
+        if not all(self._cache.get(self._cache_key(adapter, q)) is not None for q in queries):
+            mode = self._admit(adapter.shop_id)
+            if mode == "skip":
+                status = ShopSearchResult(
+                    shop=adapter.shop_id,
+                    status="error",
+                    offer_count=0,
+                    duration_ms=0,
+                    error=SearchError(code="unavailable", message="Shop temporarily unavailable"),
+                )
+                return adapter, status, [], 0, "Unavailable: Shop temporarily unavailable"
+        is_trial = mode == "trial"
+        try:
+            parts = await asyncio.gather(
+                *(self._search_one_with_status(adapter, q, outcomes) for q in queries)
+            )
+        except BaseException:
+            # e.g. cancellation: release the trial without counting it.
+            if is_trial:
+                self._breakers[adapter.shop_id].trial_in_flight = False
+            raise
+        fetched = [o for o in outcomes if o != "cached"]
+        if "success" in fetched:
+            outcome = "success"
+        elif "fault" in fetched:
+            outcome = "fault"
+        else:
+            outcome = "neutral"
+        if fetched or is_trial:
+            self._record(adapter.shop_id, outcome, is_trial)
+        return _merge_responses(list(parts))
+
     async def _search_one_with_status(
-        self, adapter: ShopAdapter, query: SearchQuery
+        self, adapter: ShopAdapter, query: SearchQuery, outcomes: list[str] | None = None
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         started = perf_counter()
+        # Breaker outcome of this sub-query: "cached", "success", "fault" or "neutral".
+        outcome = "neutral"
         try:
-            raw_offers = await self._run_one(adapter, query)
+            raw_offers, cached = await self._run_one(adapter, query)
+            outcome = "cached" if cached else "success"
         except asyncio.TimeoutError:
             log.warning("adapter %s timed out", adapter.shop_id)
             status = ShopSearchResult(
@@ -166,6 +319,8 @@ class Aggregator:
             )
             return adapter, status, [], 0, "Timeout: Shop request timed out"
         except Exception as exc:
+            if _is_shop_fault(exc):
+                outcome = "fault"
             # Keep exception detail in local logs only. Adapter exceptions may
             # contain URLs, response snippets, or credentials.
             log.warning("adapter %s failed: %s", adapter.shop_id, type(exc).__name__)
@@ -177,6 +332,9 @@ class Aggregator:
                 error=SearchError(code="adapter_error", message="Shop request failed"),
             )
             return adapter, status, [], 0, type(exc).__name__
+        finally:
+            if outcomes is not None:
+                outcomes.append(outcome)
 
         raw_count = len(raw_offers)
         visible_offers = raw_offers if query.include_non_playable else filter_playable(raw_offers)
@@ -188,13 +346,21 @@ class Aggregator:
         )
         return adapter, status, visible_offers, raw_count, None
 
-    async def _run_one(self, adapter: ShopAdapter, query: SearchQuery) -> list[Offer]:
-        key = f"{adapter.shop_id}|{query.name.lower().strip()}|{(query.edition or '').lower().strip()}|{int(query.in_stock_only)}"
+    @staticmethod
+    def _cache_key(adapter: ShopAdapter, query: SearchQuery) -> str:
+        return f"{adapter.shop_id}|{query.name.lower().strip()}|{(query.edition or '').lower().strip()}|{int(query.in_stock_only)}"
+
+    async def _run_one(self, adapter: ShopAdapter, query: SearchQuery) -> tuple[list[Offer], bool]:
+        """Return the shop's offers and whether they came from the cache."""
+        fetched = False
 
         async def fetch() -> list[Offer]:
+            nonlocal fetched
+            fetched = True
             return await asyncio.wait_for(adapter.search(query), timeout=PER_SHOP_TIMEOUT_S)
 
-        return await self._cache.get_or_compute(key, fetch)
+        offers = await self._cache.get_or_compute(self._cache_key(adapter, query), fetch)
+        return offers, not fetched
 
     def status(self) -> list[ShopStatus]:
         return [self._last_status[a.shop_id] for a in self._adapters]

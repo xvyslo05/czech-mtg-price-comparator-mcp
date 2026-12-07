@@ -119,7 +119,7 @@ class ShopStatus(BaseModel):
 class SearchError(BaseModel):
     """Safe, stable error data intended for API consumers."""
 
-    code: Literal["timeout", "adapter_error"]
+    code: Literal["timeout", "adapter_error", "unavailable"]
     message: str
 
 
