@@ -223,37 +223,45 @@ class CardCompareService:
                 extra_names=extra_names,
             )
             targets = await targets_task
-            codes = await codes_task if codes_task is not None else frozenset()
+            codes, other_codes = await codes_task if codes_task is not None else (frozenset(), frozenset())
         finally:
             targets_task.cancel()
             if codes_task is not None:
                 codes_task.cancel()
         if card is None:
-            result = _filter_offers(result, lambda o: unresolved_offer_matches(o.card_name, name))
+            result = _filter_offers(
+                result, lambda o: unresolved_offer_matches(o.card_name, name, allow_token_names=True)
+            )
         elif targets is not None:
             result = _filter_by_name(result, targets)
         if edition:
             result = _filter_offers(
-                result, lambda o: edition_matches(o.edition, o.set_code, edition, codes)
+                result, lambda o: edition_matches(o.edition, o.set_code, edition, codes, other_codes)
             )
         return result.model_copy(update={"requested_name": name})
 
-    async def _edition_codes(self, card: CardInfo | None, edition: str) -> frozenset[str]:
-        """Set codes of the card's printings whose set is ``edition`` (by name or code).
-        Empty on failure, timeout or while Scryfall is backing off (name matching only)."""
+    async def _edition_codes(
+        self, card: CardInfo | None, edition: str
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """``(wanted, all)``: set codes of the card's printings whose set is
+        ``edition`` (by name or code), and the codes of all its printings.
+        Both empty on failure, timeout or while Scryfall is backing off (name matching only)."""
         if card is None or not card.name or time.monotonic() < self._scryfall_down_until:
-            return frozenset()
+            return frozenset(), frozenset()
         try:
             prints = await asyncio.wait_for(self.scryfall.prints(card.name), EDITION_CODES_TIMEOUT_S)
         except Exception as exc:
             log.warning("scryfall prints lookup failed, matching edition by name only: %s", type(exc).__name__)
-            return frozenset()
+            return frozenset(), frozenset()
         wanted = edition_tokens(edition)
-        return frozenset(
-            p.set_code
-            for p in prints
-            if p.set_code
-            and (p.set_code.casefold() == edition.strip().casefold() or (wanted and edition_tokens(p.set_name) == wanted))
+        return (
+            frozenset(
+                p.set_code
+                for p in prints
+                if p.set_code
+                and (p.set_code.casefold() == edition.strip().casefold() or (wanted and edition_tokens(p.set_name) == wanted))
+            ),
+            frozenset(p.set_code for p in prints if p.set_code),
         )
 
     async def resolve_card(self, name: str) -> CardInfo | None:

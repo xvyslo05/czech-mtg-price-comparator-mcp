@@ -319,12 +319,16 @@ class ScryfallClient:
         """Paper printings of the card ``name``, newest first, one per set.
 
         Cached on disk for ``PRINTS_CACHE_TTL_S`` (judged by the cache file's
-        mtime); an unknown card caches as an empty list. Reads at most
+        mtime); an unknown card (empty result) is never written to disk, only
+        remembered in the in-memory miss cache. A name containing ``"`` cannot
+        go into the quoted search term: the card is resolved exactly first and
+        its printings are queried by oracle id (``[]`` when it does not
+        resolve). Reads at most
         ``PRINTS_MAX_PAGES`` result pages within ``PRINTS_TIMEOUT_S`` seconds.
         Raises ``httpx.HTTPError`` or ``TimeoutError`` on failure; failures are
         never cached.
         """
-        if '"' in name or "\\" in name:
+        if "\\" in name:
             return []  # would break out of the quoted Scryfall term
         path = self._cache_path("prints", name)
         try:
@@ -334,16 +338,28 @@ class ScryfallClient:
         cached = self._read_cache(path) if fresh else None
         if cached is not None:
             return [CardPrint(**p) for p in cached.get("prints", []) if isinstance(p, dict)]
-        found = await asyncio.wait_for(self._fetch_prints(name), PRINTS_TIMEOUT_S)
-        self._write_cache(path, {"prints": [p.model_dump() for p in found]})
+        if self._is_miss("prints", name):
+            return []
+        if '"' in name:
+            card = await self.resolve(name, exact=True)
+            if card is None or not card.oracle_id:
+                return []
+            query = f"oracleid:{card.oracle_id} game:paper"
+        else:
+            query = f'!"{name}" game:paper'
+        found = await asyncio.wait_for(self._fetch_prints(query), PRINTS_TIMEOUT_S)
+        if found:
+            self._write_cache(path, {"prints": [p.model_dump() for p in found]})
+        else:
+            self._remember_miss("prints", name)
         return found
 
-    async def _fetch_prints(self, name: str) -> list[CardPrint]:
+    async def _fetch_prints(self, query: str) -> list[CardPrint]:
         found: dict[str, CardPrint] = {}
         client = await get_client()
         url: str | None = f"{API_BASE}/cards/search"
         params: dict[str, str] | None = {
-            "q": f'!"{name}" game:paper',
+            "q": query,
             "unique": "prints",
             "order": "released",
             "dir": "desc",

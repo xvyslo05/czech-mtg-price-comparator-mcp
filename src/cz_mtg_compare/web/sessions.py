@@ -114,5 +114,14 @@ def attach_cookies(
 
 
 def clear_cookies(response: Response, settings: AuthCookieSettings) -> None:
-    response.delete_cookie(settings.session_cookie, path="/", domain=settings.domain)
-    response.delete_cookie(settings.csrf_cookie, path="/", domain=settings.domain)
+    """Expire both cookies. ``secure``/``samesite`` must match the set_cookie
+    flags: browsers ignore the deletion of a ``__Host-`` cookie without Secure."""
+    for key, httponly in ((settings.session_cookie, True), (settings.csrf_cookie, False)):
+        response.delete_cookie(
+            key,
+            path="/",
+            domain=settings.domain,
+            secure=settings.secure,
+            httponly=httponly,
+            samesite=settings.samesite,
+        )

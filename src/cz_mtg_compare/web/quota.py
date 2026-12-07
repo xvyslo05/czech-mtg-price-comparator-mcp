@@ -105,6 +105,16 @@ class DailyCounter:
             self._counts.popitem(last=False)
         return True
 
+    def unhit(self, key: str, day: date) -> None:
+        """Give one counted event back (no-op for another day or an empty key)."""
+        if self._day != day:
+            return
+        used = self._counts.get(key, 0)
+        if used > 1:
+            self._counts[key] = used - 1
+        elif used == 1:
+            del self._counts[key]
+
     def used(self, key: str, day: date) -> int:
         return self._counts.get(key, 0) if self._day == day else 0
 
@@ -310,8 +320,12 @@ class QuotaService:
     def release_run(self, caller: Caller, token: int) -> None:
         self._running.release(caller.subject, token)
 
-    @staticmethod
-    def running_response() -> JSONResponse:
+    def running_response(self, reservation: Reservation | None = None) -> JSONResponse:
+        """429 while the subject's list search runs. The attempt counted by
+        ``reserve`` is given back: a client retrying per ``Retry-After`` must
+        not burn its daily attempts while waiting."""
+        if reservation is not None:
+            self._attempts.unhit(reservation.caller.subject, reservation.caller.day)
         return JSONResponse(
             status_code=429,
             content={"detail": "a list search is already running", "code": "optimize_running"},
@@ -615,7 +629,7 @@ class QuotaService:
         if exclusive:
             token = self.acquire_run(reservation.caller)
             if token is None:
-                return self.running_response()
+                return self.running_response(reservation)
         try:
             result = await run(reservation.effective_shops)  # exceptions propagate, nothing is charged
         finally:

@@ -113,6 +113,20 @@ async def test_app_rejects_oversized_body_with_413_and_headers(tmp_path, monkeyp
         assert r.headers["x-content-type-options"] == "nosniff"
 
 
+@pytest.mark.parametrize("path", ["/v1/auth/login", "/v1/decklists/check"])
+async def test_app_rejects_oversized_chunked_body_with_413(tmp_path, monkeypatch, path):
+    monkeypatch.setenv("CZ_MTG_MAX_BODY_BYTES", "2000")
+
+    async def chunks():
+        for _ in range(5):
+            yield b"x" * 1000
+
+    async with Env(tmp_path) as env:
+        r = await env.client().post(path, content=chunks(), headers={"Content-Type": "application/json"})
+        assert r.status_code == 413
+        assert r.json() == {"detail": "request too large"}
+
+
 # --- 422 without echo -------------------------------------------------------
 
 
@@ -246,6 +260,10 @@ async def test_docs_disabled_in_production_only(monkeypatch):
         ({"CZ_MTG_QUOTA_ENABLED": "false"}, "CZ_MTG_QUOTA_ENABLED"),
         ({"CZ_MTG_PUBLIC_BASE_URL": "http://cardtutor.example"}, "CZ_MTG_PUBLIC_BASE_URL must be https"),
         ({"CZ_MTG_TRUSTED_PROXIES": "*"}, "CZ_MTG_TRUSTED_PROXIES"),
+        ({"CZ_MTG_TRUSTED_PROXIES": "0.0.0.0/0"}, "CZ_MTG_TRUSTED_PROXIES"),
+        ({"CZ_MTG_TRUSTED_PROXIES": "::/0"}, "CZ_MTG_TRUSTED_PROXIES"),
+        ({"CZ_MTG_TRUSTED_PROXIES": "127.0.0.1, 0.0.0.0/0"}, "CZ_MTG_TRUSTED_PROXIES"),
+        ({"CZ_MTG_TRUSTED_PROXIES": "127.0.0.1,*"}, "CZ_MTG_TRUSTED_PROXIES"),
         ({"CZ_MTG_COOKIE_SAMESITE": "None"}, "CZ_MTG_COOKIE_SAMESITE"),
         ({"CZ_MTG_DATABASE_ECHO": "true"}, "CZ_MTG_DATABASE_ECHO"),
     ],
@@ -254,6 +272,12 @@ def test_guard_refuses_dangerous_setting(monkeypatch, override, needle):
     _prod(monkeypatch, **override)
     with pytest.raises(RuntimeError, match=needle):
         create_app()
+
+
+@pytest.mark.parametrize("proxies", ["127.0.0.1", "10.0.0.0/8, 127.0.0.1", "::1,fd00::/8"])
+def test_guard_accepts_named_proxy_networks(monkeypatch, proxies):
+    _prod(monkeypatch, CZ_MTG_TRUSTED_PROXIES=proxies)
+    create_app()
 
 
 def test_guard_names_all_new_problems_in_one_error(monkeypatch):

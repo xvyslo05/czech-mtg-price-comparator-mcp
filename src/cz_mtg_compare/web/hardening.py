@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_BODY_BYTES_ENV = "CZ_MTG_MAX_BODY_BYTES"
@@ -44,8 +45,12 @@ def max_body_bytes_from_env() -> int:
         raise ValueError(f"{MAX_BODY_BYTES_ENV} must be a positive integer") from exc
 
 
-class _BodyTooLarge(Exception):
-    pass
+class _BodyTooLarge(HTTPException):
+    """An HTTPException so FastAPI's body reader re-raises it (any other
+    exception from ``receive`` becomes a 400) and the app answers 413."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=413, detail="request too large")
 
 
 class BodySizeLimitMiddleware:
@@ -81,7 +86,7 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_bytes:
-                    raise _BodyTooLarge
+                    raise _BodyTooLarge()
             return message
 
         async def tracking_send(message: Message) -> None:

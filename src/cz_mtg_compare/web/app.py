@@ -728,7 +728,7 @@ def create_app(
                 return reservation
             run_token = quota.acquire_run(reservation.caller)
             if run_token is None:
-                return quota.running_response()
+                return quota.running_response(reservation)
             shops = reservation.effective_shops
         elif (denied := await quota.deny_bulk(request)) is not None:
             return denied
@@ -926,7 +926,16 @@ def create_app(
         now_utc = now_fn().astimezone(timezone.utc)
         signup_day = now_utc.date()
         signup_subject = quota.ip_subject(request)
-        if signup_counter.used(signup_subject, signup_day) >= signup_per_ip:
+        if not mail_budget.available():
+            log.warning("daily mail budget exhausted; signup refused")
+            return JSONResponse(
+                status_code=503, content={"detail": "signup temporarily unavailable"}
+            )
+
+        # Count the attempt before the argon2 hash and the commit: concurrent
+        # signups from one address cannot all pass an "is there room" check.
+        # Every attempt counts, also one refused with 409 (duplicate address).
+        if not signup_counter.hit(signup_subject, signup_day, signup_per_ip):
             retry = max(1, math.ceil(
                 (datetime.combine(signup_day + timedelta(days=1), time.min, timezone.utc) - now_utc)
                 .total_seconds()
@@ -935,11 +944,6 @@ def create_app(
                 status_code=429,
                 content={"detail": "too many signups"},
                 headers={"Retry-After": str(retry)},
-            )
-        if not mail_budget.available():
-            log.warning("daily mail budget exhausted; signup refused")
-            return JSONResponse(
-                status_code=503, content={"detail": "signup temporarily unavailable"}
             )
 
         async with factory() as db:
@@ -961,7 +965,6 @@ def create_app(
             session = await create_session(db, auth, user_id=user.id)
             raw_token = await issue_token(db, user)
             await db.commit()
-            signup_counter.hit(signup_subject, signup_day, signup_per_ip)
 
             # Send AFTER commit so a delivery error doesn't leave the
             # user with no DB row but a delivered email pointing at a
@@ -1144,16 +1147,29 @@ def create_app(
                 if session is None:  # raced with expiry
                     session = await create_session(db, auth, user_id=None)
             session.oauth_state = state_token
+            if session.user_id is None:
+                # A reused anonymous session must outlive the Google round trip.
+                wanted = datetime.now(timezone.utc) + auth.anon_session_ttl
+                current = session.expires_at
+                if current.tzinfo is None:
+                    current = current.replace(tzinfo=timezone.utc)
+                if current < wanted:
+                    session.expires_at = wanted
             await db.commit()
             session_id = _cookie_value(request, session)
             csrf_token = session.csrf_token
+            session_is_anonymous = session.user_id is None
 
         auth_url = google_client.authorization_url(
             state=state_token, redirect_uri=google_settings.redirect_uri
         )
         response = RedirectResponse(url=auth_url, status_code=302)
         attach_cookies(
-            response, auth, session_id=session_id, csrf_token=csrf_token, anonymous=True
+            response,
+            auth,
+            session_id=session_id,
+            csrf_token=csrf_token,
+            anonymous=session_is_anonymous,
         )
         return response
 
