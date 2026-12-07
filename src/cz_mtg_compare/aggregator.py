@@ -13,6 +13,7 @@ import httpx
 from .adapters import ShopAdapter, build_default_adapters
 from .cache import TTLCache
 from .filters import filter_playable
+from .http_client import pause_recorded
 from .models import (
     Offer,
     SearchError,
@@ -33,6 +34,9 @@ CACHE_MAX_ENTRIES = 5000
 # is skipped for the cooldown, then a single trial request probes it again.
 DEFAULT_FAILURE_THRESHOLD = 3
 DEFAULT_COOLDOWN_S = 900.0  # 15 min
+# Failures within this window of the previously counted one (one wave of
+# concurrent searches) count once toward the threshold.
+BREAKER_BURST_WINDOW_S = 5.0
 FAILURE_THRESHOLD_ENV = "CZ_MTG_SHOP_FAILURE_THRESHOLD"
 COOLDOWN_ENV = "CZ_MTG_SHOP_COOLDOWN_S"
 
@@ -85,9 +89,25 @@ def _is_shop_fault(exc: BaseException) -> bool:
     return False
 
 
+def _is_paused_429(exc: BaseException) -> bool:
+    """True if ``exc`` is an HTTP 429 whose host got a Retry-After pause in
+    http_client: the pause throttles that host, so it is not a shop fault."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.HTTPStatusError):
+            return current.response.status_code == 429 and pause_recorded(
+                current.request.url.host
+            )
+        current = current.__cause__ or current.__context__
+    return False
+
+
 @dataclass
 class _Breaker:
     failures: int = 0
+    last_counted_at: float | None = None
     opened_at: float | None = None
     trial_in_flight: bool = False
 
@@ -247,8 +267,17 @@ class Aggregator:
             return
         if outcome == "success":
             breaker.failures = 0
+            breaker.last_counted_at = None
             breaker.opened_at = None
             return
+        now = self._time()
+        if (
+            breaker.opened_at is None
+            and breaker.last_counted_at is not None
+            and now - breaker.last_counted_at < BREAKER_BURST_WINDOW_S
+        ):
+            return  # same burst as the failure already counted
+        breaker.last_counted_at = now
         breaker.failures += 1
         if breaker.opened_at is not None or breaker.failures >= self._failure_threshold:
             if breaker.opened_at is None:
@@ -319,7 +348,7 @@ class Aggregator:
             )
             return adapter, status, [], 0, "Timeout: Shop request timed out"
         except Exception as exc:
-            if _is_shop_fault(exc):
+            if _is_shop_fault(exc) and not _is_paused_429(exc):
                 outcome = "fault"
             # Keep exception detail in local logs only. Adapter exceptions may
             # contain URLs, response snippets, or credentials.
