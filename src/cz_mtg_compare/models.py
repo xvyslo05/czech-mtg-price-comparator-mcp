@@ -133,6 +133,9 @@ class ShopSearchResult(BaseModel):
 
 class SearchResult(BaseModel):
     query: SearchQuery
+    # The name as the caller typed it; ``query.name`` is the name sent to shops
+    # (the Scryfall-confirmed one when the typed name was resolved).
+    requested_name: str | None = None
     status: Literal["success", "partial", "no_results", "failed", "no_shops"]
     offers: list[Offer]
     shops: list[ShopSearchResult]

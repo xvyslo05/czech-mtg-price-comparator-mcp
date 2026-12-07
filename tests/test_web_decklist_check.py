@@ -180,12 +180,18 @@ async def test_unparsed_lines_are_reported(tmp_path):
         assert "0 Island" in body["unparsed"][0] and "(not a card)" in body["unparsed"][1]
 
 
-async def test_quota_disabled_allows_anonymous(tmp_path):
+async def test_quota_disabled_still_requires_verified_login(tmp_path):
     async with env_for(tmp_path, quota=QuotaSettings(enabled=False)) as env:
         with respx.mock() as mock:
             mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
-            r = await env.client().post(CHECK, json={"decklist": "1 Sol Ring"})
-        assert r.status_code == 200
+            anon = await env.client().post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert anon.status_code == 401
+            unverified, _ = await env.user("u@example.com", verified=False)
+            denied = await unverified.post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert denied.status_code == 402 and denied.json()["code"] == "plan_required"
+            verified, _ = await env.user("v@example.com", ip="198.51.100.7")
+            ok = await verified.post(CHECK, json={"decklist": "1 Sol Ring"})
+            assert ok.status_code == 200
 
 
 async def test_exhausted_budget_denies_only_what_the_search_would(tmp_path):

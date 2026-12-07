@@ -13,14 +13,15 @@ from collections.abc import Iterable
 
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "`": "'"})
 _DASHES = str.maketrans({"‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-"})
+_LIGATURES = str.maketrans({"æ": "ae", "œ": "oe"})
 _FACE_SEP_RE = re.compile(r"\s*/{1,2}\s*")
 _GROUP_RE = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 _TAIL_RE = re.compile(r"\s(?:-|\|)\s.*$")
 
 
 def normalize_name(name: str) -> str:
-    """Casefold, strip diacritics, unify quotes/dashes, collapse whitespace."""
-    text = unicodedata.normalize("NFKD", name.casefold())
+    """Casefold, fold Æ/Œ ligatures, strip diacritics, unify quotes/dashes, collapse whitespace."""
+    text = unicodedata.normalize("NFKD", name.casefold().translate(_LIGATURES))
     text = "".join(c for c in text if not unicodedata.combining(c))
     text = text.translate(_QUOTES).translate(_DASHES)
     text = _FACE_SEP_RE.sub(" // ", text)

@@ -191,7 +191,8 @@ async def test_card_cap_is_400_before_streaming(tmp_path, monkeypatch):
     monkeypatch.setenv("CZ_MTG_MAX_UNIQUE_CARDS", "3")
     big = "\n".join(f"1 Card{i}" for i in range(4))
     async with Env(tmp_path, quota=QuotaSettings(enabled=False, hash_secret="x")) as env:
-        r = await env.client().post(STREAM, json={"decklist": big})
+        free, _ = await env.user()
+        r = await free.post(STREAM, json={"decklist": big})
         assert r.status_code == 400
         assert r.headers["content-type"].startswith("application/json")
         assert "search limit" in r.json()["detail"]
@@ -230,6 +231,17 @@ async def test_quota_exceeded_race_at_charge_step_emits_error_event(tmp_path):
 
 async def test_stream_without_quota_has_null_quota(tmp_path):
     async with Env(tmp_path, quota=QuotaSettings(enabled=False, hash_secret="x")) as env:
-        evs = events(await env.client().post(STREAM, json={"decklist": DECK}))
+        free, _ = await env.user()
+        evs = events(await free.post(STREAM, json={"decklist": DECK}))
         assert evs[-1]["event"] == "result"
         assert evs[-1]["quota"] is None and evs[-1]["charged"] is False
+
+
+async def test_stream_and_optimize_need_verified_login_without_quota(tmp_path):
+    async with Env(tmp_path, quota=QuotaSettings(enabled=False, hash_secret="x")) as env:
+        unverified, _ = await env.user("u@example.com", verified=False)
+        for path in (STREAM, OPTIMIZE):
+            assert (await env.client().post(path, json={"decklist": DECK})).status_code == 401
+            r = await unverified.post(path, json={"decklist": DECK})
+            assert r.status_code == 402 and r.json()["code"] == "plan_required"
+        assert env.rows(U) == []
