@@ -45,7 +45,14 @@ def offer_matches(offer_name: str, targets: Iterable[str]) -> bool:
     return raw in wanted or strip_decorations(raw) in wanted
 
 
-_TOKEN_WORD_RE = re.compile(r"\btoken\b")
+# "Token" in the languages shops list tokens in (compared after normalize_name,
+# so diacritics are gone: Žeton -> zeton).
+_TOKEN_WORD_RE = re.compile(r"\b(?:token|spielstein|jeton|gettone|ficha|zeton)\b")
+# Back faces of double-faced token listings ("Ragavan // Treasure"). Such a
+# listing is dropped when its front face is the typed name of an unresolved card.
+_TOKEN_BACK_FACES = frozenset(
+    {"treasure", "schatz", "clue", "food", "blood", "map", "powerstone", "incubator", "walker"}
+)
 _FACE_SPLIT = " // "
 _PUNCT_RE = re.compile(r"[^\w\s/]")
 
@@ -66,7 +73,8 @@ def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
     name, ignoring decorations and punctuation; for a typed "A // B" the listing
     "A" counts too. ``"shorthand"``: the name starts with the typed name followed
     by "," (``Ragavan`` for ``Ragavan, Nimble Pilferer``). ``None``: no match;
-    token products never match.
+    token products never match (the word "token" in several languages, or a
+    back face from ``_TOKEN_BACK_FACES`` behind the typed front face).
     """
     wanted = normalize_name(typed)
     if not wanted:
@@ -81,6 +89,10 @@ def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
         typed_full |= _forms(t)
         if _FACE_SPLIT in t:
             typed_front |= _forms(t.split(_FACE_SPLIT)[0])
+    for name in (raw, strip_decorations(raw)):
+        front, _, back = name.partition(_FACE_SPLIT)
+        if back and _forms(front) & typed_full and back in _TOKEN_BACK_FACES:
+            return None
     for name in (raw, strip_decorations(raw)):
         if _forms(name) & (typed_full | typed_front) or _forms(name.split(_FACE_SPLIT)[0]) & typed_full:
             return "exact"

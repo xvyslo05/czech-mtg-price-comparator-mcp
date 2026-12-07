@@ -67,6 +67,7 @@ def is_plausible_suggestion(typed: str, found: str) -> bool:
 
 
 AUTOCOMPLETE_CANDIDATES = 20  # Scryfall returns at most this many completions
+BULK_SHORTHAND_BUDGET = 40  # Scryfall requests per bulk search for legend shorthand guesses
 SUGGESTION_RESOLVE_TRIES = 3  # candidates resolved to a game card per typed name
 
 
@@ -251,7 +252,9 @@ class CardCompareService:
             return None
         return card
 
-    async def suggest_game_card(self, name: str, spend: Callable[[], bool]) -> CardInfo | None:
+    async def suggest_game_card(
+        self, name: str, spend: Callable[[], bool], *, shorthand_only: bool = False
+    ) -> CardInfo | None:
         """Game card to offer for a typed name Scryfall could not use as is.
 
         Looks at Scryfall autocomplete for the typed text and, when that is
@@ -261,6 +264,10 @@ class CardCompareService:
         Raises ``SuggestionUnavailable`` when it could not run: ``spend()`` said
         no, Scryfall is backing off, or a request failed (which also starts the
         backoff, so the rest of the check stops asking).
+
+        ``shorthand_only`` (bulk search, where nobody confirms the guess) accepts
+        only a single unambiguous legend shorthand ("Ragavan" -> "Ragavan, Nimble
+        Pilferer") and skips the typo prefix lookup.
         """
         if time.monotonic() < self._scryfall_down_until:
             raise SuggestionUnavailable("scryfall backing off")
@@ -273,10 +280,13 @@ class CardCompareService:
             pay()
             completions = await self.scryfall.autocomplete(name, limit=AUTOCOMPLETE_CANDIDATES)
             prefix = name[: max(4, len(name) // 2)]
-            if not completions and prefix != name:
+            if not completions and prefix != name and not shorthand_only:
                 pay()
                 completions = await self.scryfall.autocomplete(prefix, limit=AUTOCOMPLETE_CANDIDATES)
-            for candidate in _suggestion_candidates(name, completions)[:SUGGESTION_RESOLVE_TRIES]:
+            candidates = _suggestion_candidates(name, completions)
+            if shorthand_only:
+                candidates = [c for c in candidates[:1] if normalize_name(c).startswith(normalize_name(name) + ",")]
+            for candidate in candidates[:SUGGESTION_RESOLVE_TRIES]:
                 pay()
                 card = await self.scryfall.resolve(candidate, exact=True)
                 if card is not None and card.name and is_game_card(card):
@@ -347,6 +357,33 @@ class CardCompareService:
             )
         return out
 
+    async def _shorthand_names(self, unresolved: list[str]) -> dict[str, ResolvedName]:
+        """Resolve names Scryfall gave no game card for ("Ragavan" is a token) when
+        autocomplete has exactly one legend shorthand ("Ragavan, Nimble Pilferer").
+        Nothing else is guessed in bulk. Spends a bounded number of Scryfall
+        requests; when they run out or Scryfall fails the names stay unresolved."""
+        calls = BULK_SHORTHAND_BUDGET
+
+        def spend() -> bool:
+            nonlocal calls
+            calls -= 1
+            return calls >= 0
+
+        async def one(name: str) -> tuple[str, CardInfo | None]:
+            try:
+                return name, await self.suggest_game_card(name, spend, shorthand_only=True)
+            except SuggestionUnavailable:
+                return name, None
+
+        found = await asyncio.gather(*(one(n) for n in unresolved[:DECKLIST_RESOLVE_FALLBACK_BUDGET]))
+        # No lookups: the typed name is not proven by the guess, only the card's own names count.
+        return {
+            n.lower(): rn
+            for n, card in found
+            if card is not None
+            for rn in self._resolved_names({n.lower(): card}, []).values()
+        }
+
     async def _resolve_decklist_names(self, names: list[str]) -> dict[str, ResolvedName]:
         """Resolve decklist names for the bulk search (exact only, never fuzzy).
 
@@ -383,7 +420,10 @@ class CardCompareService:
                 found = await asyncio.gather(*(self._exact_game_card(n) for n in misses))
                 cards.update({n.lower(): c for n, c in zip(misses, found) if c is not None})
 
-            return self._resolved_names(cards, lookups)
+            resolved = self._resolved_names(cards, lookups)
+            if collection_ok:
+                resolved.update(await self._shorthand_names([n for n in lookups if n.lower() not in resolved]))
+            return resolved
 
         try:
             return await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)

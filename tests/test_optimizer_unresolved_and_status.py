@@ -153,3 +153,50 @@ async def test_outage_does_not_buy_the_back_face_card():
     ]}
     result = await _svc(table, _FakeScryfall(fail_collection=True)).optimize_decklist("1 Lightning Bolt")
     assert result.picks[0].chosen.price_czk == 12
+
+
+# --- traderonline token listings, bulk legend shorthand ----------------------
+
+@pytest.mark.parametrize(
+    "listing",
+    ["Ragavan // Schatz", "Ragavan // Treasure", "Ragavan / Schatz - Spielstein",
+     "Ragavan Jeton", "Ragavan Gettone", "Ragavan Ficha", "Ragavan Žeton"],
+)
+def test_token_listings_in_other_languages_never_match(listing):
+    assert unresolved_offer_matches(listing, "Ragavan") is False
+
+
+def test_back_face_rule_needs_the_typed_front_face():
+    assert unresolved_offer_matches("Ragavan // Treasure", "Ragavan") is False
+    assert unresolved_offer_matches("Fire // Ice", "Fire") is True
+
+
+async def test_bulk_shorthand_resolves_token_name_to_the_legend():
+    table = {"Ragavan, Nimble Pilferer": [
+        make_offer(name="Ragavan, Nimble Pilferer", price=999),
+        make_offer(name="Ragavan // Treasure", price=48),
+        make_offer(name="Ragavan", price=1),
+    ]}
+    scry = _FakeScryfall(
+        exact={"ragavan": _card("Ragavan", "token")},
+        completions={"Ragavan": ["Ragavan Token", "Ragavan, Nimble Pilferer"]},
+        resolvable={"ragavan, nimble pilferer": _card("Ragavan, Nimble Pilferer")},
+    )
+    result = await _svc(table, scry).optimize_decklist("1 Ragavan")
+    assert result.picks[0].chosen.card_name == "Ragavan, Nimble Pilferer"
+    assert result.picks[0].chosen.price_czk == 999
+
+
+async def test_bulk_does_not_guess_ambiguous_or_non_shorthand_names():
+    table = {"Jace": [make_offer(name="Jace's Ingenuity", price=9)]}
+    scry = _FakeScryfall(
+        completions={"Jace": ["Jace, the Mind Sculptor", "Jace, Cunning Castaway", "Jace's Ingenuity"],
+                     "swords": ["Swords to Plowshares"]},
+        resolvable={"swords to plowshares": _card("Swords to Plowshares")},
+    )
+    svc = _svc(table, scry)
+    out = await svc._resolve_decklist_names(["Jace", "swords"])
+    assert out == {}
+    assert scry.autocomplete_calls == ["Jace", "swords"]  # no typo prefix lookups
+    failing = _svc(table, _FakeScryfall(autocomplete_error=RuntimeError("429")))
+    assert await failing._resolve_decklist_names(["Jace"]) == {}
