@@ -3,19 +3,26 @@
 Wired into ``create_app`` via ``app.add_middleware``. Both reach into
 ``request.app.state.session_factory`` (populated by the lifespan in
 ``app.py``) so they don't need their own copy of the DB engine.
+
+Both are pure ASGI middlewares (not ``BaseHTTPMiddleware``): the latter wraps
+``receive`` and swallows ``http.disconnect``, which would make
+``request.is_disconnected()`` in endpoints (the quota gate) always False.
 """
 
 from __future__ import annotations
 
 import hmac
-from typing import Awaitable, Callable
+import logging
 
-from fastapi import Request, Response
+from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ..db.models import Session
 from .auth_config import AuthCookieSettings
 from .sessions import load_session
+
+log = logging.getLogger(__name__)
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -27,31 +34,41 @@ CSRF_EXEMPT_PATHS: frozenset[str] = frozenset(
     {
         "/v1/auth/csrf",
         "/v1/auth/verify/confirm",
+        # Same reasoning as verify/confirm: the emailed reset token is the
+        # bearer proof. The endpoint never logs anyone in or sets cookies,
+        # so a forged request can only change the forger's own account.
+        "/v1/auth/password/reset",
         # OAuth callback is a top-level browser navigation from the
         # provider — the browser cannot attach our X-CSRF-Token header
         # and JS on a foreign origin can't read our session cookie. The
         # ``state`` parameter handed to the provider on /start is the
         # equivalent defense; the callback handler verifies it.
         "/v1/auth/oauth/google/callback",
+        # Stripe calls this server-to-server with no session or cookies; the
+        # Stripe-Signature HMAC over the raw body is the proof.
+        "/v1/billing/webhook",
     }
 )
 
 
-class SessionLoaderMiddleware(BaseHTTPMiddleware):
+class SessionLoaderMiddleware:
     """Reads the session cookie, looks up the row, and attaches it (or
     ``None``) to ``request.state``. Subsequent handlers and the CSRF
     middleware both read from this attribute."""
 
-    def __init__(self, app, settings: AuthCookieSettings) -> None:
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, settings: AuthCookieSettings) -> None:
+        self.app = app
         self.settings = settings
 
-    async def dispatch(
-        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        request.state.session = None
-        request.state.user_id = None
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+        state["session"] = None
+        state["user_id"] = None
 
+        request = Request(scope)
         session_id = request.cookies.get(self.settings.session_cookie)
         if session_id:
             factory = getattr(request.app.state, "session_factory", None)
@@ -59,18 +76,32 @@ class SessionLoaderMiddleware(BaseHTTPMiddleware):
                 async with factory() as db:
                     session = await load_session(db, self.settings, session_id)
                     if session is not None:
-                        request.state.session = session
-                        request.state.user_id = session.user_id
+                        # Commit first: expunging a dirty row would drop the
+                        # ``last_seen_at`` write (a no-op commit when the
+                        # throttle in ``load_session`` left it untouched).
+                        try:
+                            await db.commit()
+                        except Exception as exc:  # noqa: BLE001
+                            # Recording last_seen_at must never fail the
+                            # request (row deleted concurrently, lock timeout):
+                            # roll back and read the row as it is now.
+                            log.warning(
+                                "session touch failed: %s", type(exc).__name__
+                            )
+                            await db.rollback()
+                            session = await db.get(Session, session_id)
+                    if session is not None:
+                        state["session"] = session
+                        state["user_id"] = session.user_id
                         # Detach so subsequent DB writes in the request
                         # handler don't observe a row attached to a closed
                         # session. We only need the data, not the
                         # SQLAlchemy identity here.
                         db.expunge(session)
-                        await db.commit()
-        return await call_next(request)
+        await self.app(scope, receive, send)
 
 
-class CSRFMiddleware(BaseHTTPMiddleware):
+class CSRFMiddleware:
     """Double-submit CSRF check on state-changing methods.
 
     Threat model: a CSRF attack only matters when the victim has
@@ -90,19 +121,28 @@ class CSRFMiddleware(BaseHTTPMiddleware):
     exempt paths.
     """
 
-    def __init__(self, app, settings: AuthCookieSettings) -> None:
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, settings: AuthCookieSettings) -> None:
+        self.app = app
         self.settings = settings
 
-    async def dispatch(
-        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        rejection = self._check(request)
+        if rejection is not None:
+            await rejection(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    def _check(self, request: Request) -> JSONResponse | None:
         if request.method in SAFE_METHODS or request.url.path in CSRF_EXEMPT_PATHS:
-            return await call_next(request)
+            return None
 
         # No session cookie → nothing to protect → let through.
         if self.settings.session_cookie not in request.cookies:
-            return await call_next(request)
+            return None
 
         header_token = request.headers.get("x-csrf-token") or ""
         cookie_token = request.cookies.get(self.settings.csrf_cookie) or ""
@@ -125,4 +165,4 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                 content={"detail": "csrf token does not match session"},
             )
 
-        return await call_next(request)
+        return None

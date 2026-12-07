@@ -26,6 +26,7 @@ from cz_mtg_compare.db.config import DatabaseSettings
 from cz_mtg_compare.db.models import Base, EmailVerificationToken, User
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
+from cz_mtg_compare.web.rate_limit import RateLimitSettings
 from cz_mtg_compare.web.email_verification import (
     build_verification_url,
     consume_token,
@@ -50,6 +51,9 @@ class _RecordingMailer:
         return url.split("token=", 1)[1]
 
 
+_CAP_CLOCK = [0.0]
+
+
 @pytest.fixture
 def app_and_mailer(tmp_path):
     db_path = tmp_path / "email_verify.sqlite"
@@ -68,7 +72,12 @@ def app_and_mailer(tmp_path):
         db_settings=DatabaseSettings(url=async_url),
         auth_settings=auth,
         mailer=mailer,
+        rate_limit_settings=RateLimitSettings(auth_per_minute=1000),
     )
+    # The per-address mail cap keeps its own (monotonic) clock; tests move it
+    # together with the aged DB tokens via ``_age_tokens``.
+    _CAP_CLOCK[0] = 1_000.0
+    app.state.mail_cap.clock = lambda: _CAP_CLOCK[0]
     return app, sync_url, auth, mailer
 
 
@@ -267,6 +276,8 @@ def test_verify_request_sends_a_fresh_token(client, app_and_mailer):
     )
     assert len(mailer.sent) == 1
     original_token = mailer.last_token
+    # Past the resend cooldown (the signup mail counts towards it).
+    _age_tokens(app_and_mailer[1], timedelta(minutes=3))
 
     headers = _csrf_header(client)
     r = client.post("/v1/auth/verify/request", headers=headers)
@@ -275,6 +286,63 @@ def test_verify_request_sends_a_fresh_token(client, app_and_mailer):
     assert len(mailer.sent) == 2
     # New token, distinct from the one issued at signup.
     assert mailer.last_token != original_token
+
+
+def _age_tokens(sync_url: str, by: timedelta) -> None:
+    _CAP_CLOCK[0] += by.total_seconds()
+    engine = sqlalchemy.create_engine(sync_url)
+    with engine.begin() as conn:
+        for row in conn.execute(sqlalchemy.select(EmailVerificationToken.__table__)).mappings():
+            conn.execute(
+                sqlalchemy.update(EmailVerificationToken.__table__)
+                .where(EmailVerificationToken.__table__.c.id == row["id"])
+                .values(created_at=row["created_at"] - by)
+            )
+    engine.dispose()
+
+
+def _request_mail(client, mailer) -> int:
+    """Request another mail; returns how many were sent by it (0 or 1)."""
+    before = len(mailer.sent)
+    r = client.post("/v1/auth/verify/request", headers=_csrf_header(client))
+    assert r.status_code == 202
+    assert r.json() == {"sent": True}  # throttled looks like success
+    return len(mailer.sent) - before
+
+
+def test_verify_request_cooldown_blocks_a_second_mail(client, app_and_mailer):
+    mailer, sync_url = app_and_mailer[3], app_and_mailer[1]
+    client.post(
+        "/v1/auth/signup",
+        json={"email": "cool@example.com", "password": "longpassword"},
+    )
+    # Right after signup (its mail counts): no new mail, no new token.
+    assert _request_mail(client, mailer) == 0
+    engine = sqlalchemy.create_engine(sync_url)
+    with engine.connect() as conn:
+        assert conn.execute(sqlalchemy.select(sqlalchemy.func.count()).select_from(EmailVerificationToken)).scalar_one() == 1
+    engine.dispose()
+    _age_tokens(sync_url, timedelta(minutes=3))
+    assert _request_mail(client, mailer) == 1
+    assert _request_mail(client, mailer) == 0  # cooldown restarts
+
+
+def test_verify_request_is_capped_at_five_per_day(client, app_and_mailer):
+    mailer, sync_url = app_and_mailer[3], app_and_mailer[1]
+    client.post(
+        "/v1/auth/signup",
+        json={"email": "cap@example.com", "password": "longpassword"},
+    )
+    sent = 1  # the signup mail
+    for _ in range(4):
+        _age_tokens(sync_url, timedelta(minutes=3))
+        sent += _request_mail(client, mailer)
+    assert sent == 5
+    _age_tokens(sync_url, timedelta(minutes=3))
+    assert _request_mail(client, mailer) == 0  # cooldown passed, daily cap hit
+    # A day later the window has rolled over.
+    _age_tokens(sync_url, timedelta(days=1))
+    assert _request_mail(client, mailer) == 1
 
 
 def test_verify_request_noops_when_already_verified(client, app_and_mailer):
@@ -297,3 +365,50 @@ def test_verify_request_noops_when_already_verified(client, app_and_mailer):
     assert r.status_code == 202
     assert r.json() == {"sent": False}
     assert len(mailer.sent) == before  # no new email
+
+def _delete_account(client, password="longpassword") -> None:
+    r = client.post(
+        "/v1/auth/account/delete", json={"password": password}, headers=_csrf_header(client)
+    )
+    assert r.status_code == 204
+
+
+def test_address_cap_survives_account_deletion(client, app_and_mailer):
+    mailer = app_and_mailer[3]
+    for _ in range(7):
+        r = client.post(
+            "/v1/auth/signup",
+            json={"email": "loop@example.com", "password": "longpassword"},
+        )
+        assert r.status_code == 201  # signup still succeeds over the cap
+        _delete_account(client)
+    assert len(mailer.sent) == 5
+    # Another address is unaffected, and the case of the address does not matter.
+    client.post("/v1/auth/signup", json={"email": "Other@example.com", "password": "longpassword"})
+    assert len(mailer.sent) == 6
+
+
+async def test_parallel_resends_send_one_mail(app_and_mailer):
+    import asyncio
+
+    import httpx
+
+    app, sync_url, _, mailer = app_and_mailer
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app, client=("203.0.113.1", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            token = (await c.get("/v1/auth/csrf")).json()["csrf_token"]
+            await c.post(
+                "/v1/auth/signup",
+                json={"email": "race@example.com", "password": "longpassword"},
+                headers={"X-CSRF-Token": token},
+            )
+            assert len(mailer.sent) == 1
+            _age_tokens(sync_url, timedelta(minutes=3))
+            headers = {"X-CSRF-Token": c.cookies.get("cz_csrf")}
+            rs = await asyncio.gather(
+                *(c.post("/v1/auth/verify/request", headers=headers) for _ in range(5))
+            )
+    assert [r.status_code for r in rs] == [202] * 5
+    assert all(r.json() == {"sent": True} for r in rs)
+    assert len(mailer.sent) == 2  # the signup mail plus exactly one resend

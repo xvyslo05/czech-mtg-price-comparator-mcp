@@ -21,6 +21,7 @@ LOGIN_URL = f"{BASE}/{urllib.parse.quote('přihlásit')}?back=my-account"
 ACCOUNT_URL = f"{BASE}/muj-ucet"
 CART_URL = f"{BASE}/kosik"
 
+_MAX_PAGES = 6
 _PRODUCT_ID_FROM_URL_RE = re.compile(r"/(\d+)-[a-z0-9-]+\.html")
 # Matches both the bare-property form ``static_token: 'X'`` (JS object) and the
 # quoted-property form ``"static_token": "X"`` (JSON snippets).
@@ -86,12 +87,21 @@ class UntapAdapter(ShopAdapter):
         return f"{BASE}/vyhledavani?{urllib.parse.urlencode(params)}"
 
     async def search(self, query: SearchQuery) -> list[Offer]:
-        url = self._search_url(query)
+        # Results are paginated (24/page, relevance order with in-stock items mixed
+        # in anywhere — a live "Lightning Bolt" search had its only in-stock row on
+        # page 4 of 5). Follow ``page=N`` links up to _MAX_PAGES.
+        base_url = self._search_url(query)
         client = await get_client()
-        async with host_slot("untap.cz"):
-            resp = await client.get(url)
-        resp.raise_for_status()
-        return self._parse(resp.text, query)
+        offers: list[Offer] = []
+        for page in range(1, _MAX_PAGES + 1):
+            url = base_url if page == 1 else f"{base_url}&page={page}"
+            async with host_slot("untap.cz"):
+                resp = await client.get(url)
+            resp.raise_for_status()
+            offers.extend(self._parse(resp.text, query))
+            if f"&page={page + 1}" not in resp.text.replace("&amp;", "&"):
+                break
+        return offers
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
         return self._parse(html, query)

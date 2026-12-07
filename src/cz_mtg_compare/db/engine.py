@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -24,7 +25,22 @@ from .config import DatabaseSettings
 
 
 def create_engine_from_settings(settings: DatabaseSettings) -> AsyncEngine:
-    return create_async_engine(settings.url, echo=settings.echo, future=True)
+    engine = create_async_engine(settings.url, echo=settings.echo, future=True)
+    if engine.dialect.name == "sqlite":
+        in_memory = engine.url.database in (None, "", ":memory:")
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _sqlite_pragmas(dbapi_connection, _record) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                if not in_memory:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+            finally:
+                cursor.close()
+
+    return engine
 
 
 def session_factory_from_engine(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

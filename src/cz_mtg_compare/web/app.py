@@ -1,24 +1,38 @@
-"""FastAPI app exposing the read-only service surface over HTTP.
+"""FastAPI delivery surface for card comparison and user accounts.
 
 What's here:
 - ``GET  /v1/health``                 — liveness probe
 - ``GET  /v1/shops``                  — configured shops + last-call status
 - ``GET  /v1/shops/capabilities``     — per-shop login/cart/watchlist flags
 - ``GET  /v1/cards/search``           — single-card cross-shop search
+- ``GET  /v1/cards/compare``          — offers plus per-shop status
 - ``GET  /v1/cards/lookup``           — Scryfall card resolution
-- ``POST /v1/decklists/optimize``     — full decklist optimization
+- ``GET  /v1/cards/autocomplete``     — Scryfall card-name suggestions
+- ``GET  /v1/cards/prints``           — Scryfall printings of a card, one per set
+- ``POST /v1/decklists/check``        — verify card names of a decklist (never charged)
+- ``POST /v1/decklists/optimize``     — full decklist optimization (paid plans)
+- ``POST /v1/decklists/optimize/stream`` — same, streamed as NDJSON progress events
+- ``GET  /v1/quota``                  — caller's daily search allowance
+- ``GET  /v1/account/searches``       — caller's charged search history
+- ``GET  /v1/billing/plans``          — tiers (public)
+- ``GET  /v1/billing/subscription``   — caller's subscription state
+- ``POST /v1/billing/checkout``       — start Stripe Checkout
+- ``POST /v1/billing/checkout/confirm`` — sync after returning from Checkout
+- ``POST /v1/billing/portal``         — Stripe Customer Portal link
+- ``POST /v1/billing/webhook``        — Stripe webhook (signature-verified)
+- ``POST /v1/billing/dev/cancel``     — local fake billing only
 
 What's deliberately not here yet:
 - Cart and login endpoints. Those need the credential vault (issue #9 → C)
   so users can authenticate against shops without pasting passwords into
   request bodies. Until the vault lands, account features stay MCP-only
   (env-var credentials).
-- Auth (B1). Endpoints are open right now; rate-limiting and per-user API
-  keys come in G1/G2.
-- Async job queue for ``/decklists/optimize`` (A4). Today it runs inline
-  in the handler; a 100-card list fans out to ~600 upstream requests and
-  takes seconds. Acceptable for the first MVP slice, must move to a queue
-  before public launch.
+- Shop-account writes and per-user API keys remain separate follow-up work.
+- Async job queue for ``/decklists/optimize`` (A4). The plain endpoint runs
+  inline in the handler; a 100-card list fans out to ~600 upstream requests
+  and takes seconds. The streaming endpoint (``/decklists/optimize/stream``)
+  reports progress while it runs and is what the web client uses, so a job
+  queue is no longer a launch blocker.
 """
 
 from __future__ import annotations
@@ -27,35 +41,69 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import asyncio
+import hashlib
+import json
+import logging
+import os
 import secrets
+from collections.abc import Callable
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Query, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+import anyio
+import httpx
 
-from sqlalchemy import select
+from fastapi import FastAPI, Query, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+
+from sqlalchemy import delete, select
+from starlette.background import BackgroundTask
 
 from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
-from ..db.models import OAuthIdentity, User
-from ..models import Offer, ShopId, ShopStatus
-from ..optimizer import DecklistOptimization
+from ..db.models import OAuthIdentity, Session, User
+from ..decklist import parse_decklist
+from ..models import Offer, SearchResult, ShopId, ShopStatus
+from ..name_match import normalize_name
+from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
-from ..service import CardCompareService, default_service
+from ..service import CardCompareService, default_service, shop_listed_name
 from .auth_config import AuthCookieSettings
+from .account import delete_user_account
+from .billing import (
+    cancel_before_account_deletion,
+    provider_from_env,
+    register_billing_routes,
+)
+from .billing_provider import BillingProviderError
 from .auth_schemas import (
+    AccountDeleteRequest,
+    AccountProfile,
     AuthenticatedUser,
     LoginRequest,
+    PasswordChangeRequest,
+    PasswordForgotRequest,
+    PasswordResetRequest,
     SignupRequest,
     VerifyConfirmRequest,
 )
+from .catalog import shop_catalog
 from .email_verification import (
+    RESEND_COOLDOWN,
+    AddressMailCap,
     consume_token,
+    invalidate_verification_tokens,
     issue_token,
+    may_send_verification,
     send_verification_email,
 )
-from .mailer import LoggingMailer, Mailer
+from .feedback import register_feedback_routes
+from .mailer import LoggingMailer, Mailer, mailer_from_env
+from .maintenance import maintenance_loop, run_maintenance
+from .startup_guard import check_production_config
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
 from .oauth_config import GoogleOAuthSettings
 from .oauth_google import (
@@ -65,8 +113,53 @@ from .oauth_google import (
     OAuthExchangeError,
 )
 from .passwords import hash_password, needs_rehash, verify_password
-from .schemas import OptimizeDecklistRequest
+from .password_reset import (
+    build_reset_url,
+    consume_reset_token,
+    has_recent_token,
+    invalidate_user_tokens,
+    issue_reset_token,
+)
+from .quota import QuotaService, QuotaSettings, card_key, register_quota_routes
+from .rate_limit import RateLimitMiddleware, RateLimitSettings
+from .schemas import (
+    AutocompleteResponse,
+    CompareResponse,
+    DecklistCheckEntry,
+    DecklistCheckRequest,
+    DecklistCheckResponse,
+    OptimizeDecklistRequest,
+    PrintsResponse,
+)
 from .sessions import attach_cookies, clear_cookies, create_session, delete_session
+
+log = logging.getLogger(__name__)
+
+# Mirrors SearchQuery's limit so overlong names fail as a clean 422 before
+# reaching the service layer.
+MAX_NAME_LENGTH = 120
+AUTOCOMPLETE_MIN_LENGTH = 2
+AUTOCOMPLETE_LIMIT = 10
+# Whole name check (batched lookups plus per-name fallbacks).
+CHECK_TIMEOUT_S = 45.0
+# Names per check that may use per-name Scryfall requests after the batch missed.
+CHECK_FALLBACK_BUDGET = 25
+# Scryfall's fuzzy match can return an unrelated card ("sol rng" -> "Oathsworn
+# Giant"); a suggestion must contain the typed name or be at least this similar.
+CHECK_SUGGESTION_MIN_RATIO = 0.7
+
+# Verified against when a login names an unknown or password-less account,
+# so those attempts cost the same argon2 work as a wrong password.
+_DUMMY_PASSWORD_HASH = hash_password("cz-mtg-compare-dummy-password")
+
+# Each argon2 call allocates 64 MiB; bound how many run at once so a burst of
+# logins cannot spike memory or starve the default thread pool (the mailer).
+_PASSWORD_WORK = asyncio.Semaphore(2)
+
+
+async def _hash_work(fn: Callable[..., Any], *args: Any) -> Any:
+    async with _PASSWORD_WORK:
+        return await asyncio.to_thread(fn, *args)
 
 
 def create_app(
@@ -76,11 +169,15 @@ def create_app(
     mailer: Mailer | None = None,
     google_oauth_settings: GoogleOAuthSettings | None = None,
     google_oauth_client: GoogleOAuthClient | None = None,
+    rate_limit_settings: RateLimitSettings | None = None,
+    quota_settings: QuotaSettings | None = None,
+    billing_provider: Any | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     svc = service or default_service
     settings = db_settings or DatabaseSettings.from_env()
     auth = auth_settings or AuthCookieSettings.from_env()
-    mailer_instance: Mailer = mailer or LoggingMailer()
+    mailer_instance: Mailer = mailer or mailer_from_env()
     google_settings = google_oauth_settings or GoogleOAuthSettings.from_env()
     # Only construct the real client when fully configured; tests inject
     # their own. When the deployment hasn't set credentials, leave the
@@ -88,21 +185,61 @@ def create_app(
     google_client: GoogleOAuthClient | None = google_oauth_client
     if google_client is None and google_settings.is_configured:
         google_client = AuthlibGoogleOAuthClient(google_settings)
+    now_fn = clock or (lambda: datetime.now(timezone.utc))
+    quota = QuotaService(quota_settings or QuotaSettings.from_env(), now_fn)
+    # Only settings read from the environment are checked; injected ones are the caller's call.
+    check_production_config(
+        database_url=settings.url if db_settings is None else None,
+        logging_mailer=mailer is None and isinstance(mailer_instance, LoggingMailer),
+        quota_secret_missing=(
+            quota_settings is None
+            and quota.enabled
+            and not os.environ.get("CZ_MTG_QUOTA_HASH_SECRET")
+        ),
+        cookie_insecure=auth_settings is None and not auth.secure,
+    )
+    billing = billing_provider if billing_provider is not None else provider_from_env(now_fn)
+    mail_cap = AddressMailCap()
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
+
+    async def _drop_caller_session(request: Request, db: Any) -> None:
+        """Delete the caller's existing session row (if any) so a new
+        login/signup rotates it. The middleware expunged the loaded
+        instance, so reload by id."""
+        current = request.state.session
+        if current is not None:
+            old = await db.get(Session, current.id)
+            if old is not None:
+                await delete_session(db, old)
+
+    async def _send_reset_email_quietly(to: str, raw_token: str) -> None:
+        # Runs after the response; must never raise or log the URL.
+        try:
+            await mailer_instance.send_password_reset_email(
+                to=to, reset_url=build_reset_url(raw_token)
+            )
+        except Exception:  # noqa: BLE001 — best-effort delivery
+            log.warning("password reset email delivery failed")
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_engine_from_settings(settings)
         app.state.db_engine = engine
         app.state.session_factory = session_factory_from_engine(engine)
+        await run_maintenance(app.state.session_factory, quota)
+        maintenance = asyncio.create_task(
+            maintenance_loop(app.state.session_factory, quota)
+        )
         try:
             yield
         finally:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
             await engine.dispose()
 
     app = FastAPI(
         title="cz-mtg-compare",
-        version="0.6.0",
+        version="0.7.0",
         description=(
             "Czech MTG price aggregator. Read-only HTTP surface over the same "
             "engine that powers the MCP server (search_card, optimize_decklist, "
@@ -111,10 +248,17 @@ def create_app(
         lifespan=_lifespan,
     )
 
+    app.state.mail_cap = mail_cap
+
     # Middleware is applied bottom-up at request time: CSRF is added
     # AFTER SessionLoader so the CSRF check can read request.state.session.
     app.add_middleware(CSRFMiddleware, settings=auth)
     app.add_middleware(SessionLoaderMiddleware, settings=auth)
+    # Reject excessive traffic before session DB reads or upstream requests.
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings=rate_limit_settings or RateLimitSettings.from_env(),
+    )
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
@@ -137,6 +281,28 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/v1/config", tags=["meta"])
+    def public_config() -> dict[str, Any]:
+        """Public feature availability, never provider credentials or secrets."""
+        return {
+            "beta": quota.settings.beta_free_premium,
+            "auth": {"email_password": True, "google": google_client is not None},
+            "feedback": {"enabled": True},
+            "billing": {
+                "enabled": billing is not None,
+                "provider": getattr(billing, "name", None),
+            },
+            "search": {
+                "free": not quota.enabled,
+                "quota_enabled": quota.enabled,
+                "max_name_length": MAX_NAME_LENGTH,
+            },
+        }
+
+    @app.get("/v1/shops/catalog", tags=["shops"])
+    def list_shop_catalog():
+        return shop_catalog(svc.aggregator.shop_ids)
+
     @app.get("/v1/shops", response_model=list[ShopStatus], tags=["shops"])
     def list_shops() -> list[ShopStatus]:
         return svc.list_shops()
@@ -147,42 +313,343 @@ def create_app(
 
     @app.get("/v1/cards/search", response_model=list[Offer], tags=["cards"])
     async def search_card(
-        name: str = Query(min_length=1),
+        request: Request,
+        name: str = Query(min_length=1, max_length=200),
         edition: str | None = None,
         in_stock_only: bool = True,
         include_non_playable: bool = False,
         shops: list[ShopId] | None = Query(default=None),
         exclude_shops: list[ShopId] | None = Query(default=None),
-    ) -> list[Offer]:
-        return await svc.search_card(
-            name=name,
-            edition=edition,
-            in_stock_only=in_stock_only,
-            include_non_playable=include_non_playable,
+    ) -> list[Offer] | JSONResponse:
+        async def run(effective: list[ShopId] | None) -> list[Offer]:
+            return await svc.search_card(
+                name=name,
+                edition=edition,
+                in_stock_only=in_stock_only,
+                include_non_playable=include_non_playable,
+                shops=effective,
+                exclude_shops=exclude_shops,
+            )
+
+        if not quota.enabled:
+            return await run(shops)
+        gated = await quota.gate(
+            request,
+            kind="card",
+            key=card_key(name),
+            label=name,
+            run=run,
+            chargeable=lambda offers: len(offers) > 0,
             shops=shops,
-            exclude_shops=exclude_shops,
+            empty_means_all=True,  # search_card treats [] as all shops
+        )
+        return gated if isinstance(gated, JSONResponse) else gated.result
+
+    @app.get("/v1/cards/compare", response_model=CompareResponse, tags=["cards"])
+    async def compare_card(
+        request: Request,
+        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        edition: str | None = Query(default=None, max_length=MAX_NAME_LENGTH),
+        in_stock_only: bool = True,
+        include_non_playable: bool = False,
+        shops: list[ShopId] | None = Query(default=None),
+        exclude_shops: list[ShopId] | None = Query(default=None),
+    ) -> CompareResponse | JSONResponse:
+        """Offers and diagnostics from this request, including failed shops."""
+
+        async def run(effective: list[ShopId] | None) -> SearchResult:
+            return await svc.compare_card(
+                name=name,
+                edition=edition,
+                in_stock_only=in_stock_only,
+                include_non_playable=include_non_playable,
+                shops=effective,
+                exclude_shops=exclude_shops,
+            )
+
+        if not quota.enabled:
+            return CompareResponse(**(await run(shops)).model_dump(), quota=None)
+        gated = await quota.gate(
+            request,
+            kind="card",
+            key=card_key(name),
+            label=name,
+            run=run,
+            chargeable=lambda result: len(result.offers) > 0,
+            shops=shops,
+        )
+        if isinstance(gated, JSONResponse):
+            return gated
+        return CompareResponse(
+            **gated.result.model_dump(), quota=quota.compare_quota(gated)
         )
 
     @app.get("/v1/cards/lookup", response_model=CardInfo | None, tags=["cards"])
     async def lookup_card(
-        name: str = Query(min_length=1),
+        name: str = Query(min_length=1, max_length=200),
         exact: bool = False,
     ) -> CardInfo | None:
         return await svc.lookup_card(name, exact=exact)
+
+    @app.get(
+        "/v1/cards/autocomplete",
+        response_model=AutocompleteResponse,
+        tags=["cards"],
+    )
+    async def autocomplete_card(
+        q: str = Query(min_length=AUTOCOMPLETE_MIN_LENGTH, max_length=MAX_NAME_LENGTH),
+    ) -> AutocompleteResponse | JSONResponse:
+        """Card-name suggestions for a search box; never more than 10."""
+        query = q.strip()
+        if len(query) < AUTOCOMPLETE_MIN_LENGTH:
+            return AutocompleteResponse(suggestions=[])
+        try:
+            suggestions = await svc.scryfall.autocomplete(query, limit=AUTOCOMPLETE_LIMIT)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("scryfall autocomplete failed: %s", type(exc).__name__)
+            return JSONResponse(
+                status_code=502,
+                content={"detail": "Autocomplete unavailable"},
+            )
+        return AutocompleteResponse(suggestions=suggestions)
+
+    @app.get("/v1/cards/prints", response_model=PrintsResponse, tags=["cards"])
+    async def card_prints(
+        name: str = Query(min_length=1, max_length=200),
+    ) -> PrintsResponse | JSONResponse:
+        """Paper printings of an exact card name, newest first, one per set."""
+        exact_name = name.strip()
+        if not exact_name:
+            return PrintsResponse(prints=[])
+        try:
+            prints = await svc.scryfall.prints(exact_name)
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            log.warning("scryfall prints failed: %s", type(exc).__name__)
+            return JSONResponse(
+                status_code=502,
+                content={"detail": "Prints unavailable"},
+            )
+        return PrintsResponse(prints=prints)
+
+    @app.post(
+        "/v1/decklists/check",
+        response_model=DecklistCheckResponse,
+        tags=["decklists"],
+    )
+    async def check_decklist(
+        payload: DecklistCheckRequest, request: Request
+    ) -> DecklistCheckResponse | JSONResponse:
+        """Verify card names against Scryfall. Same access as the bulk search
+        but never charges (``reserve`` writes nothing, ``charge`` is not called)."""
+        parsed, unique_entries = unique_decklist_entries(payload.decklist)
+        if quota.enabled:
+            # Same key as the search of this list, so a list already searched
+            # today passes; no ``cards=``: the search enforces the plan's cap.
+            key, _, _ = _decklist_quota_key(payload.decklist)
+            reservation = await quota.reserve(request, kind="decklist", key=key)
+            if isinstance(reservation, JSONResponse):
+                return reservation
+
+        async def lookup() -> list[DecklistCheckEntry]:
+            # Over-long names (pasted prose, URLs) are never sent to Scryfall.
+            lookups = [e for e in unique_entries if len(e.name) <= MAX_NAME_LENGTH]
+            exact = await svc.scryfall.exact_many([e.name for e in lookups])
+            # Only the first CHECK_FALLBACK_BUDGET collection misses (list order)
+            # get per-name requests; the rest pass unverified as "ok" so one
+            # caller cannot flood the shared Scryfall throttle.
+            budget = {
+                e.name.lower()
+                for e in [e for e in lookups if e.name.lower() not in exact][:CHECK_FALLBACK_BUDGET]
+            }
+
+            async def one(name: str, count: int) -> DecklistCheckEntry:
+                if len(name) > MAX_NAME_LENGTH:
+                    return DecklistCheckEntry(name=name, count=count, status="unknown")
+                card = exact.get(name.lower())
+                if card is None and name.lower() not in budget:
+                    return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
+                status = "ok"
+                card = card or await svc.scryfall.resolve(name, exact=True)
+                if card is None:
+                    status = "suggestion"
+                    card = await svc.scryfall.resolve(name, exact=False)
+                if card is None:
+                    return DecklistCheckEntry(name=name, count=count, status="unknown")
+                listed = shop_listed_name(card)
+                if status == "suggestion":
+                    typed, found = name.casefold(), listed.casefold()
+                    if typed not in found and SequenceMatcher(None, typed, found).ratio() < CHECK_SUGGESTION_MIN_RATIO:
+                        return DecklistCheckEntry(name=name, count=count, status="unknown")
+                return DecklistCheckEntry(name=name, count=count, status=status, card=listed)
+
+            return list(await asyncio.gather(*(one(e.name, e.quantity) for e in unique_entries)))
+
+        try:
+            entries = await asyncio.wait_for(lookup(), CHECK_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            log.warning("scryfall name check failed: %s", type(exc).__name__)
+            return JSONResponse(status_code=502, content={"detail": "Name check unavailable"})
+        return DecklistCheckResponse(entries=entries, unparsed=parsed.errors)
 
     @app.post(
         "/v1/decklists/optimize",
         response_model=DecklistOptimization,
         tags=["decklists"],
     )
-    async def optimize_decklist(payload: OptimizeDecklistRequest) -> DecklistOptimization:
-        return await svc.optimize_decklist(
-            decklist=payload.decklist,
-            in_stock_only=payload.in_stock_only,
-            include_non_playable=payload.include_non_playable,
+    async def optimize_decklist(
+        payload: OptimizeDecklistRequest, request: Request
+    ) -> DecklistOptimization | JSONResponse:
+        async def run(effective: list[ShopId] | None) -> DecklistOptimization:
+            return await svc.optimize_decklist(
+                decklist=payload.decklist,
+                in_stock_only=payload.in_stock_only,
+                include_non_playable=payload.include_non_playable,
+                shops=effective,
+                exclude_shops=payload.exclude_shops,
+                strategy=payload.strategy,
+            )
+
+        if not quota.enabled:
+            return await run(payload.shops)
+        # Parse first: ValueError -> 400 without touching the quota. Strategy
+        # and shop filters are not part of the key (switching them is free).
+        key, count, unique = _decklist_quota_key(payload.decklist)
+        gated = await quota.gate(
+            request,
+            kind="decklist",
+            key=key,
+            label=f"Decklist ({count} karet)",
+            run=run,
+            chargeable=lambda _result: True,
             shops=payload.shops,
-            exclude_shops=payload.exclude_shops,
-            strategy=payload.strategy,
+            empty_means_all=True,  # the optimizer treats [] as all shops
+            cards=unique,
+        )
+        return gated if isinstance(gated, JSONResponse) else gated.result
+
+    def _decklist_quota_key(decklist: str) -> tuple[str, int, int]:
+        """(quota key, entry count, distinct card count) of a decklist."""
+        entries = parse_decklist(decklist).entries
+        lines = sorted(f"{e.quantity} {normalize_name(e.name)}" for e in entries)
+        key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+        return key, len(entries), len({e.name.lower() for e in entries})
+
+    def _ndjson(event: dict[str, Any]) -> bytes:
+        return (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+
+    @app.post("/v1/decklists/optimize/stream", tags=["decklists"])
+    async def optimize_decklist_stream(
+        payload: OptimizeDecklistRequest, request: Request
+    ) -> Response:
+        """Same checks and body as ``/v1/decklists/optimize``. Denials are plain
+        JSON responses; on success an NDJSON stream: ``start``, one ``card``
+        per finished card, then ``result`` (or ``error``)."""
+        # Dedupe like the optimizer does and enforce its card cap now: a
+        # ValueError here is a 400 (as on the non-stream route), not an
+        # error event after the headers are sent.
+        _, unique_entries = unique_decklist_entries(payload.decklist)
+        reservation = None
+        label = ""
+        shops = payload.shops
+        if quota.enabled:
+            key, count, unique = _decklist_quota_key(payload.decklist)
+            label = f"Decklist ({count} karet)"
+            reservation = await quota.reserve(
+                request,
+                kind="decklist",
+                key=key,
+                shops=payload.shops,
+                empty_means_all=True,
+                cards=unique,
+            )
+            if isinstance(reservation, JSONResponse):
+                return reservation
+            shops = reservation.effective_shops
+        names = [e.name for e in unique_entries]
+
+        async def events():
+            queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+            def on_progress(done: int, total: int, name: str, offers: int) -> None:
+                queue.put_nowait(
+                    {"event": "card", "done": done, "total": total, "name": name, "offers": offers}
+                )
+
+            task = asyncio.ensure_future(
+                svc.optimize_decklist(
+                    decklist=payload.decklist,
+                    in_stock_only=payload.in_stock_only,
+                    include_non_playable=payload.include_non_playable,
+                    shops=shops,
+                    exclude_shops=payload.exclude_shops,
+                    strategy=payload.strategy,
+                    on_progress=on_progress,
+                )
+            )
+            task.add_done_callback(lambda _t: queue.put_nowait(None))
+            try:
+                yield _ndjson({"event": "start", "total": len(names), "cards": names})
+                while (item := await queue.get()) is not None:
+                    yield _ndjson(item)
+                if task.cancelled() or task.exception() is not None:
+                    exc = None if task.cancelled() else task.exception()
+                    log.warning("decklist stream failed: %s", type(exc).__name__)
+                    yield _ndjson({"event": "error", "detail": "search failed"})
+                    return
+                result = task.result()
+                quota_body: dict[str, Any] | None = None
+                charged = False
+                usage_id: str | None = None
+                try:
+                    if reservation is not None:
+                        # A charge must not outlive a lost client. Shield the
+                        # insert (a cancel between commit and the follow-up
+                        # count would leave a row nobody can refund), then
+                        # refund when the client is gone. The row is kept only
+                        # if the result event is actually handed to the stream.
+                        with anyio.CancelScope(shield=True):
+                            outcome = await quota.charge(request, reservation, label=label)
+                            if not isinstance(outcome, JSONResponse) and outcome.charged:
+                                usage_id = outcome.usage_id
+                                if await quota._disconnected(request):
+                                    await quota._refund(request, usage_id)
+                                    usage_id = None
+                                    return
+                        if isinstance(outcome, JSONResponse):
+                            body = json.loads(outcome.body)
+                            if outcome.status_code == 402:
+                                yield _ndjson(
+                                    {"event": "error", "code": body["code"], "quota": body["quota"]}
+                                )
+                            else:
+                                yield _ndjson({"event": "error", "detail": body["detail"]})
+                            return
+                        charged = outcome.charged
+                        quota_body = quota.compare_quota(outcome).model_dump(mode="json")
+                    yield _ndjson(
+                        {
+                            "event": "result",
+                            "data": result.model_dump(mode="json"),
+                            "quota": quota_body,
+                            "charged": charged,
+                        }
+                    )
+                except BaseException:
+                    # Cancelled/closed before the result went out: undo the charge.
+                    if usage_id is not None:
+                        with anyio.CancelScope(shield=True):
+                            await quota._refund(request, usage_id)
+                    raise
+            finally:
+                # Client gone (or generator closed): stop the in-flight shop searches.
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        return StreamingResponse(
+            events(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
     @app.get("/v1/auth/csrf", tags=["auth"])
@@ -221,6 +688,47 @@ def create_app(
             return {"authenticated": False, "user_id": None}
         return {"authenticated": True, "user_id": session.user_id}
 
+    @app.get("/v1/auth/me", response_model=AccountProfile, tags=["auth"])
+    async def account_profile(request: Request) -> JSONResponse:
+        """The current account only; no identifier supplied by the client."""
+        headers = {"Cache-Control": "no-store"}
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "authentication required"},
+                headers=headers,
+            )
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "authentication required"},
+                    headers=headers,
+                )
+            google = await db.execute(
+                select(OAuthIdentity.id).where(
+                    OAuthIdentity.user_id == user.id,
+                    OAuthIdentity.provider == "google",
+                )
+            )
+            created_at = user.created_at
+            if created_at.tzinfo is None:
+                # SQLite drops the offset on round-trip; stored values are UTC.
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            return JSONResponse(
+                content=AccountProfile(
+                    user_id=user.id,
+                    email=user.email,
+                    email_verified=user.email_verified,
+                    has_password=user.password_hash is not None,
+                    google_linked=google.first() is not None,
+                    created_at=created_at,
+                ).model_dump(mode="json"),
+                headers=headers,
+            )
+
     @app.post(
         "/v1/auth/signup",
         response_model=AuthenticatedUser,
@@ -252,10 +760,14 @@ def create_app(
                     content={"detail": "email already registered"},
                 )
 
-            user = User(email=email, password_hash=hash_password(payload.password))
+            user = User(
+                email=email,
+                password_hash=await _hash_work(hash_password, payload.password),
+            )
             db.add(user)
             await db.flush()
 
+            await _drop_caller_session(request, db)
             session = await create_session(db, auth, user_id=user.id)
             raw_token = await issue_token(db, user)
             await db.commit()
@@ -263,15 +775,19 @@ def create_app(
             # Send AFTER commit so a delivery error doesn't leave the
             # user with no DB row but a delivered email pointing at a
             # ghost. Mailer failures are caught below — signup still
-            # succeeds; the user can request a resend from settings.
-            try:
-                await send_verification_email(
-                    mailer_instance,
-                    to=user.email,
-                    raw_token=raw_token,
-                )
-            except Exception:  # noqa: BLE001 — best-effort delivery
-                pass
+            # succeeds; the user can request a resend from settings. Over the
+            # per-address cap (account delete + re-register loops) no mail goes.
+            if mail_cap.allow(user.email):
+                try:
+                    await send_verification_email(
+                        mailer_instance,
+                        to=user.email,
+                        raw_token=raw_token,
+                    )
+                except Exception as exc:  # noqa: BLE001 — best-effort delivery
+                    log.warning(
+                        "verification email delivery failed: %s", type(exc).__name__
+                    )
 
             body = AuthenticatedUser(
                 user_id=user.id, email=user.email, email_verified=user.email_verified
@@ -295,9 +811,8 @@ def create_app(
 
         Always returns the same error on bad email AND bad password so
         the response can't be used as a user-enumeration oracle. On
-        successful login a new session row is created (the old one, if
-        any, is left in place — logout is the explicit revocation
-        path).
+        successful login the caller's previous session row, if any, is
+        deleted and a new one created in the same transaction.
         """
         email = payload.email.lower()
         factory = request.app.state.session_factory
@@ -311,8 +826,11 @@ def create_app(
             result = await db.execute(select(User).where(User.email == email))
             user = result.scalar_one_or_none()
             if user is None or user.password_hash is None:
+                await _hash_work(verify_password, _DUMMY_PASSWORD_HASH, payload.password)
                 return invalid_credentials
-            if not verify_password(user.password_hash, payload.password):
+            if not await _hash_work(
+                verify_password, user.password_hash, payload.password
+            ):
                 return invalid_credentials
 
             # Upgrade the hash if argon2's defaults have moved on since
@@ -320,8 +838,9 @@ def create_app(
             # already have the plaintext in hand and have just
             # validated it.
             if needs_rehash(user.password_hash):
-                user.password_hash = hash_password(payload.password)
+                user.password_hash = await _hash_work(hash_password, payload.password)
 
+            await _drop_caller_session(request, db)
             session = await create_session(db, auth, user_id=user.id)
             await db.commit()
 
@@ -360,6 +879,12 @@ def create_app(
             if user.email_verified:
                 return JSONResponse(status_code=202, content={"sent": False})
 
+            # Throttled calls look exactly like successful ones: no token, no mail.
+            if not await may_send_verification(db, user) or not mail_cap.allow(
+                user.email, cooldown=RESEND_COOLDOWN.total_seconds()
+            ):
+                return JSONResponse(status_code=202, content={"sent": True})
+
             raw_token = await issue_token(db, user)
             await db.commit()
 
@@ -369,8 +894,8 @@ def create_app(
                     to=user.email,
                     raw_token=raw_token,
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("verification email delivery failed: %s", type(exc).__name__)
 
             return JSONResponse(status_code=202, content={"sent": True})
 
@@ -492,6 +1017,11 @@ def create_app(
         except OAuthExchangeError:
             return generic_invalid
 
+        # A profile that does not vouch for its address never creates an
+        # account, links an identity or logs anyone in.
+        if not info.email_verified:
+            return generic_invalid
+
         async with factory() as db:
             # 1) existing oauth_identities row?
             identity_q = await db.execute(
@@ -513,28 +1043,28 @@ def create_app(
                 )
                 user = user_q.scalar_one_or_none()
 
-                if user is not None and not info.email_verified:
-                    return JSONResponse(
-                        status_code=400,
-                        content={
-                            "detail": (
-                                "email already registered; sign in with your "
-                                "password first to link Google"
-                            )
-                        },
-                    )
-
                 if user is None:
                     # 3) brand new user.
                     user = User(
                         email=info.email,
-                        email_verified=info.email_verified,
+                        email_verified=True,
                         password_hash=None,
                     )
                     db.add(user)
                     await db.flush()
-                elif info.email_verified and not user.email_verified:
+                elif not user.email_verified:
+                    # The address was registered but never verified: whoever
+                    # did that may not own it. Drop their password, sessions
+                    # and outstanding tokens before the real owner takes over.
                     user.email_verified = True
+                    user.password_hash = None
+                    await db.execute(delete(Session).where(Session.user_id == user.id))
+                    await invalidate_user_tokens(db, user.id)
+                    await invalidate_verification_tokens(db, user.id)
+                    # Identities linked to the squatted account are theirs too.
+                    await db.execute(
+                        delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
+                    )
 
                 db.add(
                     OAuthIdentity(
@@ -562,6 +1092,114 @@ def create_app(
         attach_cookies(response, auth, session_id=session_id, csrf_token=csrf_token)
         return response
 
+    @app.post("/v1/auth/password/forgot", status_code=202, tags=["auth"])
+    async def password_forgot(
+        payload: PasswordForgotRequest, request: Request
+    ) -> JSONResponse:
+        """Mail a reset link when the account exists. Always 202
+        ``{"sent": true}``: the mail goes out as a background task so
+        response time does not reveal whether the email is registered."""
+        email = payload.email.lower()
+        task: BackgroundTask | None = None
+        async with request.app.state.session_factory() as db:
+            result = await db.execute(select(User).where(User.email == email))
+            user = result.scalar_one_or_none()
+            if user is not None and not await has_recent_token(db, user):
+                raw_token = await issue_reset_token(db, user)
+                await db.commit()
+                task = BackgroundTask(_send_reset_email_quietly, user.email, raw_token)
+        return JSONResponse(status_code=202, content={"sent": True}, background=task)
+
+    @app.post("/v1/auth/password/reset", tags=["auth"])
+    async def password_reset(
+        payload: PasswordResetRequest, request: Request
+    ) -> JSONResponse:
+        """Set a new password from an emailed token. Does not log in or
+        touch cookies; all of the user's sessions are revoked."""
+        async with request.app.state.session_factory() as db:
+            user = await consume_reset_token(db, payload.token)
+            if user is None:
+                return JSONResponse(
+                    status_code=400, content={"detail": "invalid or expired token"}
+                )
+            user.password_hash = await _hash_work(hash_password, payload.password)
+            user.email_verified = True
+            await invalidate_user_tokens(db, user.id)
+            await db.execute(delete(Session).where(Session.user_id == user.id))
+            await db.commit()
+        return JSONResponse(content={"ok": True})
+
+    @app.post("/v1/auth/password/change", status_code=204, tags=["auth"])
+    async def password_change(
+        payload: PasswordChangeRequest, request: Request
+    ) -> Response:
+        """Change the password of the logged-in account; other sessions
+        are revoked, the current one stays."""
+        unauthenticated = JSONResponse(
+            status_code=401, content={"detail": "authentication required"}
+        )
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return unauthenticated
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return unauthenticated
+            if user.password_hash is None:
+                return JSONResponse(status_code=409, content={"detail": "password not set"})
+            if not await _hash_work(
+                verify_password, user.password_hash, payload.current_password
+            ):
+                return JSONResponse(
+                    status_code=400, content={"detail": "invalid current password"}
+                )
+            user.password_hash = await _hash_work(hash_password, payload.new_password)
+            await db.execute(
+                delete(Session).where(
+                    Session.user_id == user.id, Session.id != session.id
+                )
+            )
+            await invalidate_user_tokens(db, user.id)
+            await db.commit()
+        return Response(status_code=204)
+
+    @app.post("/v1/auth/account/delete", status_code=204, tags=["auth"])
+    async def account_delete(
+        payload: AccountDeleteRequest, request: Request
+    ) -> Response:
+        """Erase the logged-in account and clear its cookies. Accounts
+        with a password must confirm it."""
+        unauthenticated = JSONResponse(
+            status_code=401, content={"detail": "authentication required"}
+        )
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return unauthenticated
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return unauthenticated
+            if user.password_hash is not None and (
+                payload.password is None
+                or not await _hash_work(
+                    verify_password, user.password_hash, payload.password
+                )
+            ):
+                return JSONResponse(
+                    status_code=400, content={"detail": "invalid current password"}
+                )
+            try:
+                await cancel_before_account_deletion(db, user.id, billing)
+            except BillingProviderError:
+                return JSONResponse(
+                    status_code=502, content={"detail": "could not cancel subscription"}
+                )
+            await delete_user_account(db, user)
+            await db.commit()
+        response = Response(status_code=204)
+        clear_cookies(response, auth)
+        return response
+
     @app.post("/v1/auth/logout", status_code=204, tags=["auth"])
     async def logout(request: Request) -> Response:
         """Delete the current session (if any) and clear cookies.
@@ -584,6 +1222,12 @@ def create_app(
         response = Response(status_code=204)
         clear_cookies(response, auth)
         return response
+
+    register_quota_routes(app, quota)
+    register_feedback_routes(app, clock=now_fn)
+    register_billing_routes(
+        app, provider=billing, quota_settings=quota.settings, clock=now_fn
+    )
 
     return app
 

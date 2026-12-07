@@ -184,6 +184,7 @@ def test_alembic_migration_matches_orm_metadata(tmp_path):
     assert "sessions" in tables
     assert "email_verification_tokens" in tables
     assert "oauth_identities" in tables
+    assert "password_reset_tokens" in tables
     assert cols == {
         "id",
         "email",
@@ -213,6 +214,16 @@ def test_alembic_migration_matches_orm_metadata(tmp_path):
         "used_at",
     }
 
+    # Pin password_reset_tokens shape — drift guard.
+    prt_cols = {
+        row[1]
+        for row in sqlite3.connect(str(db_path)).execute(
+            "PRAGMA table_info(password_reset_tokens)"
+        )
+    }
+    assert prt_cols == {c.name for c in Base.metadata.tables["password_reset_tokens"].columns}
+    assert prt_cols == evt_cols
+
     # Pin oauth_identities shape — drift guard.
     oauth_cols = {
         row[1]
@@ -230,6 +241,38 @@ def test_alembic_migration_matches_orm_metadata(tmp_path):
         "email",
         "created_at",
         "updated_at",
+    }
+
+    # Pin billing/usage tables (0007) — drift guard.
+    expected_cols = {
+        "search_usage": {
+            "id", "subject", "user_id", "day", "kind", "key", "label", "created_at",
+        },
+        "subscriptions": {
+            "id", "user_id", "stripe_customer_id", "stripe_subscription_id", "plan",
+            "status", "current_period_end", "cancel_at_period_end", "created_at",
+            "updated_at",
+        },
+        "billing_events": {"id", "type", "received_at"},
+        "feedback": {
+            "id", "user_id", "email", "category", "message", "page",
+            "github_issue_url", "created_at",
+        },
+    }
+    for table, expected in expected_cols.items():
+        assert table in tables
+        migrated = {
+            row[1]
+            for row in sqlite3.connect(str(db_path)).execute(f"PRAGMA table_info({table})")
+        }
+        assert migrated == {c.name for c in Base.metadata.tables[table].columns} == expected
+    usage_indexes = {
+        row[1]
+        for row in sqlite3.connect(str(db_path)).execute("PRAGMA index_list(search_usage)")
+    }
+    assert "ix_search_usage_subject_day" in usage_indexes
+    assert "uq_search_usage_subject_day_kind_key" in {
+        c.name for c in Base.metadata.tables["search_usage"].constraints
     }
 
     # sessions.oauth_state was added in 0005 — confirm it's present.
@@ -304,6 +347,8 @@ def test_alembic_downgrade_clean(tmp_path):
     assert "sessions" not in tables
     assert "email_verification_tokens" not in tables
     assert "oauth_identities" not in tables
+    assert "password_reset_tokens" not in tables
+    assert not {"search_usage", "subscriptions", "billing_events", "feedback"} & tables
 
 
 async def test_email_verified_defaults_to_false_at_db_level(engine, session_factory):

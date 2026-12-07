@@ -80,12 +80,19 @@ class AxionNowAdapter(ShopAdapter):
             *(fetch_product(product) for product in products),
             return_exceptions=True,
         )
-        return [
+        offers = [
             offer
             for group in results
             if isinstance(group, list)
             for offer in group
         ]
+        # The shop answers product fetches with HTTP 429 at times. Partial
+        # results are kept, but a search where every fetch failed must surface
+        # as an error instead of looking like "no offers".
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if errors and not offers:
+            raise errors[0]
+        return offers
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
         return self._parse_product(

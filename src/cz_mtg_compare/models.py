@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 ShopId = Literal[
     "cernyrytir",
@@ -23,6 +23,11 @@ ShopId = Literal[
     "traderonline",
     "magicmadhouse",
     "magicstore",
+    "arcanainn",
+    "playin",
+    "threeforone",
+    "faraos",
+    "manaleak",
 ]
 ALL_SHOPS: tuple[ShopId, ...] = (
     "cernyrytir",
@@ -41,6 +46,11 @@ ALL_SHOPS: tuple[ShopId, ...] = (
     "traderonline",
     "magicmadhouse",
     "magicstore",
+    "arcanainn",
+    "playin",
+    "threeforone",
+    "faraos",
+    "manaleak",
 )
 
 
@@ -55,13 +65,29 @@ class Condition(str, Enum):
 
 
 class SearchQuery(BaseModel):
-    name: str = Field(min_length=1)
-    edition: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    edition: str | None = Field(default=None, max_length=120)
     in_stock_only: bool = True
     # Display-only products (Art Series, oversized, helper cards) are filtered
     # out by default because they aren't legal in constructed formats. Set
     # this to True for collectors who explicitly want them.
     include_non_playable: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name must contain non-whitespace characters")
+        return value
+
+    @field_validator("edition")
+    @classmethod
+    def trim_edition(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class Offer(BaseModel):
@@ -88,3 +114,26 @@ class ShopStatus(BaseModel):
     ok: bool
     last_error: str | None = None
     last_offer_count: int | None = None
+
+
+class SearchError(BaseModel):
+    """Safe, stable error data intended for API consumers."""
+
+    code: Literal["timeout", "adapter_error"]
+    message: str
+
+
+class ShopSearchResult(BaseModel):
+    shop: ShopId
+    status: Literal["success", "error"]
+    offer_count: int
+    duration_ms: int
+    error: SearchError | None = None
+
+
+class SearchResult(BaseModel):
+    query: SearchQuery
+    status: Literal["success", "partial", "no_results", "failed", "no_shops"]
+    offers: list[Offer]
+    shops: list[ShopSearchResult]
+    duration_ms: int

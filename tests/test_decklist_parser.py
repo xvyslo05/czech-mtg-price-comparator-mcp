@@ -75,13 +75,13 @@ def test_collects_errors_for_garbage_lines():
     result = parse_decklist(
         """
         4 Lightning Bolt
-        not a real entry line
+        (CMR) 263
         2 Counterspell
         """
     )
     assert result.total_cards == 6
     assert len(result.errors) == 1
-    assert "not a real entry line" in result.errors[0]
+    assert "(CMR) 263" in result.errors[0]
 
 
 def test_unique_names_dedupes_case_insensitive():
@@ -154,3 +154,55 @@ def test_section_headers_with_and_without_colons():
     from cz_mtg_compare.decklist import DeckSection
     assert by_name["Lightning Bolt"].section == DeckSection.MAIN
     assert by_name["Negate"].section == DeckSection.SIDEBOARD
+
+
+def _pairs(text):
+    return [(e.quantity, e.name) for e in parse_decklist(text).entries]
+
+
+def test_multiple_items_per_line_example():
+    result = parse_decklist("5 Sol Ring, 2krát Sylvan Library, 25x Lightning Bolt")
+    assert _pairs("5 Sol Ring, 2krát Sylvan Library, 25x Lightning Bolt") == [
+        (5, "Sol Ring"), (2, "Sylvan Library"), (25, "Lightning Bolt")]
+    assert result.total_cards == 32 and result.errors == []
+
+
+def test_semicolon_separator_and_mixed_lines():
+    assert _pairs("2 Sol Ring; 3 Counterspell\n1 Island") == [
+        (2, "Sol Ring"), (3, "Counterspell"), (1, "Island")]
+    assert _pairs("Sol Ring;; Island;") == [(1, "Sol Ring"), (1, "Island")]
+
+
+@pytest.mark.parametrize("prefix", ["5", "5x", "5 x", "5×", "5 ×", "5ks", "5 ks", "5krát", "5 krát",
+                                    "5X", "5 KS", "5KRÁT", "5 Krát"])
+def test_quantity_forms(prefix):
+    assert _pairs(f"{prefix} Sol Ring") == [(5, "Sol Ring")]
+
+
+def test_item_without_quantity_counts_one():
+    assert _pairs("Sol Ring") == [(1, "Sol Ring")]
+    assert _pairs("Sol Ring; 2 Island") == [(1, "Sol Ring"), (2, "Island")]
+
+
+def test_comma_inside_card_names_is_kept():
+    assert _pairs("Jace, the Mind Sculptor") == [(1, "Jace, the Mind Sculptor")]
+    assert _pairs("2 Jace, the Mind Sculptor, 1 Sol Ring") == [
+        (2, "Jace, the Mind Sculptor"), (1, "Sol Ring")]
+    assert _pairs("Borrowing 100,000 Arrows") == [(1, "Borrowing 100,000 Arrows")]
+    assert _pairs("1 Borrowing 100,000 Arrows, 2 Island") == [
+        (1, "Borrowing 100,000 Arrows"), (2, "Island")]
+
+
+def test_name_starting_with_x_is_not_a_multiplier():
+    assert _pairs("5 Xenagos, God of Revels") == [(5, "Xenagos, God of Revels")]
+
+
+def test_annotations_and_sections_still_work_with_multiple_items():
+    result = parse_decklist("Sideboard\n1 Sol Ring (CMR) 263 *F*; 2 Island (M11) 1")
+    assert [(e.quantity, e.name, e.section.value) for e in result.entries] == [
+        (1, "Sol Ring", "sideboard"), (2, "Island", "sideboard")]
+
+
+def test_total_limit_still_applies_across_items():
+    with pytest.raises(ValueError):
+        parse_decklist("600 Island, 401 Swamp")

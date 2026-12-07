@@ -14,11 +14,13 @@ from .http_client import get_client, host_slot
 
 log = logging.getLogger(__name__)
 
-STATIC_DEFAULTS = {"EUR": 24.5, "GBP": 28.5, "PLN": 5.8}
+STATIC_DEFAULTS = {"EUR": 24.5, "GBP": 28.5, "PLN": 5.8, "RON": 4.6, "DKK": 3.3}
 ENV_VARS = {
     "EUR": "CZ_MTG_EUR_TO_CZK",
     "GBP": "CZ_MTG_GBP_TO_CZK",
     "PLN": "CZ_MTG_PLN_TO_CZK",
+    "RON": "CZ_MTG_RON_TO_CZK",
+    "DKK": "CZ_MTG_DKK_TO_CZK",
 }
 CNB_URL = (
     "https://www.cnb.cz/cs/financni-trhy/devizovy-trh/"

@@ -6,20 +6,25 @@ from enum import Enum
 
 from pydantic import BaseModel
 
-MAX_TOTAL_CARDS = 100  # Commander format limit; covers most casual decks.
+MAX_TOTAL_CARDS = 1000  # Generous sanity cap; the per-plan distinct-card cap bounds the cost.
 
-# Each line is `<qty> <name>` or `<qty>x <name>`. Set/collector hints in parens
-# are stripped because they vary by source — we only canonicalize on name.
+# Each item is `[<qty>[x| x|×|ks|krát]] <name>`; no quantity means 1. Set/collector
+# hints in parens are stripped because they vary by source — we only
+# canonicalize on name.
 #
 #   "4 Lightning Bolt"
 #   "4x Lightning Bolt"
+#   "2krát Sylvan Library"
+#   "Sol Ring"
 #   "1 Sol Ring (CMR) 263"
 #   "1 Lightning Bolt (M11) 149 *F*"
 _LINE_RE = re.compile(
     r"""
     ^\s*
-    (?P<qty>\d+)\s*x?           # quantity, optional 'x'
-    \s+
+    (?:
+        (?P<qty>\d+)
+        (?:\s*(?i:x|ks|krát)\s+|\s*×\s*|\s+)   # separator, optional multiplier word
+    )?
     (?P<name>[^(*\n]+?)         # name, stops at '(' or '*' or end of line
     \s*
     (?:\([^)]*\)[^*]*)?         # optional set/collector chunk
@@ -28,6 +33,11 @@ _LINE_RE = re.compile(
     """,
     re.VERBOSE,
 )
+
+# One line may hold several items: split on `;` or on a comma followed by
+# whitespace and a digit (so `Jace, the Mind Sculptor` and
+# `Borrowing 100,000 Arrows` stay one name).
+_ITEM_SPLIT_RE = re.compile(r";|,\s+(?=\d)")
 
 
 class DeckSection(str, Enum):
@@ -82,7 +92,9 @@ class DecklistParseResult(BaseModel):
 def parse_decklist(text: str) -> DecklistParseResult:
     """Parse Arena/MTGO-style decklist text. Tolerant of comments, blank lines,
     section headers (Deck / Sideboard / Maybeboard / Commander), and Arena-style
-    set + collector + foil annotations.
+    set + collector + foil annotations. Also accepts several items per line
+    (`;` or `, <digit>` separated), `5x` / `5 x` / `5×` / `5ks` / `5krát`
+    quantities (case-insensitive) and items without a quantity (count 1).
 
     Raises ValueError if the parsed total exceeds MAX_TOTAL_CARDS.
     """
@@ -104,19 +116,22 @@ def parse_decklist(text: str) -> DecklistParseResult:
             section = _SECTION_KEYWORDS[header]
             continue
 
-        m = _LINE_RE.match(line)
-        if not m:
-            errors.append(f"line {i}: could not parse {raw!r}")
-            continue
+        items = [item for item in _ITEM_SPLIT_RE.split(line) if item.strip()]
+        for item in items:
+            shown = raw if len(items) == 1 else item.strip()
+            m = _LINE_RE.match(item)
+            if not m:
+                errors.append(f"line {i}: could not parse {shown!r}")
+                continue
 
-        qty = int(m.group("qty"))
-        name = " ".join(m.group("name").split())  # collapse whitespace
-        if qty <= 0 or not name:
-            errors.append(f"line {i}: invalid entry {raw!r}")
-            continue
+            qty = int(m.group("qty")) if m.group("qty") is not None else 1
+            name = " ".join(m.group("name").split())  # collapse whitespace
+            if qty <= 0 or not name or name.isdigit():
+                errors.append(f"line {i}: invalid entry {shown!r}")
+                continue
 
-        total += qty
-        entries.append(DecklistEntry(quantity=qty, name=name, section=section, raw_line=raw))
+            total += qty
+            entries.append(DecklistEntry(quantity=qty, name=name, section=section, raw_line=shown))
 
     if total > MAX_TOTAL_CARDS:
         raise ValueError(

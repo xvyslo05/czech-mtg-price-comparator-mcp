@@ -118,7 +118,7 @@ async def optimize_decklist(
     fewest_shops mode it's useful to also surface the delta vs. the cheapest
     split so the user can see the consolidation premium.
 
-    The decklist must contain at most 100 cards in total (Commander deck size)
+    The decklist must contain at most 1000 cards in total
     AND at most 100 *unique* cards (one HTTP request per unique card per shop —
     the unique-cards cap exists to keep a single tool call from spawning a
     runaway number of requests). Override the unique cap via the

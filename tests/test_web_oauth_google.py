@@ -22,7 +22,7 @@ What's pinned:
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import sqlalchemy
@@ -430,10 +430,218 @@ def test_callback_auto_links_when_google_verified(app_factory):
         eng.dispose()
 
 
+def test_callback_link_evicts_pre_registered_password_and_sessions(app_factory):
+    """Someone registered the victim's address with their own password (never
+    verified). When the real owner signs in with Google, that password, the
+    squatter's sessions and any outstanding token must stop working."""
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-owner",
+            email="victim@example.com",
+            email_verified=True,
+        )
+    )
+    app, _, _, _ = app_factory(oauth_client=stub)
+
+    with TestClient(app, follow_redirects=False) as squatter:
+        r = squatter.post(
+            "/v1/auth/signup",
+            json={"email": "victim@example.com", "password": "squatter-password"},
+        )
+        assert r.status_code == 201
+        assert squatter.get("/v1/auth/whoami").json()["authenticated"] is True
+        squatter_cookies = dict(squatter.cookies)
+
+        with TestClient(app, follow_redirects=False) as owner:
+            owner.get("/v1/auth/oauth/google/start")
+            state = stub.auth_url_calls[0]["state"]
+            r = owner.get(
+                "/v1/auth/oauth/google/callback",
+                params={"code": "auth-code", "state": state},
+            )
+            assert r.status_code == 302
+            assert owner.get("/v1/auth/whoami").json()["authenticated"] is True
+
+        # The squatter's old session cookie is no longer authenticated.
+        old = TestClient(app, cookies=squatter_cookies)
+        assert old.get("/v1/auth/whoami").json()["authenticated"] is False
+
+        # The squatter's password no longer logs in.
+        with TestClient(app) as fresh:
+            r = fresh.post(
+                "/v1/auth/login",
+                json={"email": "victim@example.com", "password": "squatter-password"},
+            )
+            assert r.status_code == 401
+
+
+def test_callback_link_invalidates_outstanding_tokens(app_factory):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-owner2",
+            email="victim2@example.com",
+            email_verified=True,
+        )
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    user_id = _insert_user(sync_url, email="victim2@example.com", email_verified=False)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        for table in ("email_verification_tokens", "password_reset_tokens"):
+            conn.execute(
+                sqlalchemy.text(
+                    f"INSERT INTO {table} (id, user_id, token_hash, created_at, expires_at) "
+                    "VALUES (:id, :uid, :h, :now, :exp)"
+                ),
+                {
+                    "id": table,
+                    "uid": user_id,
+                    "h": table,
+                    "now": datetime.now(timezone.utc),
+                    "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+                },
+            )
+
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        state = stub.auth_url_calls[0]["state"]
+        client.get(
+            "/v1/auth/oauth/google/callback",
+            params={"code": "auth-code", "state": state},
+        )
+
+    with eng.connect() as conn:
+        for table in ("email_verification_tokens", "password_reset_tokens"):
+            used = conn.execute(
+                sqlalchemy.text(f"SELECT used_at FROM {table} WHERE user_id = :u"),
+                {"u": user_id},
+            ).scalar_one()
+            assert used is not None, table
+        assert (
+            conn.execute(
+                sqlalchemy.text("SELECT password_hash FROM users WHERE id = :u"),
+                {"u": user_id},
+            ).scalar_one()
+            is None
+        )
+    eng.dispose()
+
+
+def _google_signin(app, stub):
+    """Run /start + /callback on a fresh client; returns (client, response)."""
+    client = TestClient(app, follow_redirects=False)
+    client.get("/v1/auth/oauth/google/start")
+    state = stub.auth_url_calls[-1]["state"]
+    r = client.get(
+        "/v1/auth/oauth/google/callback", params={"code": "auth-code", "state": state}
+    )
+    return client, r
+
+
+def test_unverified_google_profile_never_creates_or_logs_in(app_factory):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-attacker",
+            email="owner@example.com",
+            email_verified=False,
+        )
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    with TestClient(app):  # keeps the app lifespan (DB engine) running
+        _unverified_then_owner(app, stub, sync_url)
+
+
+def _unverified_then_owner(app, stub, sync_url):
+    client, r = _google_signin(app, stub)
+    assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+    assert client.get("/v1/auth/whoami").json()["authenticated"] is False
+    assert _row_count(sync_url, "users") == 0
+    assert _row_count(sync_url, "oauth_identities") == 0
+
+    # The real owner (verified) can still sign up with that address afterwards.
+    stub.info = GoogleUserInfo(
+        provider_user_id="goog-owner", email="owner@example.com", email_verified=True
+    )
+    client, r = _google_signin(app, stub)
+    assert r.status_code == 302
+    assert client.get("/v1/auth/whoami").json()["authenticated"] is True
+    assert _row_count(sync_url, "users") == 1
+
+
+def test_takeover_removes_foreign_google_identity_and_sessions(app_factory):
+    """Legacy rows: an unverified account that already carries someone
+    else's Google identity. The verified owner signs in: 302, the old
+    identity is gone and the old session is dead."""
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-owner", email="legacy@example.com", email_verified=True
+        )
+    )
+    app, sync_url, auth, _ = app_factory(oauth_client=stub)
+    user_id = _insert_user(sync_url, email="legacy@example.com", email_verified=False)
+    _insert_oauth_identity(
+        sync_url, user_id=user_id, provider_user_id="goog-squatter", email="legacy@example.com"
+    )
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        now = datetime.now(timezone.utc)
+        conn.execute(
+            sqlalchemy.text(
+                "INSERT INTO sessions (id, user_id, csrf_token, created_at, last_seen_at, expires_at) "
+                "VALUES ('old-session', :u, 'c', :n, :n, :e)"
+            ),
+            {"u": user_id, "n": now, "e": now + timedelta(hours=1)},
+        )
+    with TestClient(app) as old:
+        old.cookies.set(auth.session_cookie, "old-session")
+        assert old.get("/v1/auth/whoami").json()["authenticated"] is True
+        client, r = _google_signin(app, stub)
+        assert r.status_code == 302
+        assert client.get("/v1/auth/whoami").json()["user_id"] == user_id
+        assert old.get("/v1/auth/whoami").json()["authenticated"] is False
+    with eng.connect() as conn:
+        ids = conn.execute(
+            sqlalchemy.text("SELECT provider_user_id FROM oauth_identities")
+        ).scalars().all()
+    eng.dispose()
+    assert ids == ["goog-owner"]
+
+
+def test_linking_a_verified_account_keeps_password_and_sessions(app_factory):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-v", email="verified@example.com", email_verified=True
+        )
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    with TestClient(app) as web:
+        r = web.post(
+            "/v1/auth/signup",
+            json={"email": "verified@example.com", "password": "longpassword"},
+        )
+        assert r.status_code == 201
+        eng = sqlalchemy.create_engine(sync_url)
+        with eng.begin() as conn:
+            conn.execute(sqlalchemy.text("UPDATE users SET email_verified = 1"))
+        eng.dispose()
+
+        client, r = _google_signin(app, stub)
+        assert r.status_code == 302
+        assert _row_count(sync_url, "oauth_identities") == 1
+        # The password account keeps its other session and its password.
+        assert web.get("/v1/auth/whoami").json()["authenticated"] is True
+        with TestClient(app) as fresh:
+            r = fresh.post(
+                "/v1/auth/login",
+                json={"email": "verified@example.com", "password": "longpassword"},
+            )
+            assert r.status_code == 200
+
+
 def test_callback_rejects_link_when_google_not_verified(app_factory):
-    """Existing password user; Google's email_verified=False → reject
-    with the specific 'use password first' detail (the only non-generic
-    auth error in the codebase, deliberately)."""
+    """Existing password user; Google's email_verified=False → the same
+    generic invalid-callback answer as every other failure (no oracle, no
+    write)."""
     stub = _RecordingGoogleOAuthClient(
         info=GoogleUserInfo(
             provider_user_id="goog-unverified",
@@ -453,7 +661,7 @@ def test_callback_rejects_link_when_google_not_verified(app_factory):
         )
 
     assert r.status_code == 400
-    assert "password first" in r.json()["detail"]
+    assert r.json() == {"detail": "invalid oauth callback"}
     # No identity row created.
     assert _row_count(sync_url, "oauth_identities") == 0
 

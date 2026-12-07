@@ -33,11 +33,11 @@ async def test_at_default_unique_limit_is_allowed():
 
 
 @pytest.mark.asyncio
-async def test_above_default_unique_limit_rejected_by_total_first():
-    """101 unique × qty 1 = 101 total, which trips the parser's MAX_TOTAL_CARDS
-    check first. The error mentions the total-card overflow."""
+async def test_above_default_unique_limit_rejected_by_unique_cap():
+    """101 unique × qty 1 stays under the parser's MAX_TOTAL_CARDS (1000), so the
+    unique-card cap rejects it."""
     optimizer = DecklistOptimizer(_agg())
-    with pytest.raises(ValueError, match="exceeds"):
+    with pytest.raises(ValueError, match="unique cards"):
         await optimizer.optimize(_decklist(DEFAULT_MAX_UNIQUE_CARDS + 1))
 
 

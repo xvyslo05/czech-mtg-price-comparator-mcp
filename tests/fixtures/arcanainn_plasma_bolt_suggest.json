@@ -1,0 +1,76 @@
+{
+    "resources": {
+        "results": {
+            "products": [
+                {
+                    "available": true,
+                    "body": "Plasma Bolt deals 2 damage to any target.\nVoid — Plasma Bolt deals 3 damage instead if a nonland permanent left the battlefield this turn or a spell was warped this turn.\n\n<li>Finish: normal</li>\n<li>Rarity: common</li>\n<li>Set Name: Edge of Eternities</li>",
+                    "compare_at_price_max": "0.00",
+                    "compare_at_price_min": "0.00",
+                    "handle": "plasma-bolt-152",
+                    "id": 10485491663191,
+                    "image": "https://cdn.shopify.com/s/files/1/0835/4758/6903/files/a1a1834b-76c2-4496-b8c5-18b69ab34c4c_d694585f-ebe5-4025-b044-e0045fbcfa28.jpg?v=1768474393",
+                    "price": "2.49",
+                    "price_max": "2.49",
+                    "price_min": "2.49",
+                    "tags": [
+                        "common",
+                        "Edge of Eternities",
+                        "mtg",
+                        "normal",
+                        "R",
+                        "Red",
+                        "singles",
+                        "Sorcery"
+                    ],
+                    "title": "Plasma Bolt 152",
+                    "type": "Singles",
+                    "url": "/products/plasma-bolt-152?_pos=1&_psq=Plasma+Bolt&_psid=b65bc75b3&_ss=e",
+                    "variants": [],
+                    "vendor": "Wizards of the Coast",
+                    "featured_image": {
+                        "alt": "Plasma Bolt 152",
+                        "aspect_ratio": 0.718,
+                        "height": 680,
+                        "url": "https://cdn.shopify.com/s/files/1/0835/4758/6903/files/a1a1834b-76c2-4496-b8c5-18b69ab34c4c_d694585f-ebe5-4025-b044-e0045fbcfa28.jpg?v=1768474393",
+                        "width": 488
+                    }
+                },
+                {
+                    "available": true,
+                    "body": "Plasma Bolt deals 2 damage to any target.\nVoid — Plasma Bolt deals 3 damage instead if a nonland permanent left the battlefield this turn or a spell was warped this turn.\n\n<li>Finish: foil</li>\n<li>Rarity: common</li>\n<li>Set Name: Edge of Eternities</li>",
+                    "compare_at_price_max": "0.00",
+                    "compare_at_price_min": "0.00",
+                    "handle": "plasma-bolt-152-foil",
+                    "id": 10485317894487,
+                    "image": "https://cdn.shopify.com/s/files/1/0835/4758/6903/files/a1a1834b-76c2-4496-b8c5-18b69ab34c4c.jpg?v=1768470385",
+                    "price": "2.49",
+                    "price_max": "2.49",
+                    "price_min": "2.49",
+                    "tags": [
+                        "common",
+                        "Edge of Eternities",
+                        "foil",
+                        "mtg",
+                        "R",
+                        "Red",
+                        "singles",
+                        "Sorcery"
+                    ],
+                    "title": "Plasma Bolt 152 Foil",
+                    "type": "Singles",
+                    "url": "/products/plasma-bolt-152-foil?_pos=2&_psq=Plasma+Bolt&_psid=b65bc75b3&_ss=e",
+                    "variants": [],
+                    "vendor": "Wizards of the Coast",
+                    "featured_image": {
+                        "alt": "Plasma Bolt 152 Foil",
+                        "aspect_ratio": 0.718,
+                        "height": 680,
+                        "url": "https://cdn.shopify.com/s/files/1/0835/4758/6903/files/a1a1834b-76c2-4496-b8c5-18b69ab34c4c.jpg?v=1768470385",
+                        "width": 488
+                    }
+                }
+            ]
+        }
+    }
+}

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 
 
 def main() -> None:
@@ -29,6 +30,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # The startup guard recognises production by this variable; without it
+    # every production check would be off.
+    if not os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip():
+        raise SystemExit(
+            "CZ_MTG_PUBLIC_BASE_URL is not set. Set it to the public origin "
+            "(https://cardtutor.example) or, for local work, a loopback URL "
+            "(http://127.0.0.1:8080)."
+        )
+
     import uvicorn
 
     logging.basicConfig(level=args.log_level.upper())
@@ -38,6 +48,9 @@ def main() -> None:
         port=args.port,
         reload=args.reload,
         log_level=args.log_level,
+        # Only these peers may set the client address via X-Forwarded-For.
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("CZ_MTG_TRUSTED_PROXIES", "127.0.0.1"),
     )
 
 

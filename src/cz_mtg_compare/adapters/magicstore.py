@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import math
 import re
+import unicodedata
 import urllib.parse
 from html import unescape
 
+import httpx
 from selectolax.parser import HTMLParser, Node
 
 from .. import fx
 from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
+from ..scryfall import ScryfallClient
 from .base import ShopAdapter
 
 BASE = "https://www.magicstore.it"
@@ -23,6 +28,28 @@ BROWSER_USER_AGENT = (
 
 _PRICE_RE = re.compile(r"(\d[\d.,]*)")
 _STOCK_RE = re.compile(r"\((\d+)\)")
+# Variant decorations the shop appends: "NAME FOIL", "NAME - FOIL PROMO X",
+# "NAME (BETA)". The base name must still equal a known card name.
+_VARIANT_SUFFIX_RE = re.compile(r"\s+-\s+.*$|\s*\([^)]*\)\s*$|\s+foil\s*$", re.IGNORECASE)
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+log = logging.getLogger(__name__)
+
+# The shop answers a search in 4-10 s; the shared client default (10 s read)
+# is too tight. The aggregator enforces its own 20 s per-shop ceiling.
+_SHOP_TIMEOUT = httpx.Timeout(18.0, connect=5.0)
+
+
+def _norm_name(name: str) -> str:
+    """Accent-, case- and punctuation-insensitive card name key.
+
+    Double-faced / split names collapse to `front // back` regardless of how
+    the source spaces the slashes.
+    """
+    folded = unicodedata.normalize("NFKD", unescape(name)).casefold()
+    folded = "".join(c for c in folded if not unicodedata.combining(c))
+    parts = [" ".join(_TOKEN_RE.findall(p)) for p in re.split(r"/+", folded)]
+    return " // ".join(p for p in parts if p)
 
 
 class MagicStoreAdapter(ShopAdapter):
@@ -32,7 +59,13 @@ class MagicStoreAdapter(ShopAdapter):
     supports_cart = False
     supports_watchlist = False
 
-    def __init__(self, *, eur_to_czk: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        eur_to_czk: float | None = None,
+        scryfall: ScryfallClient | None = None,
+    ) -> None:
+        self._scryfall = scryfall
         self._eur_to_czk_override = eur_to_czk
         self._eur_to_czk = fx.rate_to_czk_nolive(
             "EUR",
@@ -43,29 +76,71 @@ class MagicStoreAdapter(ShopAdapter):
         params = {"q": query.name, "id_cat": 9}
         return f"{BASE}/ricerca.php?{urllib.parse.urlencode(params)}"
 
+    def _scryfall_client(self) -> ScryfallClient:
+        if self._scryfall is None:
+            self._scryfall = ScryfallClient()
+        return self._scryfall
+
+    async def _known_names(self, query: SearchQuery) -> tuple[set[str], str]:
+        """Normalized English + printed names for the queried card.
+
+        Returns (name keys, canonical English display name). Lookup failures
+        degrade to the literal query name only: precision over recall.
+        """
+        keys = {_norm_name(query.name)}
+        canonical = query.name
+        try:
+            client = self._scryfall_client()
+            info = await client.resolve(query.name)
+            if info is None or not info.name:
+                return keys, canonical
+            canonical = info.name
+            names = {canonical, *info.printed_names.values()}
+            names.update(await client.printed_names(canonical))
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            log.warning("magicstore: scryfall name lookup failed: %r", exc)
+            return keys, canonical
+        for name in names:
+            keys.add(_norm_name(name))
+            if "//" in name:
+                keys.add(_norm_name(name.split("//", 1)[0]))
+        keys.discard("")
+        return keys, canonical
+
     async def search(self, query: SearchQuery) -> list[Offer]:
-        eur_to_czk = (
-            self._eur_to_czk
-            if self._eur_to_czk_override is not None
-            else await fx.rate_to_czk("EUR")
+        async def fetch() -> str:
+            client = await get_client()
+            async with host_slot("www.magicstore.it"):
+                response = await client.get(
+                    self._search_url(query),
+                    headers={"User-Agent": BROWSER_USER_AGENT},
+                    timeout=_SHOP_TIMEOUT,
+                )
+            response.raise_for_status()
+            return response.text
+
+        async def rate() -> float:
+            if self._eur_to_czk_override is not None:
+                return self._eur_to_czk
+            return await fx.rate_to_czk("EUR")
+
+        # The shop is the slow leg; resolve names and FX while it responds.
+        html, (names, canonical), eur_to_czk = await asyncio.gather(
+            fetch(), self._known_names(query), rate()
         )
-        client = await get_client()
-        async with host_slot("www.magicstore.it"):
-            response = await client.get(
-                self._search_url(query),
-                headers={"User-Agent": BROWSER_USER_AGENT},
-            )
-        response.raise_for_status()
-        return self._parse(response.text, query, eur_to_czk)
+        return self._parse(html, query, eur_to_czk, names, canonical)
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
-        return self._parse(html, query, self._eur_to_czk)
+        names, canonical = await self._known_names(query)
+        return self._parse(html, query, self._eur_to_czk, names, canonical)
 
     def _parse(
         self,
         html: str,
         query: SearchQuery,
         eur_to_czk: float,
+        names: set[str],
+        canonical: str,
     ) -> list[Offer]:
         tree = HTMLParser(html)
         edition_filter = (query.edition or "").strip().casefold() or None
@@ -75,8 +150,18 @@ class MagicStoreAdapter(ShopAdapter):
             offer = self._parse_row(row, eur_to_czk)
             if offer is None:
                 continue
-            # Deliberately no query-name substring filter: the server maps
-            # English searches to Italian printed names (Lightning Bolt → FULMINE).
+            # The site search is fuzzy (Sol Ring → OFFERTA SOLENNE) and rows
+            # carry only the Italian name, so accept a row only when its name
+            # equals a known English/Italian printed name of the queried card.
+            if (
+                _norm_name(offer.card_name) not in names
+                and _norm_name(_VARIANT_SUFFIX_RE.sub("", offer.card_name))
+                not in names
+            ):
+                continue
+            # Offer has no field for the shop's printed name; surface the
+            # English name (foil stays in `Offer.foil`).
+            offer = offer.model_copy(update={"card_name": canonical})
             if edition_filter and (
                 not offer.edition
                 or edition_filter not in offer.edition.casefold()

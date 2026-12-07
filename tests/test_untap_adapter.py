@@ -89,3 +89,43 @@ async def test_edition_filter(load_fixture, adapter: UntapAdapter):
         or ("double masters" in (o.edition or "").lower())
         for o in offers
     )
+
+
+@pytest.mark.asyncio
+async def test_in_stock_row_on_later_page_2026_11_26(load_fixture, adapter: UntapAdapter):
+    """Live capture: page 1 has 24 sold-out Bolts, page 4 holds the only in-stock row."""
+    q = SearchQuery(name="Lightning Bolt", in_stock_only=True)
+    assert await adapter.parse(load_fixture("untap_lightning_bolt_page1_2026-11-26.html"), q) == []
+    page4 = await adapter.parse(load_fixture("untap_lightning_bolt_page4_2026-11-26.html"), q)
+    assert len(page4) == 1
+    assert page4[0].stock_qty > 0 and page4[0].price_czk > 0
+
+
+@pytest.mark.asyncio
+async def test_search_follows_pagination(load_fixture, adapter: UntapAdapter, monkeypatch):
+    page1 = load_fixture("untap_lightning_bolt_page1_2026-11-26.html")
+    # Fixture page 4 stands in for page 2; drop its next-page links so paging stops.
+    last = load_fixture("untap_lightning_bolt_page4_2026-11-26.html").replace(
+        "&amp;page=", "&amp;pg="
+    )
+    requested: list[str] = []
+
+    class _Resp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class _Client:
+        async def get(self, url: str):
+            requested.append(url)
+            return _Resp(last if url.endswith("&page=2") else page1)
+
+    async def _get_client():
+        return _Client()
+
+    monkeypatch.setattr("cz_mtg_compare.adapters.untap.get_client", _get_client)
+    offers = await adapter.search(SearchQuery(name="Lightning Bolt", in_stock_only=True))
+    assert len(offers) == 1
+    assert len(requested) == 2 and requested[1].endswith("&page=2")

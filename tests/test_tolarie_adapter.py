@@ -73,3 +73,21 @@ async def test_edition_filter(load_fixture, adapter: TolarieAdapter):
     )
     assert offers
     assert all("strixhaven" in (o.edition or "").lower() for o in offers)
+
+
+@pytest.mark.asyncio
+async def test_lrow_layout_2026_11(load_fixture, adapter: TolarieAdapter):
+    """Redesigned div.lrow layout (live capture 2026-11-26)."""
+    html = load_fixture("tolarie_lightning_bolt_2026-11-26.html")
+    all_offers = await adapter.parse(
+        html, SearchQuery(name="Lightning Bolt", in_stock_only=False)
+    )
+    in_stock = await adapter.parse(
+        html, SearchQuery(name="Lightning Bolt", in_stock_only=True)
+    )
+    assert len(all_offers) >= 15
+    assert len(in_stock) == 3
+    assert all(o.stock_qty > 0 and o.price_czk > 0 for o in in_stock)
+    assert any(o.foil for o in in_stock)
+    assert {o.shop_ref for o in in_stock} == {"63411", "64800", "63733"}
+    assert all(o.language == "Anglicky" and o.edition for o in in_stock)

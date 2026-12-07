@@ -77,3 +77,14 @@ async def test_detail_enrichment_fills_condition_and_edition(load_fixture):
     assert offer.foil is False
     assert offer.edition is not None
     assert "Baldur" in offer.edition
+
+
+@pytest.mark.asyncio
+async def test_all_bolts_out_of_stock_2026_11_26(load_fixture, adapter: BlackLotusAdapter):
+    """Live capture: every Lightning Bolt listing is schema.org OutOfStock ("Momentálně nedostupné")."""
+    html = load_fixture("blacklotus_lightning_bolt_2026-11-26.html")
+    all_offers = await adapter.parse(html, SearchQuery(name="Lightning Bolt", in_stock_only=False))
+    in_stock = await adapter.parse(html, SearchQuery(name="Lightning Bolt", in_stock_only=True))
+    assert len(all_offers) == 12
+    assert all(o.stock_qty == 0 for o in all_offers)
+    assert in_stock == []

@@ -13,9 +13,11 @@ import hashlib
 import hmac
 import os
 import secrets
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import EmailVerificationToken, User
@@ -27,6 +29,11 @@ TOKEN_TTL_ENV = "CZ_MTG_EMAIL_VERIFY_TTL_SECONDS"
 PUBLIC_BASE_URL_ENV = "CZ_MTG_PUBLIC_BASE_URL"
 
 _DEFAULT_TTL_SECONDS = 60 * 60 * 24  # 24h
+
+# Per user: at most one verification mail per cooldown and MAX_PER_DAY in any
+# rolling 24 hours (every issued token counts, used or not).
+RESEND_COOLDOWN = timedelta(seconds=120)
+MAX_PER_DAY = 5
 
 
 def token_ttl() -> timedelta:
@@ -68,6 +75,79 @@ async def issue_token(db: AsyncSession, user: User) -> str:
     db.add(row)
     await db.flush()
     return raw
+
+
+class AddressMailCap:
+    """In-memory, per-process cap on verification mails per address: it
+    survives account deletion (the per-user DB rules do not). Keys are HMACs
+    of the lowercased address, so no address is kept; reset on restart.
+
+    ``allow`` checks and records in one synchronous step (no await), so
+    parallel requests cannot both pass."""
+
+    def __init__(
+        self,
+        max_per_day: int = MAX_PER_DAY,
+        max_keys: int = 10_000,
+        clock=time.monotonic,
+    ) -> None:
+        self.max_per_day = max_per_day
+        self.max_keys = max_keys
+        self.clock = clock
+        self._key = secrets.token_bytes(16)
+        # per key: (time, was_resend) of each mail in the last 24 hours
+        self._sent: dict[str, deque[tuple[float, bool]]] = {}
+
+    def allow(self, address: str, *, cooldown: float = 0.0) -> bool:
+        """``cooldown`` > 0 marks a resend: it also needs the last *resend*
+        to be older than that (the signup mail does not count)."""
+        now = self.clock()
+        key = hmac.new(self._key, address.lower().encode(), hashlib.sha256).hexdigest()
+        sent = self._sent.get(key)
+        if sent is None:
+            if len(self._sent) >= self.max_keys:
+                self._sent = {
+                    k: v for k, v in self._sent.items() if v[-1][0] > now - 86400
+                }
+                while len(self._sent) >= self.max_keys:
+                    del self._sent[next(iter(self._sent))]
+            sent = self._sent[key] = deque()
+        while sent and sent[0][0] <= now - 86400:
+            sent.popleft()
+        if len(sent) >= self.max_per_day or any(
+            resend and t > now - cooldown for t, resend in sent
+        ):
+            return False
+        sent.append((now, cooldown > 0))
+        return True
+
+
+async def may_send_verification(db: AsyncSession, user: User) -> bool:
+    """False when the user was mailed within ``RESEND_COOLDOWN`` or already
+    got ``MAX_PER_DAY`` mails in the last 24 hours."""
+    now = _utcnow()
+    result = await db.execute(
+        select(EmailVerificationToken.created_at).where(
+            EmailVerificationToken.user_id == user.id,
+            EmailVerificationToken.created_at > now - timedelta(days=1),
+        )
+    )
+    created = [c if c.tzinfo is not None else c.replace(tzinfo=timezone.utc) for c in result.scalars()]
+    if len(created) >= MAX_PER_DAY:
+        return False
+    return not any(c > now - RESEND_COOLDOWN for c in created)
+
+
+async def invalidate_verification_tokens(db: AsyncSession, user_id: str) -> None:
+    """Mark every unused verification token of the user as used."""
+    await db.execute(
+        update(EmailVerificationToken)
+        .where(
+            EmailVerificationToken.user_id == user_id,
+            EmailVerificationToken.used_at.is_(None),
+        )
+        .values(used_at=_utcnow())
+    )
 
 
 async def consume_token(db: AsyncSession, raw_token: str) -> User | None:
