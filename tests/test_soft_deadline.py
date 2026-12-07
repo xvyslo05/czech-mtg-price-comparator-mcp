@@ -180,7 +180,7 @@ async def test_threeforone_slow_detail_fetches_return_partial(load_fixture, monk
 
 
 @pytest.mark.asyncio
-async def test_threeforone_all_details_too_slow_returns_empty_not_error(load_fixture, monkeypatch):
+async def test_threeforone_all_details_too_slow_is_a_timeout_not_no_offers(load_fixture, monkeypatch):
     monkeypatch.setattr(base, "SOFT_DEADLINE_S", 0.2)
 
     async def slow(request):
@@ -191,4 +191,59 @@ async def test_threeforone_all_details_too_slow_returns_empty_not_error(load_fix
             return_value=httpx.Response(200, text=load_fixture("threeforone_lightning_bolt_suggest.json"))
         )
         mock.get(url__regex=rf"{SHOP}/products/.*\.js").mock(side_effect=slow)
-        assert await ThreeForOneAdapter(eur_to_czk=25.0).search(SearchQuery(name="Lightning Bolt")) == []
+        # Nothing fetched in time must not read as "this shop has no offers".
+        with pytest.raises(TimeoutError):
+            await ThreeForOneAdapter(eur_to_czk=25.0).search(SearchQuery(name="Lightning Bolt"))
+
+
+AXION = "https://axionnow.com"
+
+
+def _axion_suggest(*handles: str) -> str:
+    import json
+
+    return json.dumps({"resources": {"results": {"products": [
+        {"type": "singles", "tags": ["Magic"], "title": f"Lightning Bolt ({i}) - CLB", "handle": h}
+        for i, h in enumerate(handles, start=400)
+    ]}}})
+
+
+@pytest.mark.asyncio
+async def test_axionnow_slow_product_fetches_return_partial(load_fixture, monkeypatch):
+    from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
+
+    monkeypatch.setattr(base, "SOFT_DEADLINE_S", 0.3)
+
+    async def slow(request):
+        await asyncio.sleep(30)
+
+    started = time.monotonic()
+    async with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{AXION}/search/suggest.json").mock(
+            return_value=httpx.Response(200, text=_axion_suggest("fast", "slow-1", "slow-2"))
+        )
+        mock.get(f"{AXION}/products/fast.js").mock(
+            return_value=httpx.Response(200, text=load_fixture("axionnow_lightning_bolt_product.js.json"))
+        )
+        mock.get(url__regex=rf"{AXION}/products/slow-\d\.js").mock(side_effect=slow)
+        offers = await AxionNowAdapter(gbp_to_czk=30.0).search(SearchQuery(name="Lightning Bolt", in_stock_only=False))
+    assert time.monotonic() - started < 5
+    assert offers  # the product fetched in time is kept
+
+
+@pytest.mark.asyncio
+async def test_axionnow_all_products_too_slow_is_a_timeout(monkeypatch):
+    from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
+
+    monkeypatch.setattr(base, "SOFT_DEADLINE_S", 0.2)
+
+    async def slow(request):
+        await asyncio.sleep(30)
+
+    async with respx.mock(assert_all_called=False) as mock:
+        mock.get(f"{AXION}/search/suggest.json").mock(
+            return_value=httpx.Response(200, text=_axion_suggest("slow-1", "slow-2"))
+        )
+        mock.get(url__regex=rf"{AXION}/products/slow-\d\.js").mock(side_effect=slow)
+        with pytest.raises(TimeoutError):
+            await AxionNowAdapter(gbp_to_czk=30.0).search(SearchQuery(name="Lightning Bolt"))

@@ -94,8 +94,11 @@ class ThreeForOneAdapter(ShopAdapter):
         errors = [
             r for r in results if isinstance(r, BaseException) and not isinstance(r, DeadlineExceeded)
         ]
-        if errors and not offers and not any(isinstance(r, DeadlineExceeded) for r in results):
+        if not offers and errors:
             raise errors[0]
+        if not offers and any(isinstance(r, DeadlineExceeded) for r in results):
+            # Nothing fetched in time: a timeout, not "no offers" (and not a shop fault).
+            raise TimeoutError("no product detail within the soft deadline")
         return offers
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
