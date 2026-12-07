@@ -1,9 +1,65 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Iterable
 from typing import Any
 
 from ..models import Offer, SearchQuery, ShopId
+
+# Seconds after the start of ``adapter.search()`` past which an adapter stops
+# starting further requests (next result page, product-detail fetches) and
+# returns what it has. Well below aggregator.PER_SHOP_TIMEOUT_S so a slow shop
+# answers partially instead of timing out and losing everything it fetched.
+SOFT_DEADLINE_S = 10.0
+
+
+def _now() -> float:
+    """Monotonic clock of :class:`Deadline`; tests monkeypatch it."""
+    return time.monotonic()
+
+
+class DeadlineExceeded(Exception):
+    """Result slot of a task :meth:`Deadline.gather` cancelled for lack of time."""
+
+
+class Deadline:
+    """Soft time budget of one ``adapter.search()`` call, started on creation."""
+
+    def __init__(self) -> None:
+        self._start = _now()
+
+    def elapsed(self) -> float:
+        return _now() - self._start
+
+    def passed(self) -> bool:
+        return self.elapsed() >= SOFT_DEADLINE_S
+
+    def remaining(self) -> float:
+        return max(0.0, SOFT_DEADLINE_S - self.elapsed())
+
+    async def gather(self, awaitables: Iterable[Awaitable[Any]]) -> list[Any]:
+        """Like ``gather(..., return_exceptions=True)`` within the remaining
+        budget: tasks still running when it is spent are cancelled and their
+        slot holds a :class:`DeadlineExceeded`."""
+        pending = list(awaitables)
+        if self.remaining() <= 0:
+            for a in pending:
+                getattr(a, "close", lambda: None)()  # never started
+            return [DeadlineExceeded() for _ in pending]
+        tasks = [asyncio.ensure_future(a) for a in pending]
+        if not tasks:
+            return []
+        try:
+            await asyncio.wait(tasks, timeout=self.remaining())
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return [
+            DeadlineExceeded() if t.cancelled() else (t.exception() or t.result()) for t in tasks
+        ]
 
 
 class AccountFeatureNotSupported(RuntimeError):

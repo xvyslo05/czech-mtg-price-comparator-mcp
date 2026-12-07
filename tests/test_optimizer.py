@@ -444,3 +444,31 @@ async def test_fewest_shops_with_globally_missing_card():
     # Plan has one shop, one line (no entry for the missing card).
     assert len(result.shopping_plan) == 1
     assert {l.name for l in result.shopping_plan[0].lines} == {"A"}
+
+
+@pytest.mark.asyncio
+async def test_optimizer_never_picks_tournament_illegal_printings():
+    cheap_wcd = make_offer("tolarie", "Brainstorm", 5, edition="World Championship Decks", set_code="WCD", stock_qty=9)
+    cheap_gold = make_offer("tolarie", "Brainstorm (World Championship Deck)", 6, edition="X", stock_qty=9, url="https://example.com/g")
+    legal = make_offer("najada", "Brainstorm", 50, stock_qty=9)
+    agg = Aggregator(
+        [
+            _StubAdapter("tolarie", {"Brainstorm": [cheap_wcd, cheap_gold]}),
+            _StubAdapter("najada", {"Brainstorm": [legal]}),
+        ]
+    )
+    result = await DecklistOptimizer(agg).optimize("1 Brainstorm\n")
+    assert result.picks[0].chosen.shop == "najada"
+    assert result.cheapest_split_total_czk == 50
+
+    only_illegal = Aggregator([_StubAdapter("tolarie", {"Brainstorm": [cheap_wcd]})])
+    missing = await DecklistOptimizer(only_illegal).optimize("1 Brainstorm\n")
+    assert missing.cheapest_split_missing
+
+
+@pytest.mark.asyncio
+async def test_optimizer_keeps_commander_collectors_edition():
+    trc = make_offer("tolarie", "Sol Ring", 10, edition="Commander: Star Trek: Collector's Edition", set_code="TRC", stock_qty=9)
+    agg = Aggregator([_StubAdapter("tolarie", {"Sol Ring": [trc]})])
+    result = await DecklistOptimizer(agg).optimize("1 Sol Ring\n")
+    assert result.picks[0].chosen.shop == "tolarie"

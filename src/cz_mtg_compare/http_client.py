@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import os
 from importlib import metadata
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -67,6 +68,19 @@ async def close_client() -> None:
     if _client is not None and not _client.is_closed:
         await _client.aclose()
     _client = None
+
+
+def is_same_site(url: str, host: str) -> bool:
+    """Whether ``url`` is an https URL on the shop ``host`` or a subdomain of its
+    registrable domain (the last two labels: fine for the .cz/.eu/.com shops here).
+    Shop-supplied hrefs must pass this before being fetched server-side."""
+    parts = urlsplit(url)
+    hostname = (parts.hostname or "").casefold()
+    host = host.casefold()
+    if parts.scheme != "https" or not hostname or not host:
+        return False
+    registrable = ".".join(host.split(".")[-2:])
+    return hostname == host or hostname == registrable or hostname.endswith("." + registrable)
 
 
 def _host_sem(host: str) -> asyncio.Semaphore:

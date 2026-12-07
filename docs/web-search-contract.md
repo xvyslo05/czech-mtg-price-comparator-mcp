@@ -96,9 +96,35 @@ the canonical name, the front-face name for the layouts listed below, and the
 card's printed names in other languages (at most 3 Scryfall result pages,
 8 s). A shop emptied by the filter stays `success` with `offer_count` 0; the
 top-level `status` becomes `no_results` when nothing is left. If the name is
-not an exact card name (partial, misspelt) or Scryfall fails, nothing is
-filtered; if only the printed-names lookup fails, English names are used.
-`query.name` is unchanged. The filter checks names only, so a card of another
+not an exact card name (partial, misspelt), is a token or other non-game
+object, or Scryfall fails (including its backoff), only offers that plainly
+carry the typed name are kept (same rule as the bulk search: name or front
+face equal to the typed name with decorations and punctuation ignored, or
+legend shorthand `Ragavan` for `Ragavan, Nimble Pilferer` when no offer is
+equal; token products never), with `offer_count` and `status` recomputed as
+above. `lightning` returns only offers named `Lightning`, not `Chain Lightning`;
+an exact name Scryfall failed to resolve still returns its own offers. If only
+the printed-names lookup fails, English names are used. `query.name` is unchanged.
+
+## Edition filtering
+
+`edition` is not sent to the shops: their edition texts differ for the same
+set, so compare searches without it (sharing the shop cache with plain
+searches) and then keeps matching offers, recomputing per-shop `offer_count`
+and the overall `status` exactly like the name filter (`no_results` when
+nothing is left). Matching is case- and accent-insensitive on words:
+`&` = `and`, punctuation and apostrophes are spaces, `first`..`tenth` =
+`1st`..`10th`, `3th` = `3rd`, `Revised` = `3rd`, and the words `edition`,
+`the`, `magic`, `mtg` are ignored. An offer matches when the requested words
+are a contiguous run of its edition words, or its `set_code` equals the
+requested text or the code of a printing of the resolved card whose set name
+equals the requested edition (Scryfall printings, cached, 3 s limit; on
+failure or an unresolved card only the words are compared). So `Revised
+Edition` matches `Revised`, `Revised - 3th Edition`, `3rd Edition` and set code
+`3ED`, not `Fourth Edition` or `Unlimited Edition`; `Strixhaven Mystical
+Archive` matches `Strixhaven: Mystical Archive`; `Commander Legends` does not
+match `Commander 2021`. Offer editions are also normalized on every offer:
+´ ’ ‘ ` become `'` and a trailing ` Extras` becomes `: Extras`. The filter checks names only, so a card of another
 game with an identical name is not detected.
 
 ## Multi-face card names

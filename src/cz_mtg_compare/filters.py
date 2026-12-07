@@ -28,3 +28,30 @@ def is_non_playable(offer: Offer) -> bool:
 
 def filter_playable(offers: list[Offer]) -> list[Offer]:
     return [o for o in offers if not is_non_playable(o)]
+
+
+# Printings that are not legal in tournaments (gold border, collector sets).
+# The optimizer never buys them; single-card compare/search still lists them.
+# "Commander: ...: Collector's Edition" (TRC, MSC) is a normal legal card, hence
+# the whole-string anchor on the plain "Collectors' Edition" pattern.
+_ILLEGAL_EDITION_FULL = [
+    re.compile(r"^(international\s+)?collector(?:s['’]?|['’]s)?\s+edition$", re.IGNORECASE),
+    re.compile(r"^30th\s+anniversary\s+edition$", re.IGNORECASE),
+]
+_ILLEGAL_EDITION_PARTS = ("world championship", "pro tour collector set")
+_ILLEGAL_SET_CODES = frozenset(
+    {"CED", "CEI", "30A", "PTC", "WC97", "WC98", "WC99", "WC00", "WC01", "WC02", "WC03", "WC04", "WCD"}
+)
+
+
+def is_tournament_illegal(offer: Offer) -> bool:
+    """True for World Championship Decks, Collectors' Edition, International
+    Collectors' Edition, 30th Anniversary Edition and Pro Tour Collector Set."""
+    edition = (offer.edition or "").strip()
+    folded = edition.casefold()
+    return (
+        any(p.match(edition) for p in _ILLEGAL_EDITION_FULL)
+        or any(part in folded for part in _ILLEGAL_EDITION_PARTS)
+        or (offer.set_code or "").strip().upper() in _ILLEGAL_SET_CODES
+        or "(world championship deck)" in (offer.card_name or "").casefold()
+    )

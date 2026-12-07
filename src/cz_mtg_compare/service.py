@@ -23,7 +23,8 @@ from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
 from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
-from .name_match import normalize_name, offer_matches
+from .editions import edition_matches, edition_tokens
+from .name_match import normalize_name, offer_matches, unresolved_offer_matches
 from .optimizer import (
     DecklistOptimization,
     DecklistOptimizer,
@@ -42,6 +43,8 @@ FRONT_FACE_LAYOUTS = frozenset(
     {"transform", "modal_dfc", "double_faced_token", "reversible_card", "flip", "adventure"}
 )
 SCRYFALL_LOOKUP_TIMEOUT_S = 5.0
+# Printings lookup that maps an edition name to set codes; fails open to name matching.
+EDITION_CODES_TIMEOUT_S = 3.0
 # Bulk name resolution: how many collection misses get a per-name exact lookup
 # (the rest are searched as typed), and the cap on the whole resolution.
 DECKLIST_RESOLVE_FALLBACK_BUDGET = 25
@@ -180,7 +183,10 @@ class CardCompareService:
         hit), shops are queried under the card's shop-listed name,
         ``requested_name`` keeps the typed one, and offers whose shop name is
         not that card (or a printed name of it) are dropped and the per-shop
-        counts and overall status recomputed; otherwise nothing is filtered.
+        counts and overall status recomputed. An unresolved name keeps only
+        offers that plainly carry the typed name. ``edition`` is not sent to
+        the shops (their wording differs): offers are filtered centrally with
+        :func:`edition_matches`.
         ``card`` is an already resolved result of :meth:`resolve_card` (``None``
         = unresolved); left out, the name is resolved here.
         """
@@ -194,7 +200,7 @@ class CardCompareService:
             query_name = shop_listed_name(card)  # typo / ligature: use the confirmed name
         query = SearchQuery(
             name=query_name,
-            edition=edition,
+            edition=None,
             in_stock_only=in_stock_only,
             include_non_playable=include_non_playable,
         )
@@ -207,6 +213,7 @@ class CardCompareService:
         ):
             extra_names = [shop_listed_name(card)]
         targets_task = asyncio.ensure_future(self._name_targets(card))
+        codes_task = asyncio.ensure_future(self._edition_codes(card, edition)) if edition else None
         try:
             # Scryfall printed-name lookups run alongside the shop searches.
             result = await self.aggregator.search_with_status(
@@ -216,10 +223,38 @@ class CardCompareService:
                 extra_names=extra_names,
             )
             targets = await targets_task
+            codes = await codes_task if codes_task is not None else frozenset()
         finally:
             targets_task.cancel()
-        result = result if targets is None else _filter_by_name(result, targets)
+            if codes_task is not None:
+                codes_task.cancel()
+        if card is None:
+            result = _filter_offers(result, lambda o: unresolved_offer_matches(o.card_name, name))
+        elif targets is not None:
+            result = _filter_by_name(result, targets)
+        if edition:
+            result = _filter_offers(
+                result, lambda o: edition_matches(o.edition, o.set_code, edition, codes)
+            )
         return result.model_copy(update={"requested_name": name})
+
+    async def _edition_codes(self, card: CardInfo | None, edition: str) -> frozenset[str]:
+        """Set codes of the card's printings whose set is ``edition`` (by name or code).
+        Empty on failure, timeout or while Scryfall is backing off (name matching only)."""
+        if card is None or not card.name or time.monotonic() < self._scryfall_down_until:
+            return frozenset()
+        try:
+            prints = await asyncio.wait_for(self.scryfall.prints(card.name), EDITION_CODES_TIMEOUT_S)
+        except Exception as exc:
+            log.warning("scryfall prints lookup failed, matching edition by name only: %s", type(exc).__name__)
+            return frozenset()
+        wanted = edition_tokens(edition)
+        return frozenset(
+            p.set_code
+            for p in prints
+            if p.set_code
+            and (p.set_code.casefold() == edition.strip().casefold() or (wanted and edition_tokens(p.set_name) == wanted))
+        )
 
     async def resolve_card(self, name: str) -> CardInfo | None:
         """Scryfall card for a typed name: exact, else a plausible fuzzy hit.
@@ -511,13 +546,18 @@ class CardCompareService:
 
 
 def _filter_by_name(result: SearchResult, targets: list[str]) -> SearchResult:
-    """Drop offers whose name is not a target; recompute counts and overall status.
+    """Drop offers whose name is not a target; see :func:`_filter_offers`."""
+    return _filter_offers(result, lambda o: offer_matches(o.card_name, targets))
+
+
+def _filter_offers(result: SearchResult, keep: Callable[[Offer], bool]) -> SearchResult:
+    """Drop offers ``keep`` rejects; recompute counts and overall status.
 
     Per-shop ``status`` only knows success/error, so a shop emptied by the
     filter stays ``success`` with ``offer_count`` 0 (as for a shop with no
     hits). Only an overall ``success`` can degrade, to ``no_results``.
     """
-    offers = [o for o in result.offers if offer_matches(o.card_name, targets)]
+    offers = [o for o in result.offers if keep(o)]
     counts = Counter(o.shop for o in offers)
     shops = [
         s if s.status == "error" else s.model_copy(update={"offer_count": counts[s.shop]})
