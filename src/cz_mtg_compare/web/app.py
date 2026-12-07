@@ -55,6 +55,7 @@ import anyio
 import httpx
 
 from fastapi import FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 from sqlalchemy import delete, select
@@ -110,7 +111,12 @@ from .email_verification import (
 from .feedback import register_feedback_routes
 from .mailer import LoggingMailer, Mailer, mailer_from_env
 from .maintenance import maintenance_loop, run_maintenance
-from .startup_guard import check_production_config
+from .hardening import (
+    BodySizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+    validation_error_handler,
+)
+from .startup_guard import check_production_config, is_production
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
 from .oauth_config import GoogleOAuthSettings
 from .oauth_google import (
@@ -204,8 +210,21 @@ def create_app(
             and not os.environ.get("CZ_MTG_QUOTA_HASH_SECRET")
         ),
         cookie_insecure=auth_settings is None and not auth.secure,
+        quota_disabled=quota_settings is None and not quota.enabled,
     )
     billing = billing_provider if billing_provider is not None else provider_from_env(now_fn)
+    # The production guard keys off this variable; starting the ASGI app
+    # directly (uvicorn cz_mtg_compare.web.app:app) must not skip it.
+    if (
+        db_settings is None
+        and auth_settings is None
+        and not os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip()
+    ):
+        raise RuntimeError(
+            "CZ_MTG_PUBLIC_BASE_URL is not set. Set it to the public origin "
+            "(https://cardtutor.example) or, for local work, a loopback URL "
+            "(http://127.0.0.1:8080)."
+        )
     mail_cap = AddressMailCap()
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
 
@@ -253,6 +272,12 @@ def create_app(
             "lookup_card, list_shops). See issue #9 for the roadmap."
         ),
         lifespan=_lifespan,
+        # No public API docs in production.
+        **(
+            {"docs_url": None, "redoc_url": None, "openapi_url": None}
+            if is_production()
+            else {}
+        ),
     )
 
     app.state.mail_cap = mail_cap
@@ -266,6 +291,12 @@ def create_app(
         RateLimitMiddleware,
         settings=rate_limit_settings or RateLimitSettings.from_env(),
     )
+    # Outermost: oversized bodies are refused before anything reads them, and
+    # every response (413, 429, 403 included) gets the security headers.
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    app.add_exception_handler(RequestValidationError, validation_error_handler)
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
@@ -316,7 +347,11 @@ def create_app(
 
     @app.get("/v1/shops/capabilities", tags=["shops"])
     def shop_capabilities() -> list[dict[str, Any]]:
-        return svc.shop_account_capabilities()
+        # Whether the operator configured shop credentials is not public.
+        return [
+            {k: v for k, v in entry.items() if k != "credentials_configured"}
+            for entry in svc.shop_account_capabilities()
+        ]
 
     async def _resolve_for_quota(name: str) -> tuple[CardInfo | None, str]:
         """The resolved card (handed on to the service so it is resolved once)
