@@ -208,6 +208,7 @@ class MagicStoreAdapter(ShopAdapter):
             if stock_icon is not None
             else ""
         )
+        stock_exact = True
         if "semaforo_0" in stock_src:
             stock_qty = 0
         else:
@@ -223,6 +224,7 @@ class MagicStoreAdapter(ShopAdapter):
                 for marker in ("semaforo_1", "semaforo_2")
             ):
                 stock_qty = 1
+                stock_exact = False
 
         price_node = row.css_first("p.s_price")
         price_classes = (
@@ -265,10 +267,11 @@ class MagicStoreAdapter(ShopAdapter):
             condition=Condition.NM,
             language=None,
             foil="foil" in raw_name.casefold(),
-            price_czk=int(round(price_eur * eur_to_czk)),
+            price_czk=round(price_eur * eur_to_czk, 2),
             price_native=price_eur,
             currency="EUR",
             stock_qty=stock_qty,
+            stock_exact=stock_exact,
             url=urllib.parse.urljoin(BASE, href),
             shop_ref=shop_ref,
         )

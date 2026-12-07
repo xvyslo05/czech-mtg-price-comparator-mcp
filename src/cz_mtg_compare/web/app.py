@@ -527,6 +527,7 @@ def create_app(
                 shops=effective,
                 exclude_shops=payload.exclude_shops,
                 strategy=payload.strategy,
+                min_condition=payload.min_condition,
             )
 
         if not quota.enabled:
@@ -534,12 +535,12 @@ def create_app(
             return denied if denied is not None else await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
-        key, count, unique = _decklist_quota_key(payload.decklist)
+        key, pieces, unique = _decklist_quota_key(payload.decklist)
         gated = await quota.gate(
             request,
             kind="decklist",
             key=key,
-            label=f"Decklist ({count} karet)",
+            label=_decklist_label(unique, pieces),
             run=run,
             chargeable=lambda _result: True,
             shops=payload.shops,
@@ -549,11 +550,21 @@ def create_app(
         return gated if isinstance(gated, JSONResponse) else gated.result
 
     def _decklist_quota_key(decklist: str) -> tuple[str, int, int]:
-        """(quota key, entry count, distinct card count) of a decklist."""
+        """(quota key, total pieces, distinct card count) of a decklist."""
         entries = parse_decklist(decklist).entries
         lines = sorted(f"{e.quantity} {normalize_name(e.name)}" for e in entries)
         key = hashlib.sha256("\n".join(lines).encode()).hexdigest()
-        return key, len(entries), len({e.name.lower() for e in entries})
+        return key, sum(e.quantity for e in entries), len({e.name.lower() for e in entries})
+
+    def _czech_plural(n: int, one: str, few: str, many: str) -> str:
+        return f"{n} {one if n == 1 else few if 2 <= n <= 4 else many}"
+
+    def _decklist_label(cards: int, pieces: int) -> str:
+        """History label, e.g. ``Seznam: 12 karet, 60 kusů``."""
+        return (
+            f"Seznam: {_czech_plural(cards, 'karta', 'karty', 'karet')}, "
+            f"{_czech_plural(pieces, 'kus', 'kusy', 'kusů')}"
+        )
 
     def _ndjson(event: dict[str, Any]) -> bytes:
         return (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
@@ -573,8 +584,8 @@ def create_app(
         label = ""
         shops = payload.shops
         if quota.enabled:
-            key, count, unique = _decklist_quota_key(payload.decklist)
-            label = f"Decklist ({count} karet)"
+            key, pieces, unique = _decklist_quota_key(payload.decklist)
+            label = _decklist_label(unique, pieces)
             reservation = await quota.reserve(
                 request,
                 kind="decklist",
@@ -607,6 +618,7 @@ def create_app(
                     exclude_shops=payload.exclude_shops,
                     strategy=payload.strategy,
                     on_progress=on_progress,
+                    min_condition=payload.min_condition,
                 )
             )
             task.add_done_callback(lambda _t: queue.put_nowait(None))

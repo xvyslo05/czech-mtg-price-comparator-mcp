@@ -129,3 +129,12 @@ async def test_search_follows_pagination(load_fixture, adapter: UntapAdapter, mo
     offers = await adapter.search(SearchQuery(name="Lightning Bolt", in_stock_only=True))
     assert len(offers) == 1
     assert len(requested) == 2 and requested[1].endswith("&page=2")
+
+
+@pytest.mark.asyncio
+async def test_in_stock_quantity_is_not_exact(load_fixture, adapter: UntapAdapter):
+    html = load_fixture("untap_counterspell.html")
+    offers = await adapter.parse(html, SearchQuery(name="Counterspell", in_stock_only=False))
+    in_stock = [o for o in offers if o.stock_qty > 0]
+    assert in_stock
+    assert all(o.stock_exact is False for o in in_stock)

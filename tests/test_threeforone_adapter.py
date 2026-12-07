@@ -32,7 +32,7 @@ async def test_multi_condition_variants(load_fixture, adapter):
     nm = offers[0]
     assert nm.card_name == "Lightning Bolt"
     assert nm.edition == "International Edition"
-    assert nm.language == "English"
+    assert nm.language == "EN"
     assert nm.currency == "EUR"
     assert nm.price_native == 50.0  # 5000 cents
     assert nm.price_czk == 1250
@@ -75,7 +75,7 @@ async def test_single_copy_foil_title(load_fixture, adapter):
     assert o.foil
     assert o.condition is Condition.NM
     assert o.edition == "Kaladesh Inventions"
-    assert o.language == "English"
+    assert o.language == "EN"
     assert o.price_native == 200.0
 
 

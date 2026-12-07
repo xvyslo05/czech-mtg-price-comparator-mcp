@@ -98,8 +98,8 @@ async def test_price_is_pence_gbp_converted(
     )
     by_ref = {offer.shop_ref: offer for offer in offers}
 
-    assert by_ref["47592596996413"].price_czk == round(1.20 * 30.0)
-    assert by_ref["47592597029181"].price_czk == round(2.26 * 30.0)
+    assert by_ref["47592596996413"].price_czk == round(1.20 * 30.0, 2)
+    assert by_ref["47592597029181"].price_czk == round(2.26 * 30.0, 2)
 
 
 def test_suggest_maps_name_to_handles(

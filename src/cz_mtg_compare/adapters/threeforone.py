@@ -201,10 +201,11 @@ class ThreeForOneAdapter(ShopAdapter):
                     condition=normalize_condition(condition_raw),
                     language=language,
                     foil=foil,
-                    price_czk=int(round(price_eur * eur_to_czk)),
+                    price_czk=round(price_eur * eur_to_czk, 2),
                     price_native=price_eur,
                     currency="EUR",
                     stock_qty=stock_qty,
+                    stock_exact=stock_qty == 0,
                     url=f"{SHOP_BASE}/products/{handle}",
                     shop_ref=str(variant_id) if variant_id is not None else None,
                 )

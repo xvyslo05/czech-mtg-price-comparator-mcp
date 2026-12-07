@@ -14,6 +14,7 @@ from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
     normalize_condition,
     parse_price_czk,
+    is_stock_lower_bound,
     parse_stock_qty,
     strip_card_suffixes,
 )
@@ -117,7 +118,9 @@ class TolarieAdapter(ShopAdapter):
             if price_czk is None:
                 continue
             stock_node = var.css_first(".lrv__stock")
-            stock_qty = parse_stock_qty(stock_node.text(strip=True) if stock_node else "")
+            stock_text = stock_node.text(strip=True) if stock_node else ""
+            stock_qty = parse_stock_qty(stock_text)
+            stock_exact = not is_stock_lower_bound(stock_text)
             cond_node = var.css_first(".cond")
             condition = normalize_condition(cond_node.text(strip=True) if cond_node else None)
             if condition is Condition.UNKNOWN:
@@ -144,6 +147,7 @@ class TolarieAdapter(ShopAdapter):
                     foil=bool(foil),
                     price_czk=price_czk,
                     stock_qty=stock_qty,
+                    stock_exact=stock_exact,
                     url=url,
                     shop_ref=shop_ref,
                 )
@@ -170,7 +174,8 @@ class TolarieAdapter(ShopAdapter):
         clean_name, foil_from_name, condition_from_name = strip_card_suffixes(raw_name)
 
         avail_node = name_cell.css_first("div.availability")
-        stock_qty = parse_stock_qty(avail_node.text(strip=True) if avail_node else "")
+        avail_text = avail_node.text(strip=True) if avail_node else ""
+        stock_qty = parse_stock_qty(avail_text)
 
         price_text = price_cell.text(strip=True)
         price_czk = parse_price_czk(price_text)
@@ -225,6 +230,7 @@ class TolarieAdapter(ShopAdapter):
             foil=foil,
             price_czk=price_czk,
             stock_qty=stock_qty,
+            stock_exact=not is_stock_lower_bound(avail_text),
             url=url,
             shop_ref=shop_ref,
         )

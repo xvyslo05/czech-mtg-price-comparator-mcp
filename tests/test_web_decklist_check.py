@@ -197,8 +197,11 @@ async def test_quota_disabled_still_requires_verified_login(tmp_path):
 async def test_exhausted_budget_denies_only_what_the_search_would(tmp_path):
     async with env_for(tmp_path, quota=settings(free_per_day=1)) as env:
         free, _ = await env.user()
-        assert (await free.post("/v1/decklists/optimize", json={"decklist": "1 Sol Ring"})).status_code == 200
-        with respx.mock() as mock:
+        # The bulk search resolves names through Scryfall too (and caches Sol Ring).
+        with respx.mock(assert_all_called=False) as mock:
+            mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
+            assert (await free.post("/v1/decklists/optimize", json={"decklist": "1 Sol Ring"})).status_code == 200
+        with respx.mock(assert_all_called=False) as mock:
             mock.post(COLLECTION).mock(return_value=collection(["Sol Ring"]))
             same = await free.post(CHECK, json={"decklist": "1 sol ring"})
             assert same.status_code == 200

@@ -72,7 +72,7 @@ async def test_edition_and_language(load_fixture, adapter: MtgspotAdapter):
 
     assert any(offer.edition for offer in offers)
     assert any(offer.language == "EN" for offer in offers)
-    assert any(offer.language == "JP" for offer in offers)
+    assert any(offer.language == "JA" for offer in offers)
 
 
 @pytest.mark.asyncio
@@ -113,7 +113,7 @@ async def test_price_conversion_and_condition(
     )
     by_ref = {offer.shop_ref: offer for offer in offers}
 
-    assert by_ref["e134c9347d53199"].price_czk == round(8.41 * 6.0)
+    assert by_ref["e134c9347d53199"].price_czk == round(8.41 * 6.0, 2)
     assert by_ref["373295ba7300af5"].condition is Condition.GD
     assert by_ref["5f42e7445adbbbb"].condition is Condition.LP
     assert by_ref["95fe67a31997f9c"].condition is Condition.PL

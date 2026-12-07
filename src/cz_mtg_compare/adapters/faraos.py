@@ -193,7 +193,7 @@ class FaraosAdapter(ShopAdapter):
             condition=condition if condition in Condition else Condition.UNKNOWN,
             language=None,
             foil=row.get("foil") is True,
-            price_czk=int(round(price_dkk * dkk_to_czk)),
+            price_czk=round(price_dkk * dkk_to_czk, 2),
             price_native=price_dkk,
             currency="DKK",
             stock_qty=stock_qty,

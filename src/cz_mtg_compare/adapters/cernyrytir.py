@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import json
 import re
 from typing import Any
@@ -152,10 +153,10 @@ class CernyRytirAdapter(ShopAdapter):
         if price is None:
             price = item.get("priceSell")
         try:
-            price_czk = int(round(float(price)))
+            price_czk = round(float(price), 2)
         except (TypeError, ValueError):
             return None
-        if price_czk <= 0:
+        if not math.isfinite(price_czk) or price_czk <= 0:
             return None
         try:
             stock_qty = max(int(item.get("availEshopQty") or 0), 0)

@@ -153,7 +153,7 @@ class JkEntertainmentAdapter(ShopAdapter):
                         shop_ref = ref_match.group(1)
 
             language_code = id_parts[2].upper()
-            stock_qty = self._stock_qty(product_card)
+            stock_qty, stock_exact = self._stock_qty(product_card)
             if query.in_stock_only and stock_qty <= 0:
                 continue
             offers.append(
@@ -165,10 +165,11 @@ class JkEntertainmentAdapter(ShopAdapter):
                     condition=normalize_condition(id_parts[1]),
                     language=_LANGUAGES.get(language_code, language_code or None),
                     foil=id_parts[3].upper() == "FO",
-                    price_czk=int(round(price_eur * eur_to_czk)),
+                    price_czk=round(price_eur * eur_to_czk, 2),
                     price_native=price_eur,
                     currency="EUR",
                     stock_qty=stock_qty,
+                    stock_exact=stock_exact,
                     url=url,
                     shop_ref=shop_ref,
                 )
@@ -210,18 +211,19 @@ class JkEntertainmentAdapter(ShopAdapter):
         return None
 
     @staticmethod
-    def _stock_qty(product_card: Node | None) -> int:
+    def _stock_qty(product_card: Node | None) -> tuple[int, bool]:
+        """Return (quantity, exact); exact is False when 1 is assumed."""
         if product_card is None:
-            return 1
+            return 1, False
         quantity = product_card.css_first(
             "input.product-detail-quantity-input"
         )
         if quantity is None:
-            return 1
+            return 1, False
         try:
-            return max(0, int(quantity.attributes.get("max") or ""))
+            return max(0, int(quantity.attributes.get("max") or "")), True
         except (TypeError, ValueError):
-            return 1
+            return 1, False
 
     @staticmethod
     def _decode_data_layer(raw: str) -> Any:

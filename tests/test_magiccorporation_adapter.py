@@ -60,7 +60,7 @@ async def test_foil_detection_and_price(
     nonfoil = [offer for offer in offers if not offer.foil]
 
     assert foil.shop_ref == "18189:vo_foil"
-    assert foil.price_czk == round(29.90 * 25.0)
+    assert foil.price_czk == round(29.90 * 25.0, 2)
     assert all(foil.price_czk > offer.price_czk for offer in nonfoil)
 
 

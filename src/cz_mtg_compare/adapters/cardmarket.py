@@ -198,7 +198,7 @@ class CardmarketAdapter(ShopAdapter):
             price_eur = self._extract_price_eur(product)
             if price_eur is None:
                 continue
-            price_czk = int(round(price_eur * rate))
+            price_czk = round(price_eur * rate, 2)
 
             url = (
                 product.get("website")
@@ -218,6 +218,7 @@ class CardmarketAdapter(ShopAdapter):
                     price_czk=price_czk,
                     price_native=price_eur,
                     currency="EUR",
+                    stock_exact=False,
                     stock_qty=1,  # priceGuide implies sellers exist; specific stock not exposed
                     url=url,
                 )
@@ -235,10 +236,11 @@ class CardmarketAdapter(ShopAdapter):
                         condition=Condition.UNKNOWN,
                         language=None,
                         foil=True,
-                        price_czk=int(round(foil_price * rate)),
+                        price_czk=round(foil_price * rate, 2),
                         price_native=foil_price,
                         currency="EUR",
                         stock_qty=1,
+                        stock_exact=False,
                         url=url,
                     )
                 )

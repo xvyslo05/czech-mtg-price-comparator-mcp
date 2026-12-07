@@ -90,4 +90,4 @@ async def test_lrow_layout_2026_11(load_fixture, adapter: TolarieAdapter):
     assert all(o.stock_qty > 0 and o.price_czk > 0 for o in in_stock)
     assert any(o.foil for o in in_stock)
     assert {o.shop_ref for o in in_stock} == {"63411", "64800", "63733"}
-    assert all(o.language == "Anglicky" and o.edition for o in in_stock)
+    assert all(o.language == "EN" and o.edition for o in in_stock)

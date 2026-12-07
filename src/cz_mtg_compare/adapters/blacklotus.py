@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import urllib.parse
 from html import unescape
@@ -11,7 +12,12 @@ from selectolax.parser import HTMLParser, Node
 from ..credentials import CredentialError, credentials_for
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
-from ..normalize import normalize_condition, parse_stock_qty
+from ..normalize import (
+    is_stock_lower_bound,
+    normalize_condition,
+    normalize_edition,
+    parse_stock_qty,
+)
 from .base import ShopAdapter
 
 BASE = "https://www.blacklotus.cz"
@@ -24,6 +30,20 @@ _ALT_RE = re.compile(
     r"\(\s*Foil\s+(ANO|NE)\s*,\s*Stav\s+([^)]+?)\s*\)", re.IGNORECASE
 )
 _EDITION_RE = re.compile(r"z\s+edice\s+(.+?)\s*[.\n]", re.IGNORECASE)
+# Short descriptions of other games name the game: "Kusová karta z karetní hry
+# Flesh and Blood z edice Dynasty." or "Kusová karta Disney Lorcana z edice ...".
+# MTG items either omit it ("Kusová karta z edice ...") or say "Magic: ...".
+_GAME_RE = re.compile(
+    r"z\s+karetní\s+hry\s+(.+?)(?:\s+z\s+edice|\s*[.\n]|$)", re.IGNORECASE
+)
+_GAME_NAMED_RE = re.compile(
+    r"^\s*Kusová\s+karta\s+(?!z\s)(.+?)\s+z\s+edice", re.IGNORECASE
+)
+# Live MTG SKUs start with a year ("201604040", "2024DSC113"); other games use
+# prefixes such as PKM, LOR, SWU or set codes like DYN196L.
+_MTG_SKU_RE = re.compile(r"^(?:19|20)\d{2}")
+# Detail pages carry a gtag item with "item_category":"Magic: The Gathering".
+_DETAIL_CATEGORY_RE = re.compile(r'"item_category"\s*:\s*"([^"]+)"')
 # On the product detail page, Shoptet emits a gtag view_item event whose
 # `variant` field encodes the same data: "Foil: ANO|NE, Stav: <condition>".
 _DETAIL_VARIANT_RE = re.compile(
@@ -33,6 +53,11 @@ _DETAIL_VARIANT_RE = re.compile(
 _DETAIL_META_DESC_RE = re.compile(
     r'<meta\s+name="description"\s+content="([^"]+)"', re.IGNORECASE
 )
+
+
+def _is_mtg_category(html: str) -> bool:
+    category = _DETAIL_CATEGORY_RE.search(html)
+    return category is not None and category.group(1).strip().casefold().startswith("magic")
 
 
 class BlackLotusAdapter(ShopAdapter):
@@ -57,41 +82,68 @@ class BlackLotusAdapter(ShopAdapter):
         async with host_slot("blacklotus.cz"):
             resp = await client.get(url)
         resp.raise_for_status()
-        offers = self._parse(resp.text, query)
+        flagged = self._parse_flagged(resp.text, query)
+        offers = [o for o, _ in flagged]
+        unverified = [o for o, check in flagged if check]
         if self._enrich_detail:
-            await self._enrich_offers(offers)
+            await self._enrich_offers(offers, unverified)
+        else:
+            offers = [o for o in offers if not any(o is u for u in unverified)]
         return offers
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
         return self._parse(html, query)
 
-    async def _enrich_offers(self, offers: list[Offer]) -> None:
+    async def _enrich_offers(
+        self, offers: list[Offer], unverified: list[Offer] | None = None
+    ) -> None:
         """Follow detail URLs for offers where the listing didn't expose condition.
 
         The detail page carries a gtag view_item event with the exact variant
         ("Foil: ANO/NE, Stav: <cond>") plus the edition in the meta description.
+        Offers in `unverified` (no game in the listing, SKU not MTG-like) are kept
+        only when the detail page confirms an MTG `item_category`.
         """
+        unverified = unverified or []
         targets = [
             o for o in offers
-            if o.condition is Condition.UNKNOWN or o.edition is None
+            if o.condition is Condition.UNKNOWN
+            or o.edition is None
+            or any(o is u for u in unverified)
         ]
         if not targets:
             return
         client = await get_client()
+
+        non_mtg: list[Offer] = []
+        confirmed: list[Offer] = []
 
         async def fetch_one(offer: Offer) -> None:
             try:
                 async with host_slot("blacklotus.cz"):
                     resp = await client.get(offer.url)
                 resp.raise_for_status()
-                self._apply_detail(offer, resp.text)
+                if not self._apply_detail(offer, resp.text):
+                    non_mtg.append(offer)
+                elif _is_mtg_category(resp.text):
+                    confirmed.append(offer)
             except Exception:  # noqa: BLE001 — enrichment is best-effort
                 return
 
         await asyncio.gather(*(fetch_one(o) for o in targets))
+        # Unverified items that failed to fetch or lack an MTG category look non-MTG by SKU.
+        non_mtg.extend(
+            u for u in unverified if not any(u is c for c in confirmed)
+        )
+        if non_mtg:
+            offers[:] = [o for o in offers if not any(o is n for n in non_mtg)]
 
     @staticmethod
-    def _apply_detail(offer: Offer, html: str) -> None:
+    def _apply_detail(offer: Offer, html: str) -> bool:
+        """Fill missing fields from the detail page. Returns False for non-MTG items."""
+        category = _DETAIL_CATEGORY_RE.search(html)
+        if category and not category.group(1).strip().casefold().startswith("magic"):
+            return False
         m = _DETAIL_VARIANT_RE.search(html)
         if m:
             if offer.condition is Condition.UNKNOWN:
@@ -104,15 +156,24 @@ class BlackLotusAdapter(ShopAdapter):
             if md:
                 em = _EDITION_RE.search(unescape(md.group(1)))
                 if em:
-                    offer.edition = " ".join(em.group(1).split())
+                    offer.edition = normalize_edition(em.group(1))
+        return True
 
     def _parse(self, html: str, query: SearchQuery) -> list[Offer]:
+        # Offline parse cannot verify items whose game is unknown, so they are dropped.
+        return [o for o, check in self._parse_flagged(html, query) if not check]
+
+    def _parse_flagged(self, html: str, query: SearchQuery) -> list[tuple[Offer, bool]]:
+        """Parse listings; the flag marks offers needing a detail-page MTG check."""
         tree = HTMLParser(html)
-        offers: list[Offer] = []
+        offers: list[tuple[Offer, bool]] = []
         wanted = query.name.lower()
         edition_filter = (query.edition or "").lower().strip() or None
 
         for product in tree.css('div.product div.p[data-micro="product"]'):
+            game = self._listing_game(product)
+            if game == "other":
+                continue
             offer = self._parse_product(product)
             if offer is None:
                 continue
@@ -124,8 +185,23 @@ class BlackLotusAdapter(ShopAdapter):
                 continue
             if query.in_stock_only and offer.stock_qty <= 0:
                 continue
-            offers.append(offer)
+            sku_node = product.css_first('[data-micro="sku"]')
+            sku = sku_node.text(strip=True) if sku_node is not None else ""
+            needs_check = game is None and bool(sku) and not _MTG_SKU_RE.match(sku)
+            offers.append((offer, needs_check))
         return offers
+
+    @staticmethod
+    def _listing_game(product: Node) -> str | None:
+        """'other' when the description names a non-MTG game, 'mtg' for Magic, else None."""
+        desc_node = product.css_first('[data-micro="description"]')
+        if desc_node is None:
+            return None
+        desc = unescape(desc_node.text(strip=True))
+        m = _GAME_RE.search(desc) or _GAME_NAMED_RE.search(desc)
+        if m is None:
+            return None
+        return "mtg" if m.group(1).strip().casefold().startswith("magic") else "other"
 
     def _parse_product(self, product: Node) -> Offer | None:
         # Name
@@ -139,12 +215,12 @@ class BlackLotusAdapter(ShopAdapter):
         # Price (schema.org microdata; dot decimal)
         offer_node = product.css_first('[data-micro="offer"]')
         price_attr = (offer_node.attributes.get("data-micro-price") if offer_node else None) or ""
-        price_czk: int | None
+        price_czk: float | None
         try:
-            price_czk = int(round(float(price_attr))) if price_attr else None
+            price_czk = round(float(price_attr), 2) if price_attr else None
         except ValueError:
             price_czk = None
-        if price_czk is None:
+        if price_czk is None or not math.isfinite(price_czk):
             return None
 
         # Availability — Shoptet exposes both schema.org and a stock-amount text
@@ -156,9 +232,12 @@ class BlackLotusAdapter(ShopAdapter):
         amount_node = product.css_first("span.availability-amount")
         amount_text = unescape(amount_node.text(strip=True)) if amount_node else ""
         stock_qty = parse_stock_qty(amount_text)
+        # ">4 ks" is a lower bound, not an exact count.
+        stock_exact = not is_stock_lower_bound(amount_text)
         if stock_qty == 0 and in_stock_schema:
             # Stock amount missing but schema says it's in stock — assume 1.
             stock_qty = 1
+            stock_exact = False
         if stock_qty > 0 and not in_stock_schema:
             # Conflicting; trust the schema.org marker.
             stock_qty = 0
@@ -211,6 +290,7 @@ class BlackLotusAdapter(ShopAdapter):
             foil=foil,
             price_czk=price_czk,
             stock_qty=stock_qty,
+            stock_exact=stock_exact,
             url=url,
             shop_ref=shop_ref,
         )

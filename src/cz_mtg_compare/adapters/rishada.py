@@ -14,6 +14,7 @@ from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
     normalize_condition,
     parse_price_czk,
+    is_stock_lower_bound,
     parse_stock_qty,
     strip_card_suffixes,
 )
@@ -136,7 +137,7 @@ class RishadaAdapter(ShopAdapter):
             condition = Condition.NM  # Rishada displays Near Mint by default.
 
         # Price cell — first cell containing 'Kč'.
-        price_czk: int | None = None
+        price_czk: float | None = None
         for cell in cells:
             text = unescape(cell.text(strip=True))
             if "Kč" in text or "CZK" in text.upper():
@@ -148,6 +149,7 @@ class RishadaAdapter(ShopAdapter):
 
         # Stock cell — the cell after the price typically holds an integer stock count.
         stock_qty = 0
+        stock_exact = True
         for i, cell in enumerate(cells):
             text = unescape(cell.text(strip=True))
             if "Kč" in text and i + 1 < len(cells):
@@ -155,6 +157,8 @@ class RishadaAdapter(ShopAdapter):
                 stock_qty = parse_stock_qty(stock_text + " ks") if stock_text.isdigit() else parse_stock_qty(stock_text)
                 if stock_text.isdigit():
                     stock_qty = int(stock_text)
+                else:
+                    stock_exact = not is_stock_lower_bound(stock_text)
                 break
 
         # Cart cardid lives in ``<input type="hidden" name="cardid" value="...">``
@@ -177,6 +181,7 @@ class RishadaAdapter(ShopAdapter):
             foil=foil_from_name,
             price_czk=price_czk,
             stock_qty=stock_qty,
+            stock_exact=stock_exact,
             url=url,
             shop_ref=shop_ref,
         )
@@ -372,8 +377,8 @@ class RishadaAdapter(ShopAdapter):
             while row is not None and row.tag != "tr":
                 row = row.parent
             name = None
-            price_czk: int | None = None
-            line_total_czk: int | None = None
+            price_czk: float | None = None
+            line_total_czk: float | None = None
             if row is not None:
                 cells = row.css("td")
                 if cells:

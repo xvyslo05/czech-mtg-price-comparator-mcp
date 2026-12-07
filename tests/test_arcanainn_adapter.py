@@ -34,7 +34,7 @@ async def test_parses_plasma_bolt_foil_and_normal(load_fixture, adapter):
     assert normal.condition is Condition.NM
     assert normal.currency == "RON"
     assert normal.price_native == 2.49
-    assert normal.price_czk == round(2.49 * 5.0)
+    assert normal.price_czk == round(2.49 * 5.0, 2)
     assert normal.stock_qty == 1
     assert normal.url == "https://arcanainn.ro/products/plasma-bolt-152"
     assert by_foil[True].url == "https://arcanainn.ro/products/plasma-bolt-152-foil"
