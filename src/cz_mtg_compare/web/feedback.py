@@ -5,11 +5,12 @@ a GitHub failure never fails the request."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import FastAPI, Request
@@ -20,6 +21,8 @@ from starlette.background import BackgroundTask
 
 from ..db.models import Feedback
 from ..http_client import get_client
+from .client_ip import client_ip
+from .quota import DailyCounter, canonical_ip, positive_int_env
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +38,7 @@ MAX_ISSUES_PER_DAY = 20
 class FeedbackSettings:
     github_token: str | None = None
     github_repo: str | None = None
+    per_sender_per_day: int = 5
 
     def __post_init__(self) -> None:
         if self.github_repo is not None and not REPO_PATTERN.fullmatch(self.github_repo):
@@ -48,7 +52,11 @@ class FeedbackSettings:
     def from_env(cls) -> FeedbackSettings:
         token = (os.environ.get("CZ_MTG_FEEDBACK_GITHUB_TOKEN") or "").strip() or None
         repo = (os.environ.get("CZ_MTG_FEEDBACK_GITHUB_REPO") or "").strip() or None
-        return cls(github_token=token, github_repo=repo)
+        return cls(
+            github_token=token,
+            github_repo=repo,
+            per_sender_per_day=positive_int_env("CZ_MTG_FEEDBACK_PER_SENDER_PER_DAY", 5),
+        )
 
 
 class FeedbackRequest(BaseModel):
@@ -129,9 +137,13 @@ def register_feedback_routes(
     app: FastAPI,
     settings: FeedbackSettings | None = None,
     clock: Callable[[], datetime] | None = None,
+    sender_subject: Callable[[Request], str] | None = None,
 ) -> None:
     cfg = settings or FeedbackSettings.from_env()
     now_fn = clock or (lambda: datetime.now(timezone.utc))
+    # Per sender (user id, else the address subject); in memory, reset on restart.
+    sender_counter = DailyCounter()
+    ip_subject = sender_subject or (lambda r: f"ip:{canonical_ip(client_ip(r))}")
 
     @app.post("/v1/feedback", status_code=201, tags=["feedback"])
     async def submit_feedback(body: FeedbackRequest, request: Request) -> JSONResponse:
@@ -141,6 +153,14 @@ def register_feedback_routes(
         user_id = session.user_id if session is not None else None
         now = now_fn()
         day_start = datetime.combine(now.astimezone(timezone.utc).date(), time.min, timezone.utc)
+        sender = f"user:{user_id}" if user_id is not None else ip_subject(request)
+        if not sender_counter.hit(sender, day_start.date(), cfg.per_sender_per_day):
+            retry = max(1, math.ceil((day_start + timedelta(days=1) - now).total_seconds()))
+            return JSONResponse(
+                {"detail": "too many feedback messages today"},
+                status_code=429,
+                headers={"Retry-After": str(retry)},
+            )
         async with request.app.state.session_factory() as db:
             today = (
                 await db.execute(

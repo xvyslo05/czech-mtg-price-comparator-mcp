@@ -34,6 +34,7 @@ from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.oauth_config import GoogleOAuthSettings
 from cz_mtg_compare.web.oauth_google import GoogleUserInfo, OAuthExchangeError
+from cz_mtg_compare.web.sessions import hash_session_id
 
 
 class _RecordingGoogleOAuthClient:
@@ -588,9 +589,10 @@ def test_takeover_removes_foreign_google_identity_and_sessions(app_factory):
         conn.execute(
             sqlalchemy.text(
                 "INSERT INTO sessions (id, user_id, csrf_token, created_at, last_seen_at, expires_at) "
-                "VALUES ('old-session', :u, 'c', :n, :n, :e)"
+                "VALUES (:sid, :u, 'c', :n, :n, :e)"
             ),
-            {"u": user_id, "n": now, "e": now + timedelta(hours=1)},
+            {"sid": hash_session_id("old-session"), "u": user_id, "n": now,
+             "e": now + timedelta(hours=1)},
         )
     with TestClient(app) as old:
         old.cookies.set(auth.session_cookie, "old-session")
@@ -607,7 +609,7 @@ def test_takeover_removes_foreign_google_identity_and_sessions(app_factory):
     assert ids == ["goog-owner"]
 
 
-def test_linking_a_verified_account_keeps_password_and_sessions(app_factory):
+def test_linking_a_verified_account_clears_password_and_sessions(app_factory):
     stub = _RecordingGoogleOAuthClient(
         info=GoogleUserInfo(
             provider_user_id="goog-v", email="verified@example.com", email_verified=True
@@ -628,14 +630,16 @@ def test_linking_a_verified_account_keeps_password_and_sessions(app_factory):
         client, r = _google_signin(app, stub)
         assert r.status_code == 302
         assert _row_count(sync_url, "oauth_identities") == 1
-        # The password account keeps its other session and its password.
-        assert web.get("/v1/auth/whoami").json()["authenticated"] is True
+        # A password registered for this address does not survive the owner's
+        # Google login: password cleared, other sessions revoked.
+        assert web.get("/v1/auth/whoami").json()["authenticated"] is False
+        assert _row_count(sync_url, "sessions") == 1  # only the Google login's own
         with TestClient(app) as fresh:
             r = fresh.post(
                 "/v1/auth/login",
                 json={"email": "verified@example.com", "password": "longpassword"},
             )
-            assert r.status_code == 200
+            assert r.status_code == 401
 
 
 def test_callback_rejects_link_when_google_not_verified(app_factory):

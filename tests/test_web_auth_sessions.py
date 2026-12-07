@@ -67,6 +67,7 @@ def _insert_user_and_session(sync_url: str, *, user_id: str | None = None) -> di
     """Synchronously bootstrap a session row + return cookie values that
     the test can hand to the TestClient. Bypasses the HTTP layer so a
     test can prove the middleware reads a pre-existing cookie."""
+    import hashlib
     import secrets
     from datetime import datetime, timezone
 
@@ -90,7 +91,7 @@ def _insert_user_and_session(sync_url: str, *, user_id: str | None = None) -> di
                 "INSERT INTO sessions (id, user_id, csrf_token, created_at, last_seen_at, expires_at) "
                 "VALUES (:sid, :uid, :csrf, :now, :now, :exp)"
             ),
-            {"sid": sid, "uid": user_id, "csrf": csrf, "now": now, "exp": expires},
+            {"sid": hashlib.sha256(sid.encode()).hexdigest(), "uid": user_id, "csrf": csrf, "now": now, "exp": expires},
         )
     eng.dispose()
     return {"sid": sid, "csrf": csrf}

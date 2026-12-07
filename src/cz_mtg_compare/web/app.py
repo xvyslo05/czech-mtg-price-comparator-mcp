@@ -48,7 +48,8 @@ import logging
 import os
 import secrets
 from collections.abc import Callable
-from datetime import datetime, timezone
+import math
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlsplit
 
 import anyio
@@ -108,7 +109,7 @@ from .email_verification import (
     send_verification_email,
 )
 from .feedback import register_feedback_routes
-from .mailer import LoggingMailer, Mailer, mailer_from_env
+from .mailer import LoggingMailer, MailBudget, Mailer, mailer_from_env
 from .maintenance import maintenance_loop, run_maintenance
 from .startup_guard import check_production_config
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
@@ -126,8 +127,16 @@ from .password_reset import (
     has_recent_token,
     invalidate_user_tokens,
     issue_reset_token,
+    reset_limit_reached,
 )
-from .quota import QuotaService, QuotaSettings, card_key, register_quota_routes
+from .quota import (
+    DailyCounter,
+    QuotaService,
+    QuotaSettings,
+    card_key,
+    positive_int_env,
+    register_quota_routes,
+)
 from .rate_limit import RateLimitMiddleware, RateLimitSettings
 from .schemas import (
     AutocompleteResponse,
@@ -207,7 +216,15 @@ def create_app(
     )
     billing = billing_provider if billing_provider is not None else provider_from_env(now_fn)
     mail_cap = AddressMailCap()
+    mail_budget = MailBudget.from_env(now_fn)
+    signup_counter = DailyCounter()
+    signup_per_ip = positive_int_env("CZ_MTG_SIGNUP_PER_IP_PER_DAY", 5)
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
+
+    def _cookie_value(request: Request, session: Any) -> str:
+        """The cookie value of a session: freshly created ones carry it; an
+        existing one is keyed by its hash in the DB, so echo the request's cookie."""
+        return getattr(session, "raw_id", None) or request.cookies[auth.session_cookie]
 
     async def _drop_caller_session(request: Request, db: Any) -> None:
         """Delete the caller's existing session row (if any) so a new
@@ -566,6 +583,7 @@ def create_app(
             shops=payload.shops,
             empty_means_all=True,  # the optimizer treats [] as all shops
             cards=unique,
+            exclusive=True,
         )
         return gated if isinstance(gated, JSONResponse) else gated.result
 
@@ -601,6 +619,7 @@ def create_app(
         # error event after the headers are sent.
         _, unique_entries = unique_decklist_entries(payload.decklist)
         reservation = None
+        run_token: int | None = None
         label = ""
         shops = payload.shops
         if quota.enabled:
@@ -613,9 +632,13 @@ def create_app(
                 shops=payload.shops,
                 empty_means_all=True,
                 cards=unique,
+                attempt=True,
             )
             if isinstance(reservation, JSONResponse):
                 return reservation
+            run_token = quota.acquire_run(reservation.caller)
+            if run_token is None:
+                return quota.running_response()
             shops = reservation.effective_shops
         elif (denied := await quota.deny_bulk(request)) is not None:
             return denied
@@ -696,6 +719,8 @@ def create_app(
                             await quota._refund(request, usage_id)
                     raise
             finally:
+                if run_token is not None:
+                    quota.release_run(reservation.caller, run_token)
                 # Client gone (or generator closed): stop the in-flight shop searches.
                 if not task.done():
                     task.cancel()
@@ -728,8 +753,9 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=_cookie_value(request, session),
                 csrf_token=session.csrf_token,
+                anonymous=session.user_id is None,
             )
             return response
 
@@ -807,6 +833,25 @@ def create_app(
         email = payload.email.lower()
         factory = request.app.state.session_factory
 
+        now_utc = now_fn().astimezone(timezone.utc)
+        signup_day = now_utc.date()
+        signup_subject = quota.ip_subject(request)
+        if signup_counter.used(signup_subject, signup_day) >= signup_per_ip:
+            retry = max(1, math.ceil(
+                (datetime.combine(signup_day + timedelta(days=1), time.min, timezone.utc) - now_utc)
+                .total_seconds()
+            ))
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "too many signups"},
+                headers={"Retry-After": str(retry)},
+            )
+        if not mail_budget.available():
+            log.warning("daily mail budget exhausted; signup refused")
+            return JSONResponse(
+                status_code=503, content={"detail": "signup temporarily unavailable"}
+            )
+
         async with factory() as db:
             existing = await db.execute(select(User).where(User.email == email))
             if existing.scalar_one_or_none() is not None:
@@ -826,13 +871,14 @@ def create_app(
             session = await create_session(db, auth, user_id=user.id)
             raw_token = await issue_token(db, user)
             await db.commit()
+            signup_counter.hit(signup_subject, signup_day, signup_per_ip)
 
             # Send AFTER commit so a delivery error doesn't leave the
             # user with no DB row but a delivered email pointing at a
             # ghost. Mailer failures are caught below — signup still
             # succeeds; the user can request a resend from settings. Over the
             # per-address cap (account delete + re-register loops) no mail goes.
-            if mail_cap.allow(user.email):
+            if mail_cap.allow(user.email) and mail_budget.spend():
                 try:
                     await send_verification_email(
                         mailer_instance,
@@ -851,7 +897,7 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=session.raw_id,
                 csrf_token=session.csrf_token,
             )
             return response
@@ -906,7 +952,7 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=session.raw_id,
                 csrf_token=session.csrf_token,
             )
             return response
@@ -938,6 +984,9 @@ def create_app(
             if not await may_send_verification(db, user) or not mail_cap.allow(
                 user.email, cooldown=RESEND_COOLDOWN.total_seconds()
             ):
+                return JSONResponse(status_code=202, content={"sent": True})
+            if not mail_budget.spend():
+                log.warning("daily mail budget exhausted; verification mail not sent")
                 return JSONResponse(status_code=202, content={"sent": True})
 
             raw_token = await issue_token(db, user)
@@ -1006,14 +1055,16 @@ def create_app(
                     session = await create_session(db, auth, user_id=None)
             session.oauth_state = state_token
             await db.commit()
-            session_id = session.id
+            session_id = _cookie_value(request, session)
             csrf_token = session.csrf_token
 
         auth_url = google_client.authorization_url(
             state=state_token, redirect_uri=google_settings.redirect_uri
         )
         response = RedirectResponse(url=auth_url, status_code=302)
-        attach_cookies(response, auth, session_id=session_id, csrf_token=csrf_token)
+        attach_cookies(
+            response, auth, session_id=session_id, csrf_token=csrf_token, anonymous=True
+        )
         return response
 
     @app.get("/v1/auth/oauth/google/callback", tags=["auth"])
@@ -1107,10 +1158,12 @@ def create_app(
                     )
                     db.add(user)
                     await db.flush()
-                elif not user.email_verified:
-                    # The address was registered but never verified: whoever
-                    # did that may not own it. Drop their password, sessions
-                    # and outstanding tokens before the real owner takes over.
+                elif user.password_hash is not None or not user.email_verified:
+                    # The address was registered with a password (verified or
+                    # not): whoever did that may not own it, and a squatter's
+                    # password must not survive the real owner's Google login.
+                    # Drop the password, sessions and outstanding tokens
+                    # before the real owner takes over.
                     user.email_verified = True
                     user.password_hash = None
                     await db.execute(delete(Session).where(Session.user_id == user.id))
@@ -1140,7 +1193,7 @@ def create_app(
             new_session = await create_session(db, auth, user_id=user.id)
             await db.commit()
 
-            session_id = new_session.id
+            session_id = new_session.raw_id
             csrf_token = new_session.csrf_token
 
         response = RedirectResponse(url=f"{public_base_url}/", status_code=302)
@@ -1159,7 +1212,14 @@ def create_app(
         async with request.app.state.session_factory() as db:
             result = await db.execute(select(User).where(User.email == email))
             user = result.scalar_one_or_none()
-            if user is not None and not await has_recent_token(db, user):
+            if (
+                user is not None
+                and not await has_recent_token(db, user)
+                and not await reset_limit_reached(db, user)
+            ):
+                if not mail_budget.spend():
+                    log.warning("daily mail budget exhausted; password reset mail not sent")
+                    return JSONResponse(status_code=202, content={"sent": True})
                 raw_token = await issue_reset_token(db, user)
                 await db.commit()
                 task = BackgroundTask(_send_reset_email_quietly, user.email, raw_token)
@@ -1279,7 +1339,7 @@ def create_app(
         return response
 
     register_quota_routes(app, quota)
-    register_feedback_routes(app, clock=now_fn)
+    register_feedback_routes(app, clock=now_fn, sender_subject=quota.ip_subject)
     register_billing_routes(
         app, provider=billing, quota_settings=quota.settings, clock=now_fn
     )

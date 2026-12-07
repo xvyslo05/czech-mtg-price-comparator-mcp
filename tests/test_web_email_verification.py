@@ -55,7 +55,9 @@ _CAP_CLOCK = [0.0]
 
 
 @pytest.fixture
-def app_and_mailer(tmp_path):
+def app_and_mailer(tmp_path, monkeypatch):
+    # The per-address cap is under test here, not the per-IP signup cap.
+    monkeypatch.setenv("CZ_MTG_SIGNUP_PER_IP_PER_DAY", "1000")
     db_path = tmp_path / "email_verify.sqlite"
     async_url = f"sqlite+aiosqlite:///{db_path}"
     sync_url = f"sqlite:///{db_path}"

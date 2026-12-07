@@ -18,6 +18,7 @@ from cz_mtg_compare.db.models import (
     Session,
     User,
 )
+from cz_mtg_compare.web.sessions import hash_session_id
 from cz_mtg_compare.web import app as app_module
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
@@ -287,9 +288,11 @@ def test_change_without_password_409(env):
         uid = conn.execute(sqlalchemy.select(User.id)).scalar_one()
         s = sqlalchemy.orm.Session(bind=conn)
         sess = Session.new(user_id=uid, ttl=timedelta(hours=1))
+        sid = "raw-cookie-value-" + uid
+        sess.id = hash_session_id(sid)
         s.add(sess)
         s.flush()
-        sid, csrf = sess.id, sess.csrf_token
+        csrf = sess.csrf_token
     with TestClient(app) as c:
         c.cookies.set("cz_session", sid)
         c.cookies.set("cz_csrf", csrf)
@@ -380,12 +383,12 @@ def test_login_deletes_anonymous_session(env):
         _signup(c, email="seed@example.com")
     with TestClient(app) as c:
         c.get("/v1/auth/csrf")
-        anon_id = c.cookies.get("cz_session")
+        anon_id = hash_session_id(c.cookies.get("cz_session"))
         assert _count(engine, Session, id=anon_id) == 1
         r = c.post("/v1/auth/login", json={"email": "seed@example.com", "password": PASSWORD},
                    headers={"X-CSRF-Token": c.cookies.get("cz_csrf")})
         assert r.status_code == 200
-        assert c.cookies.get("cz_session") != anon_id
+        assert hash_session_id(c.cookies.get("cz_session")) != anon_id
         assert _count(engine, Session, id=anon_id) == 0
 
 
@@ -393,11 +396,11 @@ def test_signup_deletes_anonymous_session(env):
     app, engine, _ = env
     with TestClient(app) as c:
         c.get("/v1/auth/csrf")
-        anon_id = c.cookies.get("cz_session")
+        anon_id = hash_session_id(c.cookies.get("cz_session"))
         _signup_resp = c.post("/v1/auth/signup", json={"email": "n@example.com", "password": PASSWORD},
                               headers={"X-CSRF-Token": c.cookies.get("cz_csrf")})
         assert _signup_resp.status_code == 201
-        assert c.cookies.get("cz_session") != anon_id
+        assert hash_session_id(c.cookies.get("cz_session")) != anon_id
         assert _count(engine, Session, id=anon_id) == 0
 
 
@@ -407,7 +410,7 @@ def test_failed_login_and_duplicate_signup_keep_anonymous_session(env):
         _signup(c, email="seed@example.com")
     with TestClient(app) as c:
         c.get("/v1/auth/csrf")
-        anon_id = c.cookies.get("cz_session")
+        anon_id = hash_session_id(c.cookies.get("cz_session"))
         h = {"X-CSRF-Token": c.cookies.get("cz_csrf")}
         assert c.post("/v1/auth/login", json={"email": "seed@example.com", "password": "wrongwrong"}, headers=h).status_code == 401
         assert c.post("/v1/auth/signup", json={"email": "seed@example.com", "password": PASSWORD}, headers=h).status_code == 409
@@ -466,9 +469,11 @@ def test_delete_google_only_account_needs_no_password(env):
     with engine.begin() as conn:
         s = sqlalchemy.orm.Session(bind=conn)
         sess = Session.new(user_id=uid, ttl=timedelta(hours=1))
+        sid = "raw-cookie-value-" + uid
+        sess.id = hash_session_id(sid)
         s.add(sess)
         s.flush()
-        sid, csrf = sess.id, sess.csrf_token
+        csrf = sess.csrf_token
     with TestClient(app) as c:
         c.cookies.set("cz_session", sid)
         c.cookies.set("cz_csrf", csrf)

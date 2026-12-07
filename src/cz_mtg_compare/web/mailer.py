@@ -15,6 +15,8 @@ import logging
 import os
 import smtplib
 import ssl
+from collections.abc import Callable
+from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -48,6 +50,44 @@ class LoggingMailer:
 
     async def send_password_reset_email(self, *, to: str, reset_url: str) -> None:
         log.info("password reset email: to=%s url=%s", to, reset_url)
+
+
+class MailBudget:
+    """Process-wide daily budget for verification and password-reset mails
+    (UTC day). In memory: resets on restart and is per worker process."""
+
+    def __init__(self, limit: int = 500, clock: Callable[[], datetime] | None = None) -> None:
+        self.limit = limit
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._day: date | None = None
+        self._spent = 0
+
+    @classmethod
+    def from_env(cls, clock: Callable[[], datetime] | None = None) -> MailBudget:
+        raw = os.environ.get("CZ_MTG_MAIL_DAILY_BUDGET")
+        try:
+            limit = int(raw) if raw is not None else 500
+            if limit < 1:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("CZ_MTG_MAIL_DAILY_BUDGET must be a positive integer") from exc
+        return cls(limit, clock)
+
+    def _roll(self) -> None:
+        today = self.clock().astimezone(timezone.utc).date()
+        if self._day != today:
+            self._day, self._spent = today, 0
+
+    def available(self) -> bool:
+        self._roll()
+        return self._spent < self.limit
+
+    def spend(self) -> bool:
+        """Take one mail from today's budget; False when it is exhausted."""
+        if not self.available():
+            return False
+        self._spent += 1
+        return True
 
 
 _SECURITY_MODES = ("starttls", "ssl", "none")

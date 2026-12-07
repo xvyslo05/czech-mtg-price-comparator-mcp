@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -56,7 +56,8 @@ class RateLimitMiddleware:
         self.app = app
         self.settings = settings or RateLimitSettings.from_env()
         self.clock = clock
-        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        # Least recently used first: the oldest key is evicted when the table is full.
+        self._buckets: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
 
     def _classify(self, method: str, path: str) -> tuple[str, int] | None:
         # Match whole route paths, including optional trailing slashes, so
@@ -107,16 +108,16 @@ class RateLimitMiddleware:
         bucket = self._buckets.get(key)
         if bucket is None:
             if len(self._buckets) >= self.settings.max_keys:
-                # Remove expired keys first. If all are active, reject the new
-                # key rather than evicting a live bucket and resetting a quota.
+                # Remove expired keys first, then evict the least recently
+                # used one: a flood of new keys must not lock out new clients.
                 expired = [k for k, v in self._buckets.items() if v[-1] <= now - 60]
                 for old_key in expired:
                     del self._buckets[old_key]
-                if len(self._buckets) >= self.settings.max_keys:
-                    retry = max(1, math.ceil(min(v[-1] for v in self._buckets.values()) + 60 - now))
-                    await self._reject(scope, receive, send, retry)
-                    return
+                while len(self._buckets) >= self.settings.max_keys:
+                    self._buckets.popitem(last=False)
             bucket = self._buckets[key] = deque()
+        else:
+            self._buckets.move_to_end(key)
         while bucket and bucket[0] <= now - 60:
             bucket.popleft()
         if len(bucket) >= limit:

@@ -31,7 +31,7 @@ from cz_mtg_compare.web.quota import QuotaService, QuotaSettings
 
 from ._web_env import Env
 from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
-from cz_mtg_compare.web.sessions import load_session
+from cz_mtg_compare.web.sessions import hash_session_id, load_session
 
 from ._factories import StubAdapter
 from ._web_env import Env, utc
@@ -298,7 +298,7 @@ async def test_last_seen_is_written_at_most_once_a_minute(tmp_path):
 
         def seen():
             with env.engine.connect() as conn:
-                return conn.execute(sqlalchemy.select(S.c.last_seen_at).where(S.c.id == sid)).scalar_one()
+                return conn.execute(sqlalchemy.select(S.c.last_seen_at).where(S.c.id == hash_session_id(sid))).scalar_one()
 
         with env.engine.begin() as conn:
             conn.execute(sqlalchemy.update(S).values(last_seen_at=utc(2020, 1, 1)))
@@ -525,7 +525,7 @@ async def test_session_touch_failure_does_not_fail_the_request(tmp_path, monkeyp
             row = await real(db, settings, session_id)
             # Logout in another tab: the row disappears before our commit.
             with env.engine.begin() as conn:
-                conn.execute(sqlalchemy.delete(S).where(S.c.id == session_id))
+                conn.execute(sqlalchemy.delete(S).where(S.c.id == hash_session_id(session_id)))
             return row
 
         monkeypatch.setattr(middleware, "load_session", load_then_delete)
