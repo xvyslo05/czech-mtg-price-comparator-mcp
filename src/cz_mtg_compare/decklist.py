@@ -39,6 +39,14 @@ _LINE_RE = re.compile(
 # `Borrowing 100,000 Arrows` stay one name).
 _ITEM_SPLIT_RE = re.compile(r";|,\s+(?=\d)")
 
+# `SB: 2 Negate` marks one item as a sideboard entry.
+_SB_PREFIX_RE = re.compile(r"^\s*sb\s*:\s*", re.IGNORECASE)
+
+# Quantity after the name, only when the item has none in front:
+# `Lightning Bolt x4`, `Lightning Bolt ×4`, `Lightning Bolt 4x`. A bare
+# trailing number is part of the name.
+_TRAILING_QTY_RE = re.compile(r"\s+(?:[xX×]\s*(\d{1,4})|(\d{1,4})\s*[xX×])$")
+
 
 class DeckSection(str, Enum):
     MAIN = "main"
@@ -94,7 +102,8 @@ def parse_decklist(text: str) -> DecklistParseResult:
     section headers (Deck / Sideboard / Maybeboard / Commander), and Arena-style
     set + collector + foil annotations. Also accepts several items per line
     (`;` or `, <digit>` separated), `5x` / `5 x` / `5×` / `5ks` / `5krát`
-    quantities (case-insensitive) and items without a quantity (count 1).
+    quantities (case-insensitive), a trailing `x4` / `×4` / `4x` quantity, an
+    `SB:` prefix for sideboard items, and items without a quantity (count 1).
 
     Raises ValueError if the parsed total exceeds MAX_TOTAL_CARDS.
     """
@@ -119,6 +128,10 @@ def parse_decklist(text: str) -> DecklistParseResult:
         items = [item for item in _ITEM_SPLIT_RE.split(line) if item.strip()]
         for item in items:
             shown = raw if len(items) == 1 else item.strip()
+            item_section = section
+            if sb := _SB_PREFIX_RE.match(item):
+                item = item[sb.end():]
+                item_section = DeckSection.SIDEBOARD
             m = _LINE_RE.match(item)
             if not m:
                 errors.append(f"line {i}: could not parse {shown!r}")
@@ -126,12 +139,15 @@ def parse_decklist(text: str) -> DecklistParseResult:
 
             qty = int(m.group("qty")) if m.group("qty") is not None else 1
             name = " ".join(m.group("name").split())  # collapse whitespace
+            if m.group("qty") is None and (t := _TRAILING_QTY_RE.search(name)):
+                qty = int(t.group(1) or t.group(2))
+                name = name[: t.start()]
             if qty <= 0 or not name or name.isdigit():
                 errors.append(f"line {i}: invalid entry {shown!r}")
                 continue
 
             total += qty
-            entries.append(DecklistEntry(quantity=qty, name=name, section=section, raw_line=shown))
+            entries.append(DecklistEntry(quantity=qty, name=name, section=item_section, raw_line=shown))
 
     if total > MAX_TOTAL_CARDS:
         raise ValueError(

@@ -30,6 +30,9 @@ class _OfflineScryfall:
     async def resolve(self, name, *, exact=False):
         return None
 
+    async def exact_many(self, names):
+        return {}
+
     async def printed_names(self, name):
         return set()
 

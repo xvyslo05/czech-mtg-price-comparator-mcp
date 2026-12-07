@@ -10,7 +10,7 @@ from ._factories import StubAdapter as _BaseStubAdapter
 from ._factories import make_offer
 
 
-def _o(shop, name, price, *, qty=1, cond=Condition.NM, foil=False):
+def _o(shop, name, price, *, qty=99, cond=Condition.NM, foil=False):
     return make_offer(shop=shop, name=name, price=price, stock_qty=qty, condition=cond, foil=foil)
 
 

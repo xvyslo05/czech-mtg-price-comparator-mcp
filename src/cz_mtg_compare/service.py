@@ -16,9 +16,15 @@ from typing import Any
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
-from .models import Offer, SearchQuery, SearchResult, ShopId, ShopStatus
+from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .name_match import offer_matches
-from .optimizer import DecklistOptimization, DecklistOptimizer, ProgressCallback, Strategy
+from .optimizer import (
+    DecklistOptimization,
+    DecklistOptimizer,
+    ProgressCallback,
+    ResolvedName,
+    Strategy,
+)
 from .scryfall import CardInfo, ScryfallClient
 
 
@@ -30,6 +36,11 @@ FRONT_FACE_LAYOUTS = frozenset(
     {"transform", "modal_dfc", "double_faced_token", "reversible_card", "flip", "adventure"}
 )
 SCRYFALL_LOOKUP_TIMEOUT_S = 5.0
+# Bulk name resolution: how many collection misses get a per-name exact lookup
+# (the rest are searched as typed), and the cap on the whole resolution.
+DECKLIST_RESOLVE_FALLBACK_BUDGET = 25
+MAX_CARD_NAME_LENGTH = 120  # SearchQuery.name limit; longer names are never sent to Scryfall
+DECKLIST_RESOLVE_TIMEOUT_S = 45.0
 FACE_SEPARATOR = " // "
 
 
@@ -129,7 +140,9 @@ class CardCompareService:
 
     async def _name_targets(self, resolving: asyncio.Future[CardInfo | None]) -> list[str] | None:
         """Names an offer may carry for the resolved card, or ``None`` to skip filtering."""
-        card = await resolving
+        return await self._card_targets(await resolving)
+
+    async def _card_targets(self, card: CardInfo | None) -> list[str] | None:
         if card is None or not card.name:
             return None
         targets = {card.name, *card.printed_names.values()}
@@ -140,6 +153,43 @@ class CardCompareService:
         except Exception as exc:
             log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
         return sorted(targets)
+
+    async def _resolve_decklist_names(self, names: list[str]) -> dict[str, ResolvedName]:
+        """Resolve decklist names for the bulk search (exact only, never fuzzy).
+
+        One Scryfall collection request, then a per-name exact lookup for the
+        first ``DECKLIST_RESOLVE_FALLBACK_BUDGET`` misses. Result is keyed by
+        lowercased name; names Scryfall does not know (or any failure) are
+        absent and get searched as typed, unfiltered.
+        """
+        lookups = [n for n in names if len(n) <= MAX_CARD_NAME_LENGTH]
+
+        async def resolve() -> dict[str, ResolvedName]:
+            try:
+                cards = dict(await self.scryfall.exact_many(lookups))
+                collection_ok = True
+            except Exception as exc:
+                log.warning("scryfall collection lookup failed, bulk names not resolved: %s", type(exc).__name__)
+                cards, collection_ok = {}, False
+            if collection_ok:
+                misses = [n for n in lookups if n.lower() not in cards][:DECKLIST_RESOLVE_FALLBACK_BUDGET]
+                found = await asyncio.gather(*(self._resolve_exact(n) for n in misses))
+                cards.update({n.lower(): c for n, c in zip(misses, found) if c is not None})
+
+            async def one(key: str, card: CardInfo) -> tuple[str, ResolvedName] | None:
+                targets = await self._card_targets(card)
+                if targets is None:
+                    return None
+                return key, ResolvedName(search_name=shop_listed_name(card), targets=targets)
+
+            pairs = await asyncio.gather(*(one(k, c) for k, c in cards.items()))
+            return dict(p for p in pairs if p is not None)
+
+        try:
+            return await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
+        except Exception as exc:
+            log.warning("decklist name resolution failed, searching names as typed: %s", type(exc).__name__)
+            return {}
 
     def list_shops(self) -> list[ShopStatus]:
         return self.aggregator.status()
@@ -156,6 +206,7 @@ class CardCompareService:
         exclude_shops: list[ShopId] | None = None,
         strategy: Strategy = "cheapest",
         on_progress: ProgressCallback | None = None,
+        min_condition: Condition | None = None,
     ) -> DecklistOptimization:
         return await self.optimizer.optimize(
             decklist,
@@ -165,6 +216,8 @@ class CardCompareService:
             exclude_shops=exclude_shops,
             strategy=strategy,
             on_progress=on_progress,
+            min_condition=min_condition,
+            resolve_names=self._resolve_decklist_names,
         )
 
     def shop_account_capabilities(self) -> list[dict[str, Any]]:

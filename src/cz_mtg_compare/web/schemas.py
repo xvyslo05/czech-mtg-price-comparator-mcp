@@ -24,6 +24,9 @@ class OptimizeDecklistRequest(BaseModel):
     shops: list[ShopId] | None = None
     exclude_shops: list[ShopId] | None = None
     strategy: Strategy = "cheapest"
+    # Worst acceptable condition (NM best, HP worst); offers below it and
+    # offers of unknown condition are ignored. None = any condition.
+    min_condition: Literal["NM", "EX", "GD", "LP", "PL", "HP"] | None = None
 
 
 class DecklistCheckRequest(BaseModel):

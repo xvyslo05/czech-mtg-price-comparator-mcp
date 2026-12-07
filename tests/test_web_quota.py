@@ -242,7 +242,7 @@ async def test_decklist_gating(tmp_path):
         assert used["used"] == 2  # one unified counter
         assert (await free.get(COMPARE, params={"name": "Card A"})).status_code == 402
         row = env.rows(U, kind="decklist")[0]
-        assert row.label == "Decklist (2 karet)" and len(row.key) == 64
+        assert row.label == "Seznam: 2 karty, 6 kusů" and len(row.key) == 64
 
 
 async def test_integrity_error_means_free_repeat(tmp_path):
@@ -612,7 +612,7 @@ async def test_card_and_bulk_searches_share_one_budget(tmp_path):
         assert r.status_code == 402 and r.json()["code"] == "quota_exceeded"
         assert (await c.post(OPTIMIZE, json={"decklist": "1 Card 2"})).status_code == 200  # repeat stays free
         hist = (await c.get("/v1/account/searches")).json()["searches"]
-        assert sorted(h["name"] for h in hist) == ["Card A", "Decklist (1 karet)", "Decklist (1 karet)"]
+        assert sorted(h["name"] for h in hist) == ["Card A", "Seznam: 1 karta, 1 kus", "Seznam: 1 karta, 1 kus"]
 
 
 async def test_quota_disabled_has_no_shop_restriction(tmp_path):
