@@ -11,7 +11,7 @@ from cz_mtg_compare.service import CardCompareService
 from cz_mtg_compare.web.quota import QuotaSettings, canonical_ip, card_key
 
 from ._factories import StubAdapter, make_offer
-from ._web_env import Env, Clock, utc
+from ._web_env import Env, Clock, _EchoAdapter, utc
 
 U = SearchUsage.__table__
 COMPARE = "/v1/cards/compare"
@@ -443,7 +443,7 @@ FREE_SHOPS = ["cernyrytir", "rishada", "mtgspot"]
 
 
 def multi_shop_env(tmp_path, quota=None, **kw):
-    adapters = [StubAdapter(s, offers=[make_offer(shop=s, price=50 + i)])
+    adapters = [_EchoAdapter(s, 50 + i)
                 for i, s in enumerate(("cernyrytir", "rishada", "mtgspot", "najada", "tolarie"))]
     env = Env(tmp_path, service=CardCompareService(aggregator=Aggregator(adapters=adapters)),
               quota=quota or settings(), **kw)

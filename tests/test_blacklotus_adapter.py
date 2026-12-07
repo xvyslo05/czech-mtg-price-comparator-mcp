@@ -194,7 +194,7 @@ async def test_search_verifies_unverified_items_via_detail(monkeypatch):
             return None
 
     class Client:
-        async def get(self, url):
+        async def get(self, url, **kwargs):
             if "pikachu-v" in url:
                 return Resp(pokemon_html)
             if "pikachu-odd" in url:
@@ -235,3 +235,46 @@ async def test_lower_bound_amount_is_not_exact(adapter: BlackLotusAdapter):
 async def test_non_finite_price_is_skipped(adapter: BlackLotusAdapter):
     html = _page(_listing("Pikachu N", "Kusová karta z edice Alpha.", "2020N")).replace("4.99", "nan")
     assert await adapter.parse(html, SearchQuery(name="Pikachu", in_stock_only=False)) == []
+
+
+@pytest.mark.asyncio
+async def test_off_site_href_is_not_fetched_and_offer_keeps_shop_url(monkeypatch):
+    from cz_mtg_compare.adapters import blacklotus as bl
+
+    html = _page(
+        _listing("Pikachu Evil", None, None).replace('href="/pikachu-evil/"', 'href="https://evil.example/x/"'),
+        _listing("Pikachu Http", None, None).replace('href="/pikachu-http/"', 'href="http://www.blacklotus.cz/x/"'),
+        _listing("Pikachu Good", None, None),
+    )
+    fetched: list[str] = []
+
+    class Resp:
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        async def get(self, url, **kwargs):
+            fetched.append(url)
+            assert kwargs.get("follow_redirects") is False or url.startswith(bl.BASE + "/vyhledavani")
+            return Resp() if "vyhledavani" not in url else type("R", (Resp,), {"text": html})()
+
+    async def fake_client():
+        return Client()
+
+    class Slot:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(bl, "get_client", fake_client)
+    monkeypatch.setattr(bl, "host_slot", lambda host: Slot())
+    offers = await BlackLotusAdapter().search(SearchQuery(name="Pikachu", in_stock_only=False))
+
+    urls = {o.card_name: o.url for o in offers}
+    assert urls["Pikachu Evil"] == bl.BASE and urls["Pikachu Http"] == bl.BASE
+    assert urls["Pikachu Good"] == "https://www.blacklotus.cz/pikachu-good/"
+    assert not any("evil.example" in u or u.startswith("http://") for u in fetched)

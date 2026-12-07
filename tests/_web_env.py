@@ -44,6 +44,19 @@ class _Mailer:
         pass
 
 
+class _EchoAdapter(StubAdapter):
+    """One offer carrying the searched name: Scryfall is not reachable in tests, and
+    unresolved names keep only offers that carry the typed name."""
+
+    def __init__(self, shop_id, price: int = 50) -> None:
+        super().__init__(shop_id)
+        self.price = price
+
+    async def search(self, query):
+        self.call_count += 1
+        return [make_offer(shop=self.shop_id, name=query.name, price=self.price)]
+
+
 class Env:
     def __init__(self, tmp_path, *, service=None, quota: QuotaSettings | None = None,
                  billing_provider=None, clock: Clock | None = None, adapter=None) -> None:
@@ -51,7 +64,7 @@ class Env:
         path = tmp_path / "web.sqlite"
         self.engine = sqlalchemy.create_engine(f"sqlite:///{path}")
         Base.metadata.create_all(self.engine)
-        self.adapter = adapter or StubAdapter("cernyrytir", offers=[make_offer(shop="cernyrytir")])
+        self.adapter = adapter or _EchoAdapter("cernyrytir")
         self.service = service or CardCompareService(aggregator=Aggregator(adapters=[self.adapter]))
         self.clock = clock or Clock(utc(2026, 12, 1, 10, 0))
         self.app = create_app(

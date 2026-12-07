@@ -8,7 +8,7 @@ from typing import Any
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import normalize_condition
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
 # --- New storefront (Vue/Quasar SPA + JSON API), verified 2026-11-26 ---------
 # Search is anonymous: ``POST /api/public/card/list?eshop_mode=STANDARD`` with
@@ -42,9 +42,12 @@ class CernyRytirAdapter(ShopAdapter):
         """Search the JSON API (anonymous). Results are sorted by name and the
         API's fuzzy matcher returns exact-substring matches first, so we page
         until a page contains a non-matching row (or the result set ends)."""
+        deadline = Deadline()
         client = await get_client()
         payloads: list[dict[str, Any]] = []
         for page in range(1, API_MAX_PAGES + 1):
+            if page > 1 and deadline.passed():
+                break  # slow shop: answer with the pages read so far
             async with host_slot(_API_HOST):
                 resp = await client.post(
                     f"{CARD_LIST_URL}?eshop_mode={ESHOP_MODE}",

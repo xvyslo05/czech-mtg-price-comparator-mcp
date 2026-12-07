@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from .aggregator import Aggregator
 from .decklist import DeckSection, DecklistEntry, DecklistParseResult, parse_decklist
 from .models import Condition, Offer, SearchQuery, ShopId
+from .filters import is_tournament_illegal
 from .name_match import normalize_name, offer_matches, strip_decorations, unresolved_match_kind
 
 log = logging.getLogger(__name__)
@@ -502,6 +503,8 @@ class DecklistOptimizer:
             finally:
                 if more is not None:
                     more.cancel()
+            # Gold-bordered / collector printings are not tournament legal.
+            offers = [o for o in offers if not is_tournament_illegal(o)]
             if min_condition is not None:
                 limit = _CONDITION_RANK[min_condition]
                 offers = [

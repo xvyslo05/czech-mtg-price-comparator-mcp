@@ -13,7 +13,7 @@ from ..credentials import CredentialError, credentials_for
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import normalize_condition, parse_price_czk
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
 BASE = "https://untap.cz"
 # Prestashop's Czech localized URLs. URL-encoded explicitly so the URL is
@@ -92,9 +92,12 @@ class UntapAdapter(ShopAdapter):
         # in anywhere — a live "Lightning Bolt" search had its only in-stock row on
         # page 4 of 5). Follow ``page=N`` links up to _MAX_PAGES.
         base_url = self._search_url(query)
+        deadline = Deadline()
         client = await get_client()
         offers: list[Offer] = []
         for page in range(1, _MAX_PAGES + 1):
+            if page > 1 and deadline.passed():
+                break  # slow shop: answer with the pages read so far
             url = base_url if page == 1 else f"{base_url}&page={page}"
             async with host_slot("untap.cz"):
                 resp = await client.get(url)
