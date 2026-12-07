@@ -37,7 +37,7 @@ async def test_row_mapping_foil_edition_price(load_fixture, adapter):
     alpha = next(o for o in offers if o.edition == "Alpha" and not o.foil)
     assert alpha.card_name == "Lightning Bolt"
     assert alpha.price_native == 411.30
-    assert alpha.price_czk == round(411.30 * 30)
+    assert alpha.price_czk == round(411.30 * 30, 2)
     assert alpha.currency == "GBP"
     assert alpha.condition == Condition.UNKNOWN
     assert alpha.shop == "manaleak"
@@ -115,7 +115,7 @@ def test_parse_product_nm_out_of_stock_only_lp(load_fixture):
     assert variants[0].condition == Condition.LP
     assert variants[0].stock_qty == 2
     assert variants[0].price_native == 19.61
-    assert variants[0].price_czk == round(19.61 * 30)
+    assert variants[0].price_czk == round(19.61 * 30, 2)
     assert variants[0].foil is True
 
 

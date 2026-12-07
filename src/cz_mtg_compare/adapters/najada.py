@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import asyncio
 import json
 import urllib.parse
@@ -121,8 +122,10 @@ class NajadaAdapter(ShopAdapter):
         if price is None:
             return None
         try:
-            price_czk = int(round(float(price)))
+            price_czk = round(float(price), 2)
         except (TypeError, ValueError):
+            return None
+        if not math.isfinite(price_czk):
             return None
 
         cond_raw = (article.get("condition") or "").strip()

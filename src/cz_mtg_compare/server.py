@@ -28,7 +28,8 @@ async def search_card(
     """Search a Magic: The Gathering single card across Czech shops.
 
     Returns a flat list of offers sorted by price_czk ascending. Each offer has shop, edition,
-    condition, language, foil, price_czk, stock_qty, and a deep-link url.
+    condition, language, foil, price_czk (CZK, up to 2 decimals), stock_qty, stock_exact
+    (false when the shop does not state a quantity), and a deep-link url.
 
     Shop selection:
     - `shops`: optional allow-list. If given, only these shops are queried. None = all.

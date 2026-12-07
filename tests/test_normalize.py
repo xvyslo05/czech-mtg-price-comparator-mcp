@@ -1,5 +1,9 @@
+import pytest
+
 from cz_mtg_compare.models import Condition
 from cz_mtg_compare.normalize import (
+    normalize_edition,
+    normalize_language,
     parse_price_czk,
     parse_stock_qty,
     strip_card_suffixes,
@@ -99,3 +103,107 @@ def test_strip_card_suffixes_does_not_loop_on_pathological_input():
     # Whatever the result, the function must terminate.
     assert isinstance(name, str)
     assert isinstance(foil, bool)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1 449 Kč", 1449.0),
+        ("1 449 Kč", 1449.0),
+        ("1 449 Kč", 1449.0),
+        ("270 Kč", 270.0),
+        ("12,50 Kč", 12.5),
+        ("0,49 Kč", 0.49),
+        ("1 449,50 Kč", 1449.5),
+        ("1.449 Kč", 1449.0),
+        ("1.449,50 Kč", 1449.5),
+        ("270,- Kč", 270.0),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_parse_price_czk_decimals(text, expected):
+    assert parse_price_czk(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Anglicky", "EN"),
+        ("Angličtina", "EN"),
+        ("English", "EN"),
+        ("en", "EN"),
+        ("Česky", "CS"),
+        ("Deutsch", "DE"),
+        ("German", "DE"),
+        ("Français", "FR"),
+        ("Italsky", "IT"),
+        ("Španělsky", "ES"),
+        ("Japanese", "JA"),
+        ("JP", "JA"),
+        ("Chinese Simplified", "ZHS"),
+        ("Traditional Chinese", "ZHT"),
+        ("Chinese", "ZH"),
+        ("CZ", "CS"),
+        ("fr", "FR"),
+        ("Klingon", "Klingon"),
+        ("  Anglicky ", "EN"),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_normalize_language(value, expected):
+    assert normalize_language(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Innistrad : Double Feature", "Innistrad: Double Feature"),
+        ("  Commander   Masters ", "Commander Masters"),
+        ("Innistrad: Double Feature", "Innistrad: Double Feature"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_normalize_edition(value, expected):
+    assert normalize_edition(value) == expected
+
+
+def test_offer_validators_round_price_and_normalize_fields():
+    from cz_mtg_compare.models import Offer
+
+    offer = Offer(
+        shop="tolarie",
+        card_name="X",
+        edition="Innistrad : Double Feature",
+        language="Anglicky",
+        price_czk=12.3456,
+        url="https://example.com/x",
+    )
+    assert offer.price_czk == 12.35
+    assert offer.language == "EN"
+    assert offer.edition == "Innistrad: Double Feature"
+    assert offer.stock_exact is True
+    assert Offer(shop="tolarie", card_name="X", price_czk=270, url="u").price_czk == 270.0
+
+
+def test_offer_rejects_non_finite_price():
+    from pydantic import ValidationError
+
+    from cz_mtg_compare.models import Offer
+
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            Offer(shop="tolarie", card_name="X", price_czk=bad, url="u")
+
+
+def test_is_stock_lower_bound():
+    from cz_mtg_compare.normalize import is_stock_lower_bound
+
+    assert is_stock_lower_bound("(>4 ks)")
+    assert is_stock_lower_bound("Skladem více než 5 ks")
+    assert is_stock_lower_bound("5+ ks")
+    assert not is_stock_lower_bound("(1 ks)")
+    assert not is_stock_lower_bound("")

@@ -73,7 +73,7 @@ async def test_eur_to_czk_conversion(
         SearchQuery(name="Lightning Bolt", in_stock_only=False),
     )
     fourth = next(offer for offer in offers if offer.edition == "Fourth Edition")
-    assert fourth.price_czk == round(1.63 * 25.0)
+    assert fourth.price_czk == round(1.63 * 25.0, 2)
 
 
 @pytest.mark.asyncio
@@ -85,7 +85,7 @@ async def test_language_mapping(
         load_fixture("jkentertainment_lightning_bolt.html"),
         SearchQuery(name="Lightning Bolt", in_stock_only=False),
     )
-    assert {"German", "English"}.issubset(
+    assert {"DE", "EN"}.issubset(
         {offer.language for offer in offers}
     )
 
@@ -181,3 +181,13 @@ async def test_no_mtg_singles_page_2026_11_26(load_fixture, adapter: JkEntertain
         assert await adapter.parse(
             html, SearchQuery(name="Lightning Bolt", in_stock_only=in_stock)
         ) == []
+
+
+def test_assumed_stock_is_not_exact():
+    from selectolax.parser import HTMLParser
+
+    assert JkEntertainmentAdapter._stock_qty(None) == (1, False)
+    ok = HTMLParser('<div><input class="product-detail-quantity-input" max="3"></div>').css_first("div")
+    assert JkEntertainmentAdapter._stock_qty(ok) == (3, True)
+    bad = HTMLParser('<div><input class="product-detail-quantity-input" max="x"></div>').css_first("div")
+    assert JkEntertainmentAdapter._stock_qty(bad) == (1, False)

@@ -127,14 +127,14 @@ def test_parse_find_payload_emits_offers(adapter: CardmarketAdapter):
     assert len(offers) == 2
     non_foil = next(o for o in offers if not o.foil)
     foil = next(o for o in offers if o.foil)
-    # 0.25 EUR * 25.0 CZK/EUR = 6.25, rounded to 6
-    assert non_foil.price_czk == 6
+    # 0.25 EUR * 25.0 CZK/EUR = 6.25
+    assert non_foil.price_czk == 6.25
     assert non_foil.price_native == 0.25
     assert non_foil.currency == "EUR"
     assert non_foil.set_code == "M10"
     assert non_foil.edition == "Magic 2010"
     # 4.50 EUR * 25.0 = 112.5 -> 113 (round half-to-even rounds 112)
-    assert foil.price_czk in (112, 113)
+    assert foil.price_czk == 112.5
     assert foil.price_native == 4.5
     assert foil.currency == "EUR"
     assert all(o.shop == "cardmarket" for o in offers)
@@ -176,7 +176,7 @@ def test_parse_find_payload_falls_back_to_low_when_trend_missing(adapter: Cardma
     offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
     assert len(offers) == 1
     # 0.20 EUR * 25 = 5 CZK
-    assert offers[0].price_czk == 5
+    assert offers[0].price_czk == 5.0
 
 
 def test_parse_find_payload_truncates_to_max_results(fake_creds: MkmCredentials):
