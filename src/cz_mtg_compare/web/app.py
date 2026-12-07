@@ -72,7 +72,9 @@ from ..scryfall import CardInfo
 from ..service import (
     CHECK_SUGGESTION_MIN_RATIO,  # noqa: F401 — shared with the compare name resolution
     CardCompareService,
+    SuggestionUnavailable,
     default_service,
+    is_game_card,
     is_plausible_suggestion,
     shop_listed_name,
 )
@@ -149,6 +151,9 @@ AUTOCOMPLETE_LIMIT = 10
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
 CHECK_FALLBACK_BUDGET = 25
+# Scryfall requests (autocomplete and candidate lookups) one check may spend on
+# finding suggestions for names that are tokens, typos or otherwise unusable.
+CHECK_SUGGESTION_BUDGET = 20
 
 # Verified against when a login names an unknown or password-less account,
 # so those attempts cost the same argon2 work as a wrong password.
@@ -483,24 +488,39 @@ def create_app(
                 for e in [e for e in lookups if e.name.lower() not in exact][:CHECK_FALLBACK_BUDGET]
             }
 
+            suggestion_calls = CHECK_SUGGESTION_BUDGET
+
+            def spend() -> bool:
+                nonlocal suggestion_calls
+                suggestion_calls -= 1
+                return suggestion_calls >= 0
+
             async def one(name: str, count: int) -> DecklistCheckEntry:
                 if len(name) > MAX_NAME_LENGTH:
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
                 card = exact.get(name.lower())
                 if card is None and name.lower() not in budget:
                     return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
-                status = "ok"
                 card = card or await svc.scryfall.resolve(name, exact=True)
+                if is_game_card(card):
+                    return DecklistCheckEntry(name=name, count=count, status="ok", card=shop_listed_name(card))
                 if card is None:
-                    status = "suggestion"
+                    # No exact hit: a plausible fuzzy game card is a suggestion.
                     card = await svc.scryfall.resolve(name, exact=False)
+                    if is_game_card(card) and is_plausible_suggestion(name, shop_listed_name(card)):
+                        return DecklistCheckEntry(
+                            name=name, count=count, status="suggestion", card=shop_listed_name(card)
+                        )
+                # A token or other non-game hit is never "ok" or suggested; a
+                # typo or a name too short ("Ragavan") may still complete to a card.
+                try:
+                    card = await svc.suggest_game_card(name, spend)
+                except SuggestionUnavailable:
+                    # Budget spent or Scryfall failing: unverified, not unknown.
+                    return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
                 if card is None:
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
-                listed = shop_listed_name(card)
-                if status == "suggestion":
-                    if not is_plausible_suggestion(name, listed):
-                        return DecklistCheckEntry(name=name, count=count, status="unknown")
-                return DecklistCheckEntry(name=name, count=count, status=status, card=listed)
+                return DecklistCheckEntry(name=name, count=count, status="suggestion", card=shop_listed_name(card))
 
             return list(await asyncio.gather(*(one(e.name, e.quantity) for e in unique_entries)))
 

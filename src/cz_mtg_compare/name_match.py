@@ -43,3 +43,52 @@ def offer_matches(offer_name: str, targets: Iterable[str]) -> bool:
     wanted.discard("")
     raw = normalize_name(offer_name)
     return raw in wanted or strip_decorations(raw) in wanted
+
+
+_TOKEN_WORD_RE = re.compile(r"\btoken\b")
+_FACE_SPLIT = " // "
+_PUNCT_RE = re.compile(r"[^\w\s/]")
+
+
+def _squash(name: str) -> str:
+    """Name without punctuation ("jace, the mind sculptor" -> "jace the mind sculptor")."""
+    return " ".join(_PUNCT_RE.sub("", name).split())
+
+
+def _forms(name: str) -> set[str]:
+    return {name, _squash(name)}
+
+
+def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
+    """How an offer name matches a typed name Scryfall did not resolve to a game card.
+
+    ``"exact"``: the name (or its front face, never a back face) equals the typed
+    name, ignoring decorations and punctuation; for a typed "A // B" the listing
+    "A" counts too. ``"shorthand"``: the name starts with the typed name followed
+    by "," (``Ragavan`` for ``Ragavan, Nimble Pilferer``). ``None``: no match;
+    token products never match.
+    """
+    wanted = normalize_name(typed)
+    if not wanted:
+        return None
+    raw = normalize_name(offer_name)
+    if _TOKEN_WORD_RE.search(raw):
+        return None
+    typed_names = {wanted, strip_decorations(wanted)} - {""}
+    typed_full: set[str] = set()
+    typed_front: set[str] = set()
+    for t in typed_names:
+        typed_full |= _forms(t)
+        if _FACE_SPLIT in t:
+            typed_front |= _forms(t.split(_FACE_SPLIT)[0])
+    for name in (raw, strip_decorations(raw)):
+        if _forms(name) & (typed_full | typed_front) or _forms(name.split(_FACE_SPLIT)[0]) & typed_full:
+            return "exact"
+    for name in (raw, strip_decorations(raw)):
+        if any(name.startswith(t + ",") for t in typed_names):
+            return "shorthand"
+    return None
+
+
+def unresolved_offer_matches(offer_name: str, typed: str) -> bool:
+    return unresolved_match_kind(offer_name, typed) is not None

@@ -199,3 +199,51 @@ def test_shop_account_capabilities_reflects_adapter_flags() -> None:
     assert rows["tolarie"]["supports_cart"] is False
     assert rows["untap"]["supports_login"] is True
     assert rows["untap"]["supports_cart"] is False
+
+
+# --- suggest_game_card -------------------------------------------------------
+
+from cz_mtg_compare.service import SuggestionUnavailable, _suggestion_candidates  # noqa: E402
+
+from ._factories import FakeScryfall, fake_card  # noqa: E402
+
+
+def test_suggestion_candidates_rank_whole_words_before_substrings():
+    swords = ["Swordsman's Steel", "Wall of Swords", "Swords to Plowshares", "Swordsworn Cavalier"]
+    assert _suggestion_candidates("swords", swords)[:2] == ["Swords to Plowshares", "Wall of Swords"]
+    assert _suggestion_candidates("Goyf", ["Polygoyf", "Goyf Token Maker", "Tarmogoyf"])[0] == "Goyf Token Maker"
+    assert _suggestion_candidates("Bolt", ["Bolt Bend", "Lightning Bolt", "Boltwing Marauder"])[0] == "Bolt Bend"
+    assert _suggestion_candidates("Bolt", ["Bolt Bend", "Lightning Bolt"]) == ["Bolt Bend", "Lightning Bolt"]
+
+
+def test_suggestion_candidates_single_shorthand_first_ambiguous_none():
+    assert _suggestion_candidates("Ragavan", ["Ragavan Token", "Ragavan, Nimble Pilferer"])[0] == "Ragavan, Nimble Pilferer"
+    assert _suggestion_candidates("Jace", ["Jace, Mirror Mage", "Jace, the Mind Sculptor", "Jace's Ingenuity"]) == []
+
+
+async def test_suggest_game_card_distinguishes_unavailable_from_nothing_found():
+    svc = CardCompareService(aggregator=Aggregator([StubAdapter("tolarie", offers=[])]), scryfall=FakeScryfall(
+        completions={"Ragavan": ["Ragavan, Nimble Pilferer"]},
+        resolvable={"ragavan, nimble pilferer": fake_card("Ragavan, Nimble Pilferer")},
+    ))
+    assert (await svc.suggest_game_card("Ragavan", lambda: True)).name == "Ragavan, Nimble Pilferer"
+    assert await svc.suggest_game_card("Xyzzy", lambda: True) is None  # ran, nothing qualified
+    with pytest.raises(SuggestionUnavailable):
+        await svc.suggest_game_card("Ragavan", lambda: False)  # budget out
+
+    failing = CardCompareService(
+        aggregator=Aggregator([StubAdapter("tolarie", offers=[])]), scryfall=FakeScryfall(autocomplete_error=RuntimeError("429"))
+    )
+    with pytest.raises(SuggestionUnavailable):
+        await failing.suggest_game_card("Ragavan", lambda: True)
+    assert failing.scryfall.autocomplete_calls == ["Ragavan"]
+    with pytest.raises(SuggestionUnavailable):  # backing off: no further request
+        await failing.suggest_game_card("Jace", lambda: True)
+    assert failing.scryfall.autocomplete_calls == ["Ragavan"]
+
+
+async def test_suggest_game_card_skips_prefix_call_when_prefix_is_the_name():
+    scry = FakeScryfall()
+    svc = CardCompareService(aggregator=Aggregator([StubAdapter("tolarie", offers=[])]), scryfall=scry)
+    assert await svc.suggest_game_card("Sol", lambda: True) is None
+    assert scry.autocomplete_calls == ["Sol"]
