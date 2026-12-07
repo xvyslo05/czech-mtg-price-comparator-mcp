@@ -49,7 +49,6 @@ import os
 import secrets
 from collections.abc import Callable
 from datetime import datetime, timezone
-from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 import anyio
@@ -70,7 +69,13 @@ from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
-from ..service import CardCompareService, default_service, shop_listed_name
+from ..service import (
+    CHECK_SUGGESTION_MIN_RATIO,  # noqa: F401 — shared with the compare name resolution
+    CardCompareService,
+    default_service,
+    is_plausible_suggestion,
+    shop_listed_name,
+)
 from .auth_config import AuthCookieSettings
 from .account import delete_user_account
 from .billing import (
@@ -144,9 +149,6 @@ AUTOCOMPLETE_LIMIT = 10
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
 CHECK_FALLBACK_BUDGET = 25
-# Scryfall's fuzzy match can return an unrelated card ("sol rng" -> "Oathsworn
-# Giant"); a suggestion must contain the typed name or be at least this similar.
-CHECK_SUGGESTION_MIN_RATIO = 0.7
 
 # Verified against when a login names an unknown or password-less account,
 # so those attempts cost the same argon2 work as a wrong password.
@@ -311,6 +313,13 @@ def create_app(
     def shop_capabilities() -> list[dict[str, Any]]:
         return svc.shop_account_capabilities()
 
+    async def _resolve_for_quota(name: str) -> tuple[CardInfo | None, str]:
+        """The resolved card (handed on to the service so it is resolved once)
+        and the name the quota counts the card under: the Scryfall-confirmed
+        one when the typed name resolves, else the typed name."""
+        card = await svc.resolve_card(name)
+        return card, name if card is None else shop_listed_name(card)
+
     @app.get("/v1/cards/search", response_model=list[Offer], tags=["cards"])
     async def search_card(
         request: Request,
@@ -321,8 +330,11 @@ def create_app(
         shops: list[ShopId] | None = Query(default=None),
         exclude_shops: list[ShopId] | None = Query(default=None),
     ) -> list[Offer] | JSONResponse:
+        resolved: dict[str, CardInfo | None] = {}  # set when the quota resolved the name
+
         async def run(effective: list[ShopId] | None) -> list[Offer]:
             return await svc.search_card(
+                **resolved,
                 name=name,
                 edition=edition,
                 in_stock_only=in_stock_only,
@@ -333,11 +345,13 @@ def create_app(
 
         if not quota.enabled:
             return await run(shops)
+        card, canonical = await _resolve_for_quota(name)
+        resolved.update(card=card)
         gated = await quota.gate(
             request,
             kind="card",
-            key=card_key(name),
-            label=name,
+            key=card_key(canonical),
+            label=canonical,
             run=run,
             chargeable=lambda offers: len(offers) > 0,
             shops=shops,
@@ -357,8 +371,11 @@ def create_app(
     ) -> CompareResponse | JSONResponse:
         """Offers and diagnostics from this request, including failed shops."""
 
+        resolved: dict[str, CardInfo | None] = {}  # set when the quota resolved the name
+
         async def run(effective: list[ShopId] | None) -> SearchResult:
             return await svc.compare_card(
+                **resolved,
                 name=name,
                 edition=edition,
                 in_stock_only=in_stock_only,
@@ -369,11 +386,13 @@ def create_app(
 
         if not quota.enabled:
             return CompareResponse(**(await run(shops)).model_dump(), quota=None)
+        card, canonical = await _resolve_for_quota(name)
+        resolved.update(card=card)
         gated = await quota.gate(
             request,
             kind="card",
-            key=card_key(name),
-            label=name,
+            key=card_key(canonical),
+            label=canonical,
             run=run,
             chargeable=lambda result: len(result.offers) > 0,
             shops=shops,
@@ -449,6 +468,8 @@ def create_app(
             reservation = await quota.reserve(request, kind="decklist", key=key)
             if isinstance(reservation, JSONResponse):
                 return reservation
+        elif (denied := await quota.deny_bulk(request)) is not None:
+            return denied
 
         async def lookup() -> list[DecklistCheckEntry]:
             # Over-long names (pasted prose, URLs) are never sent to Scryfall.
@@ -477,8 +498,7 @@ def create_app(
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
                 listed = shop_listed_name(card)
                 if status == "suggestion":
-                    typed, found = name.casefold(), listed.casefold()
-                    if typed not in found and SequenceMatcher(None, typed, found).ratio() < CHECK_SUGGESTION_MIN_RATIO:
+                    if not is_plausible_suggestion(name, listed):
                         return DecklistCheckEntry(name=name, count=count, status="unknown")
                 return DecklistCheckEntry(name=name, count=count, status=status, card=listed)
 
@@ -510,7 +530,8 @@ def create_app(
             )
 
         if not quota.enabled:
-            return await run(payload.shops)
+            denied = await quota.deny_bulk(request)
+            return denied if denied is not None else await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
         key, count, unique = _decklist_quota_key(payload.decklist)
@@ -565,6 +586,8 @@ def create_app(
             if isinstance(reservation, JSONResponse):
                 return reservation
             shops = reservation.effective_shops
+        elif (denied := await quota.deny_bulk(request)) is not None:
+            return denied
         names = [e.name for e in unique_entries]
 
         async def events():

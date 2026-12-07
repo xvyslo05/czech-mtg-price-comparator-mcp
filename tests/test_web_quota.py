@@ -94,6 +94,9 @@ async def test_uncharged_outcomes(tmp_path, case):
 
 async def test_service_exception_is_not_charged(tmp_path):
     class Boom:
+        async def resolve_card(self, name):
+            return None
+
         async def compare_card(self, *a, **k):
             raise RuntimeError("boom")
 
@@ -249,6 +252,9 @@ async def test_integrity_error_means_free_repeat(tmp_path):
     holder = {}
 
     class Racing:
+        async def resolve_card(self, name):
+            return None
+
         async def compare_card(self, name, **kw):
             # A parallel request charges the same card between check and charge.
             with holder["env"].engine.begin() as conn:
@@ -272,6 +278,9 @@ async def test_parallel_overshoot_is_rolled_back_and_rejected(tmp_path):
     holder = {}
 
     class Racing:
+        async def resolve_card(self, name):
+            return None
+
         async def compare_card(self, name, **kw):
             with holder["env"].engine.begin() as conn:  # another card charged meanwhile
                 conn.execute(sqlalchemy.insert(U).values(
@@ -320,8 +329,10 @@ async def test_quota_disabled_changes_nothing(tmp_path):
         q = (await c.get("/v1/quota")).json()
         assert (q["limit"], q["used"], q["remaining"]) == (None, 0, None)
         assert q["decklists"]["limit"] is None
-        # decklists are open to everyone
-        assert (await c.post("/v1/decklists/optimize", json={"decklist": DECK})).status_code == 200
+        # decklists still need a verified login
+        assert (await c.post("/v1/decklists/optimize", json={"decklist": DECK})).status_code == 401
+        free, _ = await env.user()
+        assert (await free.post("/v1/decklists/optimize", json={"decklist": DECK})).status_code == 200
         cfg = (await c.get("/v1/config")).json()
         assert cfg["search"] == {"free": True, "quota_enabled": False, "max_name_length": 120}
         assert (await c.get("/v1/account/searches")).status_code == 401
@@ -624,8 +635,26 @@ async def test_quota_disabled_has_no_shop_restriction(tmp_path):
         assert len(r.json()["shops"]) == 5
         r = await c.get(COMPARE, params={"name": "Card A", "shops": ["najada"]})
         assert r.status_code == 200 and [s["shop"] for s in r.json()["shops"]] == ["najada"]
+        free, _ = await env.user()
         big = "\n".join(f"1 Card {i}" for i in range(30))
-        assert (await c.post(OPTIMIZE, json={"decklist": big})).status_code == 200
+        assert (await free.post(OPTIMIZE, json={"decklist": big})).status_code == 200
+
+
+async def test_quota_disabled_reports_real_plan_and_email_verification(tmp_path):
+    async with Env(tmp_path, quota=QuotaSettings(enabled=False)) as env:
+        anon = (await env.client().get("/v1/quota")).json()
+        assert (anon["plan"], anon["authenticated"], anon["email_verified"]) == ("anonymous", False, None)
+        unverified, _ = await env.user("u@example.com", verified=False)
+        q = (await unverified.get("/v1/quota")).json()
+        assert (q["plan"], q["authenticated"], q["email_verified"]) == ("anonymous", True, False)
+        free, _ = await env.user("v@example.com", ip="198.51.100.7")
+        q = (await free.get("/v1/quota")).json()
+        assert (q["plan"], q["authenticated"], q["email_verified"]) == ("free", True, True)
+        assert (q["limit"], q["remaining"], q["shops"]) == (None, None, None)
+        assert q["decklists"]["limit"] is None and q["decklists"]["remaining"] is None
+        premium, uid = await env.user("p@example.com", ip="198.51.100.8")
+        env.set_subscription(uid)
+        assert (await premium.get("/v1/quota")).json()["plan"] == "premium"
 
 
 # --- open beta switch (CZ_MTG_BETA_FREE_PREMIUM) ----------------------------

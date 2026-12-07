@@ -42,6 +42,17 @@ def _service(
     return CardCompareService(aggregator=agg, optimizer=opt, scryfall=scryfall)
 
 
+@pytest.fixture(autouse=True)
+def _open_bulk_gate(monkeypatch):
+    """These tests cover wiring, not access: the bulk auth gate (401/402 even
+    with the quota disabled) is pinned in test_web_decklist_check / _stream."""
+
+    async def allow(self, request):
+        return None
+
+    monkeypatch.setattr("cz_mtg_compare.web.quota.QuotaService.deny_bulk", allow)
+
+
 @pytest.fixture
 def client_factory():
     """Yields a function (svc) -> TestClient so each test owns its wiring."""

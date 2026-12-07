@@ -28,6 +28,8 @@ from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.mailer import SmtpMailer
 from cz_mtg_compare.web.quota import QuotaService, QuotaSettings
+
+from ._web_env import Env
 from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
 from cz_mtg_compare.web.sessions import load_session
 
@@ -96,11 +98,10 @@ async def test_shops_endpoint_hides_exception_text():
 # --- A5 / A6 -----------------------------------------------------------------
 
 
-async def test_card_cap_error_has_no_config_hint(monkeypatch):
+async def test_card_cap_error_has_no_config_hint(monkeypatch, tmp_path):
     monkeypatch.setenv("CZ_MTG_MAX_UNIQUE_CARDS", "2")
-    app = create_app()
-    transport = httpx.ASGITransport(app=app, client=("203.0.113.1", 1))
-    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+    async with Env(tmp_path, quota=QuotaSettings(enabled=False)) as env:
+        c, _ = await env.user()
         r = await c.post("/v1/decklists/optimize", json={"decklist": "1 A\n1 B\n1 C"})
     assert r.status_code == 400
     assert "3 unique cards" in r.json()["detail"] and "2-card" in r.json()["detail"]
