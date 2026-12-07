@@ -47,6 +47,7 @@ import json
 import logging
 import os
 import secrets
+from difflib import SequenceMatcher
 from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ import httpx
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from pydantic import ValidationError
 
 from sqlalchemy import delete, select
 from starlette.background import BackgroundTask
@@ -64,7 +66,7 @@ from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import OAuthIdentity, Session, User
-from ..decklist import parse_decklist
+from ..decklist import DecklistError, parse_decklist
 from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
@@ -154,6 +156,19 @@ CHECK_FALLBACK_BUDGET = 25
 # Scryfall requests (autocomplete and candidate lookups) one check may spend on
 # finding suggestions for names that are tokens, typos or otherwise unusable.
 CHECK_SUGGESTION_BUDGET = 20
+# A suggestion is pre-selectable only as a typo fix at least this similar.
+CHECK_CONFIDENT_RATIO = 0.85
+
+
+def _is_confident_suggestion(typed: str, card: CardInfo) -> bool:
+    """Legend shorthand ("Ragavan" -> "Ragavan, Nimble Pilferer") or a typo fix."""
+    typed_n = normalize_name(typed)
+    names = {normalize_name(card.name), normalize_name(shop_listed_name(card))}
+    return any(
+        n.startswith(typed_n + ",")
+        or SequenceMatcher(None, typed_n, n).ratio() >= CHECK_CONFIDENT_RATIO
+        for n in names
+    )
 
 # Verified against when a login names an unknown or password-less account,
 # so those attempts cost the same argon2 work as a wrong password.
@@ -269,7 +284,10 @@ def create_app(
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+        # Only decklist errors carry text meant for the caller; anything else
+        # may hold pydantic or internal details.
+        detail = str(exc) if isinstance(exc, DecklistError) else "invalid request"
+        return JSONResponse(status_code=400, content={"detail": detail})
 
     @app.exception_handler(AccountFeatureNotSupported)
     async def _capability_handler(
@@ -465,7 +483,9 @@ def create_app(
     ) -> DecklistCheckResponse | JSONResponse:
         """Verify card names against Scryfall. Same access as the bulk search
         but never charges (``reserve`` writes nothing, ``charge`` is not called)."""
-        parsed, unique_entries = unique_decklist_entries(payload.decklist)
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
+        parsed, unique_entries = _unique_entries(payload.decklist)
         if quota.enabled:
             # Same key as the search of this list, so a list already searched
             # today passes; no ``cards=``: the search enforces the plan's cap.
@@ -508,9 +528,7 @@ def create_app(
                     # No exact hit: a plausible fuzzy game card is a suggestion.
                     card = await svc.scryfall.resolve(name, exact=False)
                     if is_game_card(card) and is_plausible_suggestion(name, shop_listed_name(card)):
-                        return DecklistCheckEntry(
-                            name=name, count=count, status="suggestion", card=shop_listed_name(card)
-                        )
+                        return await suggestion(name, count, card)
                 # A token or other non-game hit is never "ok" or suggested; a
                 # typo or a name too short ("Ragavan") may still complete to a card.
                 try:
@@ -520,7 +538,27 @@ def create_app(
                     return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
                 if card is None:
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
-                return DecklistCheckEntry(name=name, count=count, status="suggestion", card=shop_listed_name(card))
+                return await suggestion(name, count, card)
+
+            async def suggestion(name: str, count: int, card: CardInfo) -> DecklistCheckEntry:
+                """A suggestion entry; ``confident`` only for a legend shorthand
+                or a typo fix. A shorthand ("Bolt") is swapped for the most
+                popular card containing it, when Scryfall answers in budget."""
+                suggested = shop_listed_name(card)
+                confident = _is_confident_suggestion(name, card)
+                typed_n = normalize_name(name)
+                if not confident and len(typed_n) >= 3 and typed_n in normalize_name(suggested) and spend():
+                    try:
+                        for popular in await svc.scryfall.popular_containing(name):
+                            listed = shop_listed_name(popular)
+                            if is_game_card(popular) and typed_n in normalize_name(listed):
+                                suggested = listed
+                                break
+                    except (httpx.HTTPError, ValueError):
+                        pass  # keep the text-similarity suggestion
+                return DecklistCheckEntry(
+                    name=name, count=count, status="suggestion", card=suggested, confident=confident
+                )
 
             return list(await asyncio.gather(*(one(e.name, e.quantity) for e in unique_entries)))
 
@@ -540,19 +578,25 @@ def create_app(
         payload: OptimizeDecklistRequest, request: Request
     ) -> DecklistOptimization | JSONResponse:
         async def run(effective: list[ShopId] | None) -> DecklistOptimization:
-            return await svc.optimize_decklist(
-                decklist=payload.decklist,
-                in_stock_only=payload.in_stock_only,
-                include_non_playable=payload.include_non_playable,
-                shops=effective,
-                exclude_shops=payload.exclude_shops,
-                strategy=payload.strategy,
-                min_condition=payload.min_condition,
-            )
+            try:
+                return await svc.optimize_decklist(
+                    decklist=payload.decklist,
+                    in_stock_only=payload.in_stock_only,
+                    include_non_playable=payload.include_non_playable,
+                    shops=effective,
+                    exclude_shops=payload.exclude_shops,
+                    strategy=payload.strategy,
+                    min_condition=payload.min_condition,
+                )
+            except (DecklistError, ValidationError):
+                raise  # a ValidationError may carry internal details
+            except ValueError as exc:  # cap / option messages are meant for the caller
+                raise DecklistError(str(exc)) from exc
 
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
         if not quota.enabled:
-            denied = await quota.deny_bulk(request)
-            return denied if denied is not None else await run(payload.shops)
+            return await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
         key, pieces, unique = _decklist_quota_key(payload.decklist)
@@ -568,6 +612,15 @@ def create_app(
             cards=unique,
         )
         return gated if isinstance(gated, JSONResponse) else gated.result
+
+    def _unique_entries(decklist: str):
+        """``unique_decklist_entries`` with its cap message marked caller-safe."""
+        try:
+            return unique_decklist_entries(decklist)
+        except (DecklistError, ValidationError):
+            raise  # a ValidationError may carry internal details
+        except ValueError as exc:
+            raise DecklistError(str(exc)) from exc
 
     def _decklist_quota_key(decklist: str) -> tuple[str, int, int]:
         """(quota key, total pieces, distinct card count) of a decklist."""
@@ -599,7 +652,9 @@ def create_app(
         # Dedupe like the optimizer does and enforce its card cap now: a
         # ValueError here is a 400 (as on the non-stream route), not an
         # error event after the headers are sent.
-        _, unique_entries = unique_decklist_entries(payload.decklist)
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
+        _, unique_entries = _unique_entries(payload.decklist)
         reservation = None
         label = ""
         shops = payload.shops

@@ -7,6 +7,11 @@ from enum import Enum
 from pydantic import BaseModel
 
 MAX_TOTAL_CARDS = 1000  # Generous sanity cap; the per-plan distinct-card cap bounds the cost.
+MAX_LINE_LENGTH = 300  # After whitespace collapsing; longer lines are reported, not matched.
+
+
+class DecklistError(ValueError):
+    """User-facing decklist problem; its message is safe to show to the caller."""
 
 # Each item is `[<qty>[x| x|×|ks|krát]] <name>`; no quantity means 1. Set/collector
 # hints in parens are stripped because they vary by source — we only
@@ -49,6 +54,17 @@ _TRAILING_QTY_RE = re.compile(r"\s+(?:[xX×]\s*(\d{1,4})|(\d{1,4})\s*[xX×])$")
 
 _COMMA_RE = re.compile(r",\s+")
 
+# Trailing tags added by Archidekt / Moxfield exports: `[Category]`, `^Tag,#hex^`
+# and whitespace-preceded `#word` / `#!word`. Stripped repeatedly from the end.
+_TAG_RE = re.compile(r"\s+(?:\[[^\]]*\]|\^[^^]*\^|#\S*)$")
+
+
+def _strip_tags(item: str) -> str:
+    item = item.rstrip()
+    while (m := _TAG_RE.search(item)) is not None:
+        item = item[: m.start()].rstrip()
+    return item
+
 
 def _split_items(line: str) -> list[str]:
     """Split a line into items: on `;` and `, <digit>`, and also on every
@@ -83,7 +99,11 @@ _SECTION_KEYWORDS: dict[str, DeckSection] = {
     "maybe": DeckSection.MAYBEBOARD,
     "commander": DeckSection.COMMANDER,
     "commanders": DeckSection.COMMANDER,
+    "companion": DeckSection.SIDEBOARD,
 }
+
+# Arena export header: `About` / `Name <deck name>`. Its lines are not cards.
+_ABOUT_HEADER = "about"
 
 
 class DecklistEntry(BaseModel):
@@ -121,34 +141,44 @@ def parse_decklist(text: str) -> DecklistParseResult:
     quantities (case-insensitive), a trailing `x4` / `×4` / `4x` quantity, an
     `SB:` prefix for sideboard items, and items without a quantity (count 1).
 
-    Raises ValueError if the parsed total exceeds MAX_TOTAL_CARDS.
+    Raises DecklistError if the parsed total exceeds MAX_TOTAL_CARDS.
     """
     entries: list[DecklistEntry] = []
     errors: list[str] = []
     section = DeckSection.MAIN
+    in_about = False
     total = 0
 
     for i, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
+        line = " ".join(raw.split())
         if not line:
             continue
         if line.startswith("//") or line.startswith("#"):
             continue
+        if len(line) > MAX_LINE_LENGTH:
+            errors.append(f"line {i}: line too long")
+            continue
 
         # Section header? Match if the whole line (sans trailing colon) is a known keyword.
         header = line.rstrip(":").strip().lower()
+        if header == _ABOUT_HEADER:
+            in_about = True
+            continue
         if header in _SECTION_KEYWORDS:
             section = _SECTION_KEYWORDS[header]
+            in_about = False
+            continue
+        if in_about:
             continue
 
         items = _split_items(line)
         for item in items:
-            shown = raw if len(items) == 1 else item.strip()
+            shown = line if len(items) == 1 else item.strip()
             item_section = section
             if sb := _SB_PREFIX_RE.match(item):
                 item = item[sb.end():]
                 item_section = DeckSection.SIDEBOARD
-            m = _LINE_RE.match(item)
+            m = _LINE_RE.match(_strip_tags(item))
             if not m:
                 errors.append(f"line {i}: could not parse {shown!r}")
                 continue
@@ -166,7 +196,7 @@ def parse_decklist(text: str) -> DecklistParseResult:
             entries.append(DecklistEntry(quantity=qty, name=name, section=item_section, raw_line=shown))
 
     if total > MAX_TOTAL_CARDS:
-        raise ValueError(
+        raise DecklistError(
             f"decklist has {total} cards, exceeds the {MAX_TOTAL_CARDS}-card limit"
         )
 
