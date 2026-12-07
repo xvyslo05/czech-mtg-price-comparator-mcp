@@ -154,3 +154,27 @@ async def test_unresolved_exact_name_still_returns_its_offers():
     )
     result = await _service(FakeScryfall(RuntimeError("down")), shop).compare_card("Lightning Bolt")
     assert sorted(o.price_czk for o in result.offers) == [4, 5]
+
+
+@pytest.mark.asyncio
+async def test_shop_code_unknown_to_scryfall_does_not_veto_name_match():
+    # Cerny rytir codes "Archenemy: Nicol Bolas" ANB, Scryfall's printing is E01.
+    shop = RecordingAdapter(
+        "cernyrytir",
+        offers=[
+            make_offer("cernyrytir", "Lightning Bolt", 40, edition="Archenemy: Nicol Bolas", set_code="ANB"),
+            make_offer(
+                "cernyrytir", "Lightning Bolt", 25, edition="Commander Legends: Battle for Baldur's Gate",
+                set_code="CLB", url="https://example.com/clb",
+            ),
+        ],
+    )
+    prints = [
+        CardPrint(set_code="E01", set_name="Archenemy: Nicol Bolas"),
+        CardPrint(set_code="CLB", set_name="Commander Legends: Battle for Baldur's Gate"),
+    ]
+    svc = _service(FakeScryfall(CardInfo(name="Lightning Bolt"), prints), shop)
+    offers = await svc.search_card("Lightning Bolt", edition="Archenemy: Nicol Bolas")
+    assert [o.set_code for o in offers] == ["ANB"]
+    offers = await svc.search_card("Lightning Bolt", edition="Commander Legends")
+    assert offers == []  # CLB belongs to another printing of the card

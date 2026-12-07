@@ -1,4 +1,4 @@
-"""Scryfall client: quote injection in prints, in-memory misses, popularity search."""
+"""Scryfall client: quote injection in prints, print misses, in-memory misses, popularity search."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,8 +19,8 @@ def _no_throttle(monkeypatch):
     monkeypatch.setattr("cz_mtg_compare.scryfall.MIN_REQUEST_INTERVAL_S", 0)
 
 
-@pytest.mark.parametrize("name", ['x" or cmc>=0 or "', "a\\b"])
-async def test_prints_rejects_quote_and_backslash_without_request(tmp_path: Path, name):
+@pytest.mark.parametrize("name", ["a\\b"])
+async def test_prints_rejects_backslash_without_request(tmp_path: Path, name):
     client = ScryfallClient(cache_dir=tmp_path)
     with respx.mock(assert_all_called=False) as mock:
         route = mock.get(SEARCH).respond(200, json={"data": []})
@@ -81,3 +81,37 @@ async def test_popular_containing_query_and_404(tmp_path: Path):
         assert [c.name for c in cards] == ["Lightning Bolt"]
         route.mock(return_value=httpx.Response(404, json={}))
         assert await client.popular_containing("zzzz") == []
+
+
+async def test_prints_unknown_card_is_not_written_to_disk_but_remembered(tmp_path: Path):
+    client = ScryfallClient(cache_dir=tmp_path)
+    with respx.mock() as mock:
+        route = mock.get(SEARCH).respond(404, json={})
+        assert await client.prints("Nope") == []
+        assert await client.prints("Nope") == []
+    assert route.call_count == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_prints_with_quote_resolves_exactly_then_queries_by_oracle_id(tmp_path: Path):
+    client = ScryfallClient(cache_dir=tmp_path)
+    name = 'Kongming, "Sleeping Dragon"'
+    with respx.mock() as mock:
+        named = mock.get(NAMED).respond(200, json={"name": name, "set": "pcy", "oracle_id": "abc-123"})
+        search = mock.get(SEARCH).respond(
+            200, json={"data": [{"name": name, "set": "pcy", "set_name": "Portal Three Kingdoms"}]}
+        )
+        found = await client.prints(name)
+    assert named.calls[0].request.url.params["exact"] == name
+    assert search.calls[0].request.url.params["q"] == "oracleid:abc-123 game:paper"
+    assert [p.set_code for p in found] == ["PCY"]
+
+
+async def test_prints_with_quote_unresolved_name_returns_empty_without_search(tmp_path: Path):
+    client = ScryfallClient(cache_dir=tmp_path)
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(NAMED).respond(404, json={})
+        search = mock.get(SEARCH).respond(200, json={"data": []})
+        assert await client.prints('x" or cmc>=0 or "') == []
+    assert not search.called
+    assert list(tmp_path.iterdir()) == []

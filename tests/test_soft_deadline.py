@@ -247,3 +247,90 @@ async def test_axionnow_all_products_too_slow_is_a_timeout(monkeypatch):
         mock.get(url__regex=rf"{AXION}/products/slow-\d\.js").mock(side_effect=slow)
         with pytest.raises(TimeoutError):
             await AxionNowAdapter(gbp_to_czk=30.0).search(SearchQuery(name="Lightning Bolt"))
+
+
+# --- partial results are cached briefly ------------------------------------------
+
+
+class _DeadlineAdapter(base.ShopAdapter):
+    """Reads one page, then (when ``slow``) runs past the soft deadline and asks
+    for a second page the way the paging adapters do."""
+
+    shop_id = "untap"
+    base_url = "https://example.com"
+
+    def __init__(self, clock: Clock, *, slow: bool, via_gather: bool = False) -> None:
+        self.clock, self.slow, self.via_gather = clock, slow, via_gather
+        self.calls = 0
+
+    async def search(self, query):
+        from ._factories import make_offer
+
+        self.calls += 1
+        deadline = Deadline()
+        if self.slow:
+            self.clock.advance(base.SOFT_DEADLINE_S + 1)
+        if self.via_gather:
+            async def hang():
+                await asyncio.sleep(30)
+
+            await deadline.gather([hang()])
+        else:
+            deadline.passed()
+        return [make_offer("untap", "Lightning Bolt")]
+
+
+@pytest.fixture
+def cache_clock(monkeypatch, clock):
+    from cz_mtg_compare import cache
+
+    monkeypatch.setattr(cache.time, "monotonic", clock)
+    return clock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_gather", [False, True])
+async def test_partial_result_is_cached_only_briefly(cache_clock, via_gather):
+    from cz_mtg_compare import aggregator
+    from cz_mtg_compare.aggregator import Aggregator
+
+    adapter = _DeadlineAdapter(cache_clock, slow=True, via_gather=via_gather)
+    agg = Aggregator([adapter])
+    query = SearchQuery(name="Lightning Bolt")
+    await agg.search(query)
+    await agg.search(query)
+    assert adapter.calls == 1  # fresh partial result still served from cache
+    cache_clock.advance(aggregator.PARTIAL_CACHE_TTL_S + 1)
+    await agg.search(query)
+    assert adapter.calls == 2  # expired long before CACHE_TTL_S
+
+
+@pytest.mark.asyncio
+async def test_complete_result_keeps_the_normal_ttl(cache_clock):
+    from cz_mtg_compare import aggregator
+    from cz_mtg_compare.aggregator import Aggregator
+
+    adapter = _DeadlineAdapter(cache_clock, slow=False)
+    agg = Aggregator([adapter])
+    query = SearchQuery(name="Lightning Bolt")
+    await agg.search(query)
+    cache_clock.advance(aggregator.PARTIAL_CACHE_TTL_S + 1)
+    await agg.search(query)
+    assert adapter.calls == 1
+    cache_clock.advance(aggregator.CACHE_TTL_S)
+    await agg.search(query)
+    assert adapter.calls == 2
+
+
+def test_ttl_cache_entry_ttl_is_never_longer_than_the_cache_ttl(monkeypatch):
+    from cz_mtg_compare import cache as cache_mod
+
+    t = [0.0]
+    monkeypatch.setattr(cache_mod.time, "monotonic", lambda: t[0])
+    c: cache_mod.TTLCache[int] = cache_mod.TTLCache(ttl_seconds=10)
+    c.set("short", 1, ttl=2)
+    c.set("long", 2, ttl=99)
+    t[0] = 3
+    assert c.get("short") is None and c.get("long") == 2
+    t[0] = 11
+    assert c.get("long") is None

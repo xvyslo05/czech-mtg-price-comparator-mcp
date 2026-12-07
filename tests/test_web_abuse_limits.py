@@ -172,6 +172,34 @@ async def test_stream_and_optimize_share_one_slot_and_release_on_finish_and_canc
         assert (await c.post(OPTIMIZE, json={"decklist": "1 Swamp"})).status_code == 200
 
 
+async def test_running_slot_refusal_gives_the_attempt_back(tmp_path):
+    adapter = StubAdapter("cernyrytir", offers=[make_offer(shop="cernyrytir")], delay_s=0.4)
+    async with Env(tmp_path, quota=settings(attempts_per_day=2), adapter=adapter) as env:
+        c, _ = await env.user()
+        running = asyncio.create_task(c.post(OPTIMIZE, json={"decklist": DECK}))  # attempt 1
+        await asyncio.sleep(0.1)
+        for path in (OPTIMIZE, STREAM, OPTIMIZE, STREAM):  # retries per Retry-After: 5
+            blocked = await c.post(path, json={"decklist": "1 Island"})
+            assert blocked.status_code == 429 and blocked.json()["code"] == "optimize_running"
+        assert (await running).status_code == 200
+        assert (await c.post(OPTIMIZE, json={"decklist": "1 Island"})).status_code == 200  # attempt 2
+
+
+def test_daily_counter_unhit_gives_one_back():
+    from cz_mtg_compare.web.quota import DailyCounter
+
+    counter = DailyCounter()
+    day = utc(2026, 12, 1).date()
+    counter.hit("a", day, 5)
+    counter.hit("a", day, 5)
+    counter.unhit("a", day)
+    assert counter.used("a", day) == 1
+    counter.unhit("a", day)
+    counter.unhit("a", day)  # never below zero
+    counter.unhit("a", utc(2026, 12, 2).date())  # another day: ignored
+    assert counter.used("a", day) == 0
+
+
 # --- SEC-4: mail ---------------------------------------------------------------
 
 
@@ -211,6 +239,27 @@ async def test_signup_per_ip_cap(tmp_path, monkeypatch):
         await env.user("d@example.com", ip="198.51.100.2")  # another address is fine
         env.clock.advance(days=1)
         assert (await c.post("/v1/auth/signup", json={"email": "c@example.com", "password": "longpassword"})).status_code == 201
+
+
+async def test_signup_cap_holds_for_concurrent_signups_and_counts_duplicates(tmp_path, monkeypatch):
+    monkeypatch.setenv("CZ_MTG_SIGNUP_PER_IP_PER_DAY", "5")
+    async with Env(tmp_path, quota=settings()) as env:
+        c = env.client("198.51.100.1")
+        responses = await asyncio.gather(
+            *(
+                c.post("/v1/auth/signup", json={"email": f"u{i}@example.com", "password": "longpassword"})
+                for i in range(6)
+            )
+        )
+        assert sorted(r.status_code for r in responses) == [201] * 5 + [429]
+        assert len(env.rows(User.__table__)) == 5
+        # An attempt refused with 409 (duplicate address) still counts toward the cap.
+        c2 = env.client("198.51.100.2")
+        for _ in range(5):
+            r = await c2.post("/v1/auth/signup", json={"email": "u0@example.com", "password": "longpassword"})
+            assert r.status_code == 409
+        r = await c2.post("/v1/auth/signup", json={"email": "new@example.com", "password": "longpassword"})
+        assert r.status_code == 429
 
 
 async def test_password_reset_mails_capped_per_account(tmp_path):

@@ -411,3 +411,30 @@ def test_lifespan_creates_and_disposes_engine():
     # the engine reference still points to the same object — i.e. the
     # lifespan didn't swap it out mid-flight.
     assert app.state.db_engine is engine_after_start
+
+
+def test_migration_0009_hashes_raw_ids_and_is_idempotent():
+    import hashlib
+    import importlib.util
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    spec = importlib.util.spec_from_file_location(
+        "migration_0009", REPO_ROOT / "migrations" / "versions" / "0009_hash_session_ids.py"
+    )
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    raw = "r" * 43  # raw ids are 43-char base64url
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE sessions (id VARCHAR(64) PRIMARY KEY)"))
+        conn.execute(sa.text("INSERT INTO sessions VALUES (:i)"), {"i": raw})
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+            migration.upgrade()  # a re-run must not hash the digest again
+        ids = {row[0] for row in conn.execute(sa.text("SELECT id FROM sessions"))}
+    assert ids == {digest}

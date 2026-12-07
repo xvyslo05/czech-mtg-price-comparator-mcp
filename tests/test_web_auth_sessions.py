@@ -264,3 +264,20 @@ def test_csrf_exempt_path_skips_check(client):
     that behaviour."""
     r = client.get("/v1/auth/csrf")
     assert r.status_code == 200
+
+def test_clear_cookies_carries_secure_and_samesite_for_host_cookies():
+    from fastapi import Response
+
+    from cz_mtg_compare.web.sessions import clear_cookies
+
+    settings = AuthCookieSettings(
+        session_cookie="__Host-cz_session", csrf_cookie="__Host-cz_csrf", secure=True, samesite="lax"
+    )
+    response = Response()
+    clear_cookies(response, settings)
+    headers = response.headers.getlist("set-cookie")
+    assert len(headers) == 2
+    for header in headers:
+        assert header.startswith("__Host-")
+        assert "Secure" in header and "SameSite=lax" in header and "Path=/" in header
+        assert "Domain" not in header

@@ -38,7 +38,9 @@ _ILLEGAL_EDITION_FULL = [
     re.compile(r"^(international\s+)?collector(?:s['’]?|['’]s)?\s+edition$", re.IGNORECASE),
     re.compile(r"^30th\s+anniversary\s+edition$", re.IGNORECASE),
 ]
-_ILLEGAL_EDITION_PARTS = ("world championship", "pro tour collector set")
+# "world championship deck" also covers "... decks"; the legal black-bordered
+# "World Championship Promos" must stay eligible.
+_ILLEGAL_EDITION_PARTS = ("world championship deck", "pro tour collector set")
 _ILLEGAL_SET_CODES = frozenset(
     {"CED", "CEI", "30A", "PTC", "WC97", "WC98", "WC99", "WC00", "WC01", "WC02", "WC03", "WC04", "WCD"}
 )

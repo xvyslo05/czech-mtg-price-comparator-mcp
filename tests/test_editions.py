@@ -29,7 +29,11 @@ def test_known_code_decides_when_offer_has_one():
     # even when the edition text contains the wanted name.
     assert edition_matches("Double Masters 2022: Extras", "2X2E", "Double Masters 2022", frozenset({"2X2"}))
     assert not edition_matches(
-        "Commander Legends: Battle for Baldur's Gate", "CLB", "Commander Legends", frozenset({"CMR"})
+        "Commander Legends: Battle for Baldur's Gate",
+        "CLB",
+        "Commander Legends",
+        frozenset({"CMR"}),
+        frozenset({"CMR", "CLB"}),
     )
     # Without a code on the offer, the name decides.
     assert edition_matches("Commander Legends", None, "Commander Legends", frozenset({"CMR"}))
@@ -94,6 +98,7 @@ def test_tournament_illegal(edition, code, name):
         ("Commander: Star Trek: Collector's Edition", "TRC"),
         ("Commander: Marvel Super Heroes: Collector's Edition", "MSC"),
         ("Revised Edition", "3ED"),
+        ("World Championship Promos", None),
         (None, None),
     ],
 )
@@ -140,3 +145,33 @@ def test_offer_model_normalizes_edition():
 )
 def test_is_same_site(url, ok):
     assert is_same_site(url, "www.blacklotus.cz") is ok
+
+
+_E01_PRINTS = frozenset({"E01", "2XM", "CMR", "CLB"})
+
+
+def test_unknown_shop_code_does_not_veto_name_match():
+    # Cerny rytir codes "Archenemy: Nicol Bolas" ANB; Scryfall's printing is E01.
+    assert edition_matches(
+        "Archenemy: Nicol Bolas", "ANB", "Archenemy: Nicol Bolas", frozenset({"E01"}), _E01_PRINTS
+    )
+    assert edition_matches(
+        "Double Masters 2022 Ext.", "2XX", "Double Masters 2022", frozenset({"2X2"}), frozenset({"2X2", "2XM"})
+    )
+    assert edition_matches(
+        "PD: Fire and Lightning", "PDL", "PD: Fire and Lightning", frozenset({"PD2"}), frozenset({"PD2", "E01"})
+    )
+
+
+def test_other_printing_code_still_vetoes_name_match():
+    assert not edition_matches(
+        "Commander Legends: Battle for Baldur's Gate",
+        "CLB",
+        "Commander Legends",
+        frozenset({"CMR"}),
+        frozenset({"CMR", "CLB"}),
+    )
+
+
+def test_wanted_code_prefix_matches():
+    assert edition_matches("x", "2X2E", "Double Masters 2022", frozenset({"2X2"}), frozenset({"2X2", "2XM"}))

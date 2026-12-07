@@ -225,6 +225,34 @@ def test_start_sets_session_and_csrf_cookies(app_factory):
     assert r.cookies.get(auth.csrf_cookie)
 
 
+def test_start_extends_a_reused_anonymous_session(app_factory):
+    from datetime import datetime, timedelta, timezone
+
+    app, sync_url, auth, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        soon = datetime.now(timezone.utc) + timedelta(seconds=30)
+        eng = sqlalchemy.create_engine(sync_url)
+        try:
+            with eng.begin() as conn:
+                conn.execute(
+                    sqlalchemy.text("UPDATE sessions SET expires_at = :e"), {"e": soon.replace(tzinfo=None)}
+                )
+        finally:
+            eng.dispose()
+        r = client.get("/v1/auth/oauth/google/start")  # same cookies: the session is reused
+        assert r.status_code == 302
+    assert _row_count(sync_url, "sessions") == 1
+    eng = sqlalchemy.create_engine(sync_url)
+    try:
+        with eng.connect() as conn:
+            raw = conn.execute(sqlalchemy.text("SELECT expires_at FROM sessions")).scalar_one()
+    finally:
+        eng.dispose()
+    expires = datetime.fromisoformat(str(raw)).replace(tzinfo=timezone.utc)
+    assert expires > datetime.now(timezone.utc) + auth.anon_session_ttl - timedelta(minutes=1)
+
+
 # --- /callback failure modes -------------------------------------------
 
 

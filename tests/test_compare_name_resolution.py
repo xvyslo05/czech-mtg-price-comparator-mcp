@@ -188,3 +188,11 @@ async def test_typo_in_full_dfc_name_is_accepted_and_front_face_used():
     svc = CardCompareService(aggregator=Aggregator([_shop()]), scryfall=Dfc())
     result = await svc.compare_card("Delver of Secret // Insectile Aberration")
     assert result.query.name == "Delver of Secrets"
+
+
+async def test_token_word_in_typed_name_keeps_token_products_in_single_search():
+    goblin = make_offer("tolarie", "Goblin Token", 5, url="https://example.com/g")
+    shop = StubAdapter("tolarie", table={"Goblin Token": [goblin]})
+    svc = CardCompareService(aggregator=Aggregator([shop]), scryfall=FakeScryfall())
+    result = await svc.compare_card("Goblin Token")
+    assert [o.card_name for o in result.offers] == ["Goblin Token"]

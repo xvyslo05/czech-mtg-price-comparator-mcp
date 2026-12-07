@@ -66,7 +66,7 @@ def _forms(name: str) -> set[str]:
     return {name, _squash(name)}
 
 
-def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
+def unresolved_match_kind(offer_name: str, typed: str, *, allow_token_names: bool = False) -> str | None:
     """How an offer name matches a typed name Scryfall did not resolve to a game card.
 
     ``"exact"``: the name (or its front face, never a back face) equals the typed
@@ -74,13 +74,15 @@ def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
     "A" counts too. ``"shorthand"``: the name starts with the typed name followed
     by "," (``Ragavan`` for ``Ragavan, Nimble Pilferer``). ``None``: no match;
     token products never match (the word "token" in several languages, or a
-    back face from ``_TOKEN_BACK_FACES`` behind the typed front face).
+    back face from ``_TOKEN_BACK_FACES`` behind the typed front face). With
+    ``allow_token_names`` (a single-card search) the word "token" is accepted
+    when the typed name itself contains it ("Goblin Token").
     """
     wanted = normalize_name(typed)
     if not wanted:
         return None
     raw = normalize_name(offer_name)
-    if _TOKEN_WORD_RE.search(raw):
+    if _TOKEN_WORD_RE.search(raw) and not (allow_token_names and _TOKEN_WORD_RE.search(wanted)):
         return None
     typed_names = {wanted, strip_decorations(wanted)} - {""}
     typed_full: set[str] = set()
@@ -102,5 +104,5 @@ def unresolved_match_kind(offer_name: str, typed: str) -> str | None:
     return None
 
 
-def unresolved_offer_matches(offer_name: str, typed: str) -> bool:
-    return unresolved_match_kind(offer_name, typed) is not None
+def unresolved_offer_matches(offer_name: str, typed: str, *, allow_token_names: bool = False) -> bool:
+    return unresolved_match_kind(offer_name, typed, allow_token_names=allow_token_names) is not None

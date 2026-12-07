@@ -34,7 +34,7 @@ unset or in-memory, SMTP is not configured, `CZ_MTG_QUOTA_HASH_SECRET` is unset
 while the quota is enabled, or `CZ_MTG_COOKIE_SECURE` is false. It also refuses
 any non-empty `CZ_MTG_<SHOP>_USER` / `_PASS` / `_PASSWORD` or Cardmarket credential (`MKM_APP_TOKEN`, `MKM_APP_SECRET`, `MKM_ACCESS_TOKEN`, `MKM_ACCESS_TOKEN_SECRET`),
 `CZ_MTG_QUOTA_ENABLED=false`, an `http://` `CZ_MTG_PUBLIC_BASE_URL`,
-`CZ_MTG_TRUSTED_PROXIES=*`, `CZ_MTG_COOKIE_SAMESITE=none` and
+`CZ_MTG_TRUSTED_PROXIES` trusting every peer (`*`, `0.0.0.0/0`, `::/0`), `CZ_MTG_COOKIE_SAMESITE=none` and
 `CZ_MTG_DATABASE_ECHO=true` (it logs session ids). It never fires for loopback
 base URLs. In production the app also serves no `/docs`, `/redoc` or
 `/openapi.json`, and uvicorn sends no `Server` header.
@@ -134,7 +134,8 @@ cardtutor.example {
 
 	import security_headers
 
-	# The e-mail links carry a one-time token in the query string: never log it.
+	# The e-mail links carry a one-time token in the query string: never log it,
+	# nor let it reach the log through the Referer of the page's asset requests.
 	log {
 		output file /var/log/caddy/cardtutor.access.log
 		format filter {
@@ -143,6 +144,7 @@ cardtutor.example {
 				request>uri query {
 					delete token
 				}
+				request>headers>Referer delete
 			}
 		}
 	}

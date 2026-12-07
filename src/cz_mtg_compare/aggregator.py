@@ -11,6 +11,7 @@ from time import perf_counter
 import httpx
 
 from .adapters import ShopAdapter, build_default_adapters
+from .adapters.base import PartialMarker, partial_marker
 from .cache import TTLCache
 from .filters import filter_playable
 from .http_client import pause_recorded
@@ -28,6 +29,8 @@ log = logging.getLogger(__name__)
 
 PER_SHOP_TIMEOUT_S = 20.0
 CACHE_TTL_S = 600.0  # 10 min
+# A result the adapter's soft deadline cut short is cached only briefly.
+PARTIAL_CACHE_TTL_S = 60.0
 CACHE_MAX_ENTRIES = 5000
 
 # Per-shop circuit breaker: after this many consecutive failed searches a shop
@@ -382,13 +385,22 @@ class Aggregator:
     async def _run_one(self, adapter: ShopAdapter, query: SearchQuery) -> tuple[list[Offer], bool]:
         """Return the shop's offers and whether they came from the cache."""
         fetched = False
+        marker = PartialMarker()
 
         async def fetch() -> list[Offer]:
             nonlocal fetched
             fetched = True
-            return await asyncio.wait_for(adapter.search(query), timeout=PER_SHOP_TIMEOUT_S)
+            token = partial_marker.set(marker)
+            try:
+                return await asyncio.wait_for(adapter.search(query), timeout=PER_SHOP_TIMEOUT_S)
+            finally:
+                partial_marker.reset(token)
 
-        offers = await self._cache.get_or_compute(self._cache_key(adapter, query), fetch)
+        offers = await self._cache.get_or_compute(
+            self._cache_key(adapter, query),
+            fetch,
+            lambda: PARTIAL_CACHE_TTL_S if marker.partial else None,
+        )
         return offers, not fetched
 
     def status(self) -> list[ShopStatus]:

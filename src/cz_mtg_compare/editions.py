@@ -51,22 +51,30 @@ def edition_matches(
     offer_set_code: str | None,
     wanted: str,
     wanted_codes: frozenset[str] = frozenset(),
+    other_codes: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether an offer belongs to the wanted edition.
 
-    True when the offer's set code equals ``wanted`` or one of ``wanted_codes``
-    (case-insensitive), or the normalized wanted tokens appear as a contiguous
-    run in the offer's normalized edition tokens. When the wanted printing's
-    codes are known and the offer has a set code, the code decides: a shop's
-    extras code (``2X2E``) still matches its base set (``2X2``), but an offer
-    coded for another set does not ("Commander Legends" is not CLB).
+    1. The offer's set code equals ``wanted`` or one of ``wanted_codes``
+       (case-insensitive), or starts with a wanted code of 3+ characters (a
+       shop's extras code ``2X2E`` still matches its base set ``2X2``): True.
+    2. The offer's set code equals the code of a different printing of the same
+       card (``other_codes``): False ("Commander Legends" is not CLB).
+    3. Otherwise the normalized wanted tokens must appear as a contiguous run in
+       the offer's normalized edition tokens. A shop code Scryfall does not know
+       (Cerny rytir "Archenemy: Nicol Bolas" is ANB, Scryfall E01) therefore
+       cannot veto a correct name match.
     """
     codes = {c.casefold() for c in wanted_codes}
     if offer_set_code:
         code = offer_set_code.strip().casefold()
-        if code and (code == wanted.strip().casefold() or code in codes):
+        if code and (
+            code == wanted.strip().casefold()
+            or code in codes
+            or any(len(c) >= 3 and code.startswith(c) for c in codes)
+        ):
             return True
-        if code and codes:
-            return any(len(c) >= 3 and code.startswith(c) for c in codes)
+        if code and code in {c.casefold() for c in other_codes} - codes:
+            return False
     needle = edition_tokens(wanted)
     return bool(needle) and _contains_run(edition_tokens(offer_edition), needle)

@@ -6,6 +6,7 @@ tests leave it unset or loopback and are never affected."""
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from urllib.parse import urlsplit
 
@@ -42,6 +43,16 @@ def is_in_memory_database(url: str) -> bool:
     if parsed.get_backend_name() != "sqlite":
         return False
     return parsed.database in (None, "", ":memory:") or parsed.query.get("mode") == "memory"
+
+
+def _trusts_every_peer(entry: str) -> bool:
+    """``*``, or a network with prefix length 0 (``0.0.0.0/0``, ``::/0``)."""
+    if entry == "*":
+        return True
+    try:
+        return ipaddress.ip_network(entry, strict=False).prefixlen == 0
+    except ValueError:
+        return False  # a plain host name or junk: not this check's business
 
 
 def check_production_config(
@@ -81,8 +92,9 @@ def check_production_config(
     base_url = os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip()
     if urlsplit(base_url).scheme == "http":
         missing.append("CZ_MTG_PUBLIC_BASE_URL must be https")
-    if os.environ.get("CZ_MTG_TRUSTED_PROXIES", "").strip() == "*":
-        missing.append("CZ_MTG_TRUSTED_PROXIES must not be * (name the proxy address)")
+    proxies = [e.strip() for e in os.environ.get("CZ_MTG_TRUSTED_PROXIES", "").split(",")]
+    if any(_trusts_every_peer(e) for e in proxies if e):
+        missing.append("CZ_MTG_TRUSTED_PROXIES must not trust every peer (*, 0.0.0.0/0, ::/0): name the proxy address")
     if os.environ.get("CZ_MTG_COOKIE_SAMESITE", "").strip().lower() == "none":
         missing.append("CZ_MTG_COOKIE_SAMESITE must not be none")
     if os.environ.get("CZ_MTG_DATABASE_ECHO", "").strip().lower() in {"1", "true", "yes"}:
