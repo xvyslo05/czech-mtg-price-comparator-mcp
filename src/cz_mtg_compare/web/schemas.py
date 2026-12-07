@@ -38,6 +38,8 @@ class DecklistCheckEntry(BaseModel):
     count: int
     status: Literal["ok", "suggestion", "unknown"]
     card: str | None = None  # canonical Scryfall name; None when unknown
+    # Suggestions only: True for a typo fix or legend shorthand (safe to pre-select).
+    confident: bool | None = None
 
 
 class DecklistCheckResponse(BaseModel):

@@ -89,7 +89,7 @@ async def test_denials_are_plain_json_before_streaming(tmp_path):
         r = await anon.post(STREAM, json={"decklist": DECK})
         assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
         assert r.headers["content-type"].startswith("application/json")
-        assert (await anon.post(STREAM, json={"decklist": "2000 Lightning Bolt"})).status_code == 400
+        assert (await anon.post(STREAM, json={"decklist": "2000 Lightning Bolt"})).status_code == 401
         assert (await anon.post(STREAM, json={})).status_code == 422
 
         unverified, _ = await env.user("u@example.com", verified=False, ip="198.51.100.10")

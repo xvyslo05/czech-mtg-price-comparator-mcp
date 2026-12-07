@@ -167,7 +167,7 @@ def test_value_error_becomes_400(client_factory):
     client = TestClient(app)
     r = client.get("/_test/value-error")
     assert r.status_code == 400
-    assert r.json() == {"detail": "boom"}
+    assert r.json() == {"detail": "invalid request"}
 
 
 def test_capability_error_becomes_409(client_factory):

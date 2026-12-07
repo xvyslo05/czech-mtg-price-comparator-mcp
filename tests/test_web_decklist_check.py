@@ -70,9 +70,9 @@ async def test_ok_suggestion_unknown_and_case_insensitive_merge(tmp_path):
         assert r.status_code == 200
         assert r.json() == {
             "entries": [
-                {"name": "sol ring", "count": 4, "status": "ok", "card": "Sol Ring"},
-                {"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring"},
-                {"name": "Zzzz", "count": 2, "status": "unknown", "card": None},
+                {"name": "sol ring", "count": 4, "status": "ok", "card": "Sol Ring", "confident": None},
+                {"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring", "confident": True},
+                {"name": "Zzzz", "count": 2, "status": "unknown", "card": None, "confident": None},
             ],
             "unparsed": [],
         }
@@ -111,6 +111,7 @@ async def test_name_missed_by_collection_found_by_exact_resolve(tmp_path):
                 "count": 1,
                 "status": "ok",
                 "card": "Delver of Secrets // Insectile Aberration",
+                "confident": None,
             }
         ]
 
@@ -146,7 +147,7 @@ async def test_access_matches_bulk_search(tmp_path):
         anon = env.client("198.51.100.9")
         r = await anon.post(CHECK, json={"decklist": "1 Island"})
         assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
-        assert (await anon.post(CHECK, json={"decklist": "2000 Island"})).status_code == 400
+        assert (await anon.post(CHECK, json={"decklist": "2000 Island"})).status_code == 401
         assert (await anon.post(CHECK, json={})).status_code == 422
 
         unverified, _ = await env.user("u@example.com", verified=False, ip="198.51.100.10")
@@ -239,7 +240,7 @@ async def test_fallback_budget_limits_per_name_requests(tmp_path):
         # Names whose suggestion lookup ran are unknown; once that budget is spent the rest stay unverified.
         assert {e["status"] for e in entries[:25]} <= {"unknown", "ok"}
         assert entries[25:] == [
-            {"name": n, "count": 1, "status": "ok", "card": n} for n in names[25:]
+            {"name": n, "count": 1, "status": "ok", "card": n, "confident": None} for n in names[25:]
         ]
 
 
@@ -253,8 +254,8 @@ async def test_overlong_name_is_unknown_and_never_sent(tmp_path):
         sent = json.loads(route.calls[0].request.content)["identifiers"]
         assert sent == [{"name": "Sol Ring"}]
         assert r.json()["entries"] == [
-            {"name": "Sol Ring", "count": 1, "status": "ok", "card": "Sol Ring"},
-            {"name": long_name, "count": 1, "status": "unknown", "card": None},
+            {"name": "Sol Ring", "count": 1, "status": "ok", "card": "Sol Ring", "confident": None},
+            {"name": long_name, "count": 1, "status": "unknown", "card": None, "confident": None},
         ]
 
 
@@ -284,8 +285,8 @@ async def test_unrelated_fuzzy_match_is_unknown_and_partial_name_is_a_suggestion
             r = await free.post(CHECK, json={"decklist": "5 sol rng\n1 atraxa"})
         assert r.status_code == 200
         assert r.json()["entries"] == [
-            {"name": "sol rng", "count": 5, "status": "unknown", "card": None},
-            {"name": "atraxa", "count": 1, "status": "suggestion", "card": "Atraxa, Praetors' Voice"},
+            {"name": "sol rng", "count": 5, "status": "unknown", "card": None, "confident": None},
+            {"name": "atraxa", "count": 1, "status": "suggestion", "card": "Atraxa, Praetors' Voice", "confident": True},
         ]
 
 
@@ -320,8 +321,8 @@ async def test_token_hits_are_never_ok_and_legend_shorthand_is_suggested(tmp_pat
             )
             r = await free.post(CHECK, json={"decklist": "4 Ragavan\n1 Jace"})
         assert r.json()["entries"] == [
-            {"name": "Ragavan", "count": 4, "status": "suggestion", "card": "Ragavan, Nimble Pilferer"},
-            {"name": "Jace", "count": 1, "status": "suggestion", "card": "Jace, the Mind Sculptor"},
+            {"name": "Ragavan", "count": 4, "status": "suggestion", "card": "Ragavan, Nimble Pilferer", "confident": True},
+            {"name": "Jace", "count": 1, "status": "suggestion", "card": "Jace, the Mind Sculptor", "confident": True},
         ]
 
 
@@ -335,7 +336,7 @@ async def test_fuzzy_token_is_not_suggested_and_token_completions_are_skipped(tm
             mock.get(AUTOCOMPLETE, params={"q": "swords"}).respond(200, json=completions("Swords Token"))
             mock.get(NAMED, params={"exact": "Swords Token"}).respond(200, json=token("Sword"))
             r = await free.post(CHECK, json={"decklist": "1 swords"})
-        assert r.json()["entries"] == [{"name": "swords", "count": 1, "status": "unknown", "card": None}]
+        assert r.json()["entries"] == [{"name": "swords", "count": 1, "status": "unknown", "card": None, "confident": None}]
 
 
 async def test_transposed_typos_are_completed_through_autocomplete(tmp_path):
@@ -403,4 +404,82 @@ async def test_ambiguous_legend_shorthand_is_not_suggested(tmp_path):
                 200, json=completions("Jace, Cunning Castaway", "Jace, the Mind Sculptor", "Jace's Ingenuity")
             )
             r = await free.post(CHECK, json={"decklist": "1 Jace"})
-        assert r.json()["entries"] == [{"name": "Jace", "count": 1, "status": "unknown", "card": None}]
+        assert r.json()["entries"] == [{"name": "Jace", "count": 1, "status": "unknown", "card": None, "confident": None}]
+
+
+SEARCH = "https://api.scryfall.com/cards/search"
+
+
+async def test_shorthand_gets_popular_card_and_is_not_confident(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock(assert_all_called=True) as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], ["Bolt"]))
+            mock.get(NAMED, params={"exact": "Bolt"}).respond(404, json={})
+            mock.get(NAMED, params={"fuzzy": "Bolt"}).respond(200, json=card("Bolt Bend"))
+            search = mock.get(SEARCH).respond(
+                200,
+                json={
+                    "data": [
+                        {**card("Bolt Token"), "layout": "token"},
+                        card("Lightning Bolt"),
+                        card("Bolt Bend"),
+                    ]
+                },
+            )
+            r = await free.post(CHECK, json={"decklist": "4 Bolt"})
+        assert r.json()["entries"] == [
+            {"name": "Bolt", "count": 4, "status": "suggestion", "card": "Lightning Bolt", "confident": False}
+        ]
+        assert search.calls[0].request.url.params["q"] == 'name:"Bolt" game:paper'
+
+
+async def test_popularity_failure_keeps_previous_suggestion(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock() as mock:
+            mock.post(COLLECTION).mock(return_value=collection([], ["Bolt"]))
+            mock.get(NAMED, params={"exact": "Bolt"}).respond(404, json={})
+            mock.get(NAMED, params={"fuzzy": "Bolt"}).respond(200, json=card("Bolt Bend"))
+            mock.get(SEARCH).respond(500)
+            r = await free.post(CHECK, json={"decklist": "4 Bolt"})
+        entry = r.json()["entries"][0]
+        assert (entry["card"], entry["confident"]) == ("Bolt Bend", False)
+
+
+async def test_typo_is_confident_and_non_substring_skips_popularity(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        with respx.mock() as mock:  # any search call would be unmocked -> error
+            mock.post(COLLECTION).mock(return_value=collection([], ["Thoughtsieze", "soulring2"]))
+            mock.get(NAMED, params={"exact": "Thoughtsieze"}).respond(404, json={})
+            mock.get(NAMED, params={"fuzzy": "Thoughtsieze"}).respond(200, json=card("Thoughtseize"))
+            mock.get(NAMED, params={"exact": "soulring2"}).respond(404, json={})
+            mock.get(NAMED, params={"fuzzy": "soulring2"}).respond(200, json=card("Ensoul Ring"))
+            r = await free.post(CHECK, json={"decklist": "1 Thoughtsieze\n1 soulring2"})
+        got = [(e["card"], e["confident"]) for e in r.json()["entries"]]
+        assert got == [("Thoughtseize", True), ("Ensoul Ring", False)]
+
+
+async def test_anonymous_denied_before_parsing(tmp_path, monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("parser must not run")
+
+    monkeypatch.setattr("cz_mtg_compare.web.app.parse_decklist", boom)
+    monkeypatch.setattr("cz_mtg_compare.web.app.unique_decklist_entries", boom)
+    async with env_for(tmp_path, quota=settings()) as env:
+        anon = env.client("198.51.100.9")
+        for path in (CHECK, "/v1/decklists/optimize", "/v1/decklists/optimize/stream"):
+            r = await anon.post(path, json={"decklist": "1 Island"})
+            assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
+        unverified, _ = await env.user("u@example.com", verified=False, ip="198.51.100.10")
+        for path in (CHECK, "/v1/decklists/optimize", "/v1/decklists/optimize/stream"):
+            r = await unverified.post(path, json={"decklist": "1 Island"})
+            assert r.status_code == 402 and r.json()["code"] == "plan_required"
+
+
+async def test_decklist_error_text_is_shown_other_value_errors_are_generic(tmp_path):
+    async with env_for(tmp_path, quota=settings()) as env:
+        free, _ = await env.user()
+        r = await free.post(CHECK, json={"decklist": "2000 Island"})
+        assert r.status_code == 400 and "2000 cards" in r.json()["detail"]

@@ -215,8 +215,8 @@ async def test_decklist_gating(tmp_path):
         anon = env.client("198.51.100.9")
         r = await anon.post("/v1/decklists/optimize", json={"decklist": DECK})
         assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
-        # invalid list: 400 before any auth/quota step
-        assert (await anon.post("/v1/decklists/optimize", json={"decklist": "2000 Lightning Bolt"})).status_code == 400
+        # access is denied before the list is parsed, so an invalid list is a 401 too
+        assert (await anon.post("/v1/decklists/optimize", json={"decklist": "2000 Lightning Bolt"})).status_code == 401
 
         unverified, _ = await env.user("u@example.com", verified=False, ip="198.51.100.10")
         r = await unverified.post("/v1/decklists/optimize", json={"decklist": DECK})
@@ -358,6 +358,7 @@ async def test_search_history(tmp_path):
         assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
         assert [s["name"] for s in r.json()["searches"]] == ["Card C", "Card B", "Card A"]
         assert r.json()["searches"][0]["searched_at"].endswith("Z")
+        assert {s["kind"] for s in r.json()["searches"]} == {"card"}
         assert len((await c.get("/v1/account/searches", params={"limit": 2})).json()["searches"]) == 2
         for bad in (0, 201):
             assert (await c.get("/v1/account/searches", params={"limit": bad})).status_code == 422
@@ -624,6 +625,11 @@ async def test_card_and_bulk_searches_share_one_budget(tmp_path):
         assert (await c.post(OPTIMIZE, json={"decklist": "1 Card 2"})).status_code == 200  # repeat stays free
         hist = (await c.get("/v1/account/searches")).json()["searches"]
         assert sorted(h["name"] for h in hist) == ["Card A", "Seznam: 1 karta, 1 kus", "Seznam: 1 karta, 1 kus"]
+        assert sorted((h["name"], h["kind"]) for h in hist) == [
+            ("Card A", "card"),
+            ("Seznam: 1 karta, 1 kus", "decklist"),
+            ("Seznam: 1 karta, 1 kus", "decklist"),
+        ]
 
 
 async def test_quota_disabled_has_no_shop_restriction(tmp_path):

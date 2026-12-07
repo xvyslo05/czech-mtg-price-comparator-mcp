@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import os
 import math
@@ -453,6 +454,24 @@ class QuotaService:
             return self._denied(caller, "decklist", 0, "plan_required")
         return None
 
+    async def bulk_precheck(self, request: Request) -> JSONResponse | None:
+        """Denials that do not depend on the decklist (anonymous 401, no bulk
+        plan / unverified 402 ``plan_required``, 503), so they can be answered
+        before the list is parsed. List-dependent denials (cap, daily limit)
+        stay with ``reserve``. ``None`` means the list may be parsed."""
+        if not self.enabled:
+            return await self.deny_bulk(request)
+        result = await self.reserve(request, kind="decklist", key="")
+        if not isinstance(result, JSONResponse):
+            return None
+        if result.status_code in (401, 503):
+            return result
+        try:
+            code = json.loads(result.body).get("code")
+        except (ValueError, AttributeError):
+            return None
+        return result if code == "plan_required" else None
+
     # --- check, search, charge -----------------------------------------
 
     async def reserve(
@@ -710,7 +729,7 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
             async with quota._factory(request)() as db:  # noqa: SLF001
                 rows = (
                     await db.execute(
-                        select(SearchUsage.label, SearchUsage.created_at)
+                        select(SearchUsage.label, SearchUsage.created_at, SearchUsage.kind)
                         .where(SearchUsage.user_id == session.user_id)
                         .order_by(SearchUsage.created_at.desc())
                         .limit(limit)
@@ -724,12 +743,13 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
                 headers=no_store,
             )
         searches = []
-        for label, created_at in rows:
+        for label, created_at, kind in rows:
             if created_at.tzinfo is None:
                 created_at = created_at.replace(tzinfo=timezone.utc)
             searches.append(
                 {
                     "name": label,
+                    "kind": kind,
                     "searched_at": created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
                 }
             )

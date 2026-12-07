@@ -172,6 +172,23 @@ bar from it), `auth`, `feedback`, `billing` and `search`
 
 The `decklist` field of `POST /v1/decklists/optimize`, `.../optimize/stream` and
 `.../check` may be at most 100,000 characters; longer bodies answer `422`.
+The three decklist endpoints answer the list-independent denials (`401`
+anonymous, `402 plan_required`) before the list is parsed, so a rejected caller
+never costs parser time. After whitespace is collapsed, a line longer than 300
+characters is not parsed; it is reported as `line N: line too long` in
+`unparsed` / `errors`.
+
+Decklist syntax notes: Arena exports start with an `About` section (`About` /
+`Name <deck name>`); every line up to the next section header is ignored (not a
+card, not an error). A `Companion` section is bought like the sideboard.
+Section headers are case-insensitive with an optional trailing colon. Trailing
+tags of Archidekt / Moxfield exports are stripped before matching, repeatedly:
+`[Category]`, `^Tag,#hex^` and whitespace-preceded `#word` / `#!word`, also
+after the set / collector number / `*F*` chunk (`1x Counterspell [Interaction]
+^Have,#37d67a^`, `2 Brainstorm #!Cantrip`).
+
+A `ValueError` raised outside decklist parsing answers `400 {"detail": "invalid
+request"}`; only decklist errors (card cap, unique-card cap) return their text.
 `POST /v1/auth/verify/request` sends at most one mail per 120 seconds and 5 per
 rolling 24 hours per user; a throttled call answers `202 {"sent": true}` like a
 successful one but issues no token and sends no mail.
@@ -295,7 +312,7 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   separate from `search` and `optimize`. Answer `200`:
 
   ```json
-  {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring"}],
+  {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring", "confident": true}],
    "unparsed": ["line 3: could not parse '(not a card)'"]}
   ```
 
@@ -318,6 +335,19 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   the first `max(4, len/2)` characters is tried and the most similar plausible
   completion wins (`Thoughtsieze` → `Thoughtseize`, `sol rnig` → `Sol Ring`).
   If nothing qualifies the name is `unknown`.
+
+  Every `suggestion` carries `confident` (`ok` / `unknown` entries: `null`).
+  It is `true` for a legend shorthand (the card name starts with the typed
+  text plus a comma: `Ragavan` → `Ragavan, Nimble Pilferer`) or a typo fix
+  (difflib similarity of the normalized names, also against the front face, at
+  least 0.85: `Thoughtsieze` → `Thoughtseize`); otherwise `false`. Clients
+  pre-select only confident suggestions. Popularity rule: for a not confident
+  suggestion whose card name contains the typed text (at least 3 characters,
+  a shorthand such as `Bolt` or `Goyf`, not a typo), the check asks Scryfall
+  `GET /cards/search` with `q=name:"<typed>" game:paper`, `order=edhrec`,
+  `unique=cards` and suggests the first game card whose name contains the typed
+  text (`Bolt` → `Lightning Bolt`, still `confident: false`). This costs one
+  unit of the suggestion budget; on a failure the earlier suggestion stays.
   Names longer than 120 characters are `unknown` without any lookup. At most 25
   names per request that the batch missed get per-name lookups (list order); the
   remaining misses are returned as `ok` with `card` equal to the typed name
@@ -340,7 +370,8 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   no-store`. With quota disabled `limit`, `remaining`, `max_cards` and `shops`
   are `null`.
 - `GET /v1/account/searches?limit=50` (1-200, login required) lists charged
-  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at"}]}`,
+  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at", "kind"}]}` (`kind` is `"card"` or
+  `"decklist"`; clients must not turn a `decklist` item into a card search),
   newest first.
 - If the quota store is unavailable, searches fail closed with
   `503 {"detail": "search temporarily unavailable"}`.

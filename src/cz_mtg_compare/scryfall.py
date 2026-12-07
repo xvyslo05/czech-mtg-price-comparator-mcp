@@ -26,6 +26,11 @@ PRINTS_MAX_PAGES = 3
 PRINTS_TIMEOUT_S = 8.0
 # Unlike other cache entries, printings go stale when a card is reprinted.
 PRINTS_CACHE_TTL_S = 7 * 24 * 3600
+# Not-found results live in memory only: a disk file per distinct name would let
+# anonymous clients grow the cache directory without bound.
+MISS_CACHE_MAX = 5000
+MISS_CACHE_TTL_S = 3600
+POPULAR_TIMEOUT_S = 8.0
 
 
 def _default_cache_dir() -> Path:
@@ -138,6 +143,25 @@ class ScryfallClient:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._last_request_at: float = 0.0
         self._lock = asyncio.Lock()
+        self._misses: dict[tuple[str, str], float] = {}  # (mode, name) -> expiry (monotonic)
+
+    def _is_miss(self, mode: str, name: str) -> bool:
+        key = (mode, name.lower().strip())
+        expires = self._misses.get(key)
+        if expires is None:
+            return False
+        if expires <= time.monotonic():
+            del self._misses[key]
+            return False
+        return True
+
+    def _remember_miss(self, mode: str, name: str) -> None:
+        now = time.monotonic()
+        if len(self._misses) >= MISS_CACHE_MAX:
+            self._misses = {k: v for k, v in self._misses.items() if v > now}
+            while len(self._misses) >= MISS_CACHE_MAX:
+                del self._misses[next(iter(self._misses))]  # oldest insertion
+        self._misses[(mode, name.lower().strip())] = now + MISS_CACHE_TTL_S
 
     def _cache_path(self, mode: str, name: str) -> Path:
         return self._cache_dir / f"{mode}-{_key(name)}.json"
@@ -168,9 +192,11 @@ class ScryfallClient:
         cache_path = self._cache_path(mode, name)
         cached = self._read_cache(cache_path)
         if cached is not None:
-            if cached.get("__not_found__"):
+            if cached.get("__not_found__"):  # legacy entry from older versions
                 return None
             return _to_card_info(cached)
+        if self._is_miss(mode, name):
+            return None
 
         await self._throttle()
         client = await get_client()
@@ -182,7 +208,7 @@ class ScryfallClient:
                 headers={"Accept": "application/json"},
             )
         if resp.status_code == 404:
-            self._write_cache(cache_path, {"__not_found__": True})
+            self._remember_miss(mode, name)
             return None
         resp.raise_for_status()
         payload = resp.json()
@@ -298,6 +324,8 @@ class ScryfallClient:
         Raises ``httpx.HTTPError`` or ``TimeoutError`` on failure; failures are
         never cached.
         """
+        if '"' in name or "\\" in name:
+            return []  # would break out of the quoted Scryfall term
         path = self._cache_path("prints", name)
         try:
             fresh = time.time() - path.stat().st_mtime < PRINTS_CACHE_TTL_S
@@ -343,6 +371,35 @@ class ScryfallClient:
             if not body.get("has_more") or not url:
                 break
         return list(found.values())
+
+    async def popular_containing(self, text: str) -> list[CardInfo]:
+        """Paper cards whose name contains ``text``, most popular (EDHREC order)
+        first; the caller filters them. Not cached. Raises ``httpx.HTTPError``
+        on failure; a 404 from Scryfall means no results."""
+        text = text.replace('"', "").replace("\\", "").strip()
+        if not text:
+            return []
+        await self._throttle()
+        client = await get_client()
+        async with host_slot("api.scryfall.com"):
+            resp = await client.get(
+                f"{API_BASE}/cards/search",
+                params={
+                    "q": f'name:"{text}" game:paper',
+                    "order": "edhrec",
+                    "unique": "cards",
+                },
+                headers={"Accept": "application/json"},
+                timeout=POPULAR_TIMEOUT_S,
+            )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return [
+            _to_card_info(card)
+            for card in resp.json().get("data") or []
+            if isinstance(card, dict)
+        ]
 
     async def autocomplete(self, query: str, *, limit: int = 10) -> list[str]:
         """Card-name suggestions for a partial name; not cached on disk.
