@@ -194,6 +194,24 @@ true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
 bar from it), `auth`, `feedback`, `billing` and `search`
 (`free`, `quota_enabled`, `max_name_length`).
 
+## Bulk shopping plan lines
+
+Each line of `shopping_plan[].lines[]` (`POST /v1/decklists/optimize` and the
+`result` event of `.../optimize/stream`) carries `quantity`, `name`, `edition`,
+`condition`, `foil`, `language`, `stock_exact`, `unit_price_czk`, `subtotal_czk`,
+`url` and, for foreign shops, the shop's own price:
+
+- `currency`: ISO code of the offer (`"CZK"`, `"EUR"`, `"GBP"`, `"PLN"`, `"DKK"`).
+  Default `"CZK"`.
+- `unit_price_native`: the unit price in `currency` as the shop shows it
+  (`2.5` with `currency: "EUR"` next to `unit_price_czk: 61`). `null` for CZK offers.
+
+Typed names that resolve to the same Scryfall card (`Delver of Secrets // Insectile
+Aberration` and `Delver of Secrets`, `Fire // Ice` and `Fire/Ice`) are one pick with
+the summed quantity under the first typed name, and `unique_cards` counts the merged
+cards. The stream still reports one `card` progress event per originally listed name
+(the `start` event's `cards`), so `done` reaches `total`.
+
 ## Request limits
 
 The `decklist` field of `POST /v1/decklists/optimize`, `.../optimize/stream` and

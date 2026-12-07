@@ -89,6 +89,15 @@ def load_fixture(fixtures_dir: Path):
 
 
 @pytest.fixture(autouse=True)
+def _no_host_pacing(monkeypatch):
+    """Real pacing would slow adapter tests down; pacing tests set their own
+    intervals. Pause and pacing state never leaks between tests."""
+    monkeypatch.setattr(_http_client, "HOST_MIN_INTERVAL_S", {})
+    for name in ("_host_locks", "_next_start", "_pause_until", "_pause_recorded_at"):
+        monkeypatch.setattr(_http_client, name, {})
+
+
+@pytest.fixture(autouse=True)
 async def _reset_http_client():
     """The shared httpx.AsyncClient is bound to its creation event loop.
     pytest-asyncio creates a fresh loop per test, so we must release the client

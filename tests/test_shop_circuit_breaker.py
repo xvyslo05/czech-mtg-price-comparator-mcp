@@ -6,6 +6,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from cz_mtg_compare import aggregator as aggregator_mod
+from cz_mtg_compare import http_client
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.models import SearchQuery
 from cz_mtg_compare.service import CardCompareService
@@ -20,6 +22,13 @@ class _Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+@pytest.fixture(autouse=True)
+def _no_burst_window(monkeypatch):
+    # The older tests below count every failure with a frozen clock; burst
+    # handling has its own tests, which restore the real window.
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 0.0)
 
 
 def _agg(adapters, clock, threshold=3, cooldown=900.0):
@@ -499,3 +508,96 @@ def test_v1_shops_reports_open_shop_over_http():
     assert row["ok"] is False
     assert row["last_error"] == "Unavailable: Shop temporarily unavailable"
     assert "secret" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_burst_of_failures_counts_once(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    adapter = _failing()
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    await asyncio.gather(*(_search(agg, f"c{i}") for i in range(6)))
+    assert adapter.call_count == 6
+    # still closed: one wave counted as a single failure
+    result = await _search(agg, "next")
+    assert result.shops[0].error.code == "adapter_error"
+    assert adapter.call_count == 7
+
+
+@pytest.mark.asyncio
+async def test_failures_spaced_beyond_window_open_breaker(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    adapter = _failing()
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    for i in range(3):
+        await _search(agg, f"c{i}")
+        clock.now += 5.5
+    result = await _search(agg, "after")
+    assert adapter.call_count == 3
+    assert result.shops[0].error.code == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_success_resets_burst_tracking(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    state = {"raise": True}
+
+    class _Flaky(StubAdapter):
+        async def search(self, query):
+            self.call_count += 1
+            if state["raise"]:
+                raise httpx.ConnectError("x")
+            return [make_offer("tolarie")]
+
+    adapter = _Flaky("tolarie")
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    await _search(agg, "a")
+    clock.now += 6
+    state["raise"] = False
+    await _search(agg, "b")
+    state["raise"] = True
+    # immediately after the success: counts as a fresh failure, not a burst member
+    for i in range(3):
+        clock.now += 6
+        await _search(agg, f"d{i}")
+    assert (await _search(agg, "x")).shops[0].error.code == "unavailable"
+
+
+def _http_429(host="tolarie.cz"):
+    request = httpx.Request("GET", f"https://{host}/x")
+    response = httpx.Response(429, request=request)
+    return httpx.HTTPStatusError("429", request=request, response=response)
+
+
+@pytest.mark.asyncio
+async def test_429_with_recorded_pause_does_not_count(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    monkeypatch.setattr(http_client, "_pause_until", {})
+    monkeypatch.setattr(http_client, "_pause_recorded_at", {})
+    http_client.pause_host("www.tolarie.cz", 5.0)
+    adapter = StubAdapter("tolarie", raise_exc=_http_429())
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    for i in range(6):
+        clock.now += 6
+        await _search(agg, f"c{i}")
+    assert adapter.call_count == 6
+    result = await _search(agg, "after")
+    assert result.shops[0].error.code == "adapter_error"
+
+
+@pytest.mark.asyncio
+async def test_429_without_recorded_pause_still_counts(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    monkeypatch.setattr(http_client, "_pause_until", {})
+    monkeypatch.setattr(http_client, "_pause_recorded_at", {})
+    adapter = StubAdapter("tolarie", raise_exc=_http_429())
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    for i in range(3):
+        clock.now += 6
+        await _search(agg, f"c{i}")
+    result = await _search(agg, "after")
+    assert result.shops[0].error.code == "unavailable"

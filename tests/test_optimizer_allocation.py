@@ -160,7 +160,8 @@ async def test_same_card_under_two_names_shares_stock():
     resolve = _resolver({k: ResolvedName("Aether Vial", ["Aether Vial"])
                          for k in ("aether vial", "æther vial")})
     result = await _run(agg, "1 Æther Vial\n1 Aether Vial", resolve_names=resolve)
-    assert sorted(p.missing_quantity for p in result.picks) == [0, 1]
+    # Name variants of one card are merged into a single pick of quantity 2.
+    assert [(p.quantity, p.missing_quantity) for p in result.picks] == [(2, 1)]
 
 
 async def test_identical_duplicate_offers_do_not_double_stock():
