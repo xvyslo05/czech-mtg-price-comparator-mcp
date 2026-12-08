@@ -96,9 +96,35 @@ the canonical name, the front-face name for the layouts listed below, and the
 card's printed names in other languages (at most 3 Scryfall result pages,
 8 s). A shop emptied by the filter stays `success` with `offer_count` 0; the
 top-level `status` becomes `no_results` when nothing is left. If the name is
-not an exact card name (partial, misspelt) or Scryfall fails, nothing is
-filtered; if only the printed-names lookup fails, English names are used.
-`query.name` is unchanged. The filter checks names only, so a card of another
+not an exact card name (partial, misspelt), is a token or other non-game
+object, or Scryfall fails (including its backoff), only offers that plainly
+carry the typed name are kept (same rule as the bulk search: name or front
+face equal to the typed name with decorations and punctuation ignored, or
+legend shorthand `Ragavan` for `Ragavan, Nimble Pilferer` when no offer is
+equal; token products never), with `offer_count` and `status` recomputed as
+above. `lightning` returns only offers named `Lightning`, not `Chain Lightning`;
+an exact name Scryfall failed to resolve still returns its own offers. If only
+the printed-names lookup fails, English names are used. `query.name` is unchanged.
+
+## Edition filtering
+
+`edition` is not sent to the shops: their edition texts differ for the same
+set, so compare searches without it (sharing the shop cache with plain
+searches) and then keeps matching offers, recomputing per-shop `offer_count`
+and the overall `status` exactly like the name filter (`no_results` when
+nothing is left). Matching is case- and accent-insensitive on words:
+`&` = `and`, punctuation and apostrophes are spaces, `first`..`tenth` =
+`1st`..`10th`, `3th` = `3rd`, `Revised` = `3rd`, and the words `edition`,
+`the`, `magic`, `mtg` are ignored. An offer matches when the requested words
+are a contiguous run of its edition words, or its `set_code` equals the
+requested text or the code of a printing of the resolved card whose set name
+equals the requested edition (Scryfall printings, cached, 3 s limit; on
+failure or an unresolved card only the words are compared). So `Revised
+Edition` matches `Revised`, `Revised - 3th Edition`, `3rd Edition` and set code
+`3ED`, not `Fourth Edition` or `Unlimited Edition`; `Strixhaven Mystical
+Archive` matches `Strixhaven: Mystical Archive`; `Commander Legends` does not
+match `Commander 2021`. Offer editions are also normalized on every offer:
+´ ’ ‘ ` become `'` and a trailing ` Extras` becomes `: Extras`. The filter checks names only, so a card of another
 game with an identical name is not detected.
 
 ## Multi-face card names
@@ -168,10 +194,45 @@ true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
 bar from it), `auth`, `feedback`, `billing` and `search`
 (`free`, `quota_enabled`, `max_name_length`).
 
+## Bulk shopping plan lines
+
+Each line of `shopping_plan[].lines[]` (`POST /v1/decklists/optimize` and the
+`result` event of `.../optimize/stream`) carries `quantity`, `name`, `edition`,
+`condition`, `foil`, `language`, `stock_exact`, `unit_price_czk`, `subtotal_czk`,
+`url` and, for foreign shops, the shop's own price:
+
+- `currency`: ISO code of the offer (`"CZK"`, `"EUR"`, `"GBP"`, `"PLN"`, `"DKK"`).
+  Default `"CZK"`.
+- `unit_price_native`: the unit price in `currency` as the shop shows it
+  (`2.5` with `currency: "EUR"` next to `unit_price_czk: 61`). `null` for CZK offers.
+
+Typed names that resolve to the same Scryfall card (`Delver of Secrets // Insectile
+Aberration` and `Delver of Secrets`, `Fire // Ice` and `Fire/Ice`) are one pick with
+the summed quantity under the first typed name, and `unique_cards` counts the merged
+cards. The stream still reports one `card` progress event per originally listed name
+(the `start` event's `cards`), so `done` reaches `total`.
+
 ## Request limits
 
 The `decklist` field of `POST /v1/decklists/optimize`, `.../optimize/stream` and
 `.../check` may be at most 100,000 characters; longer bodies answer `422`.
+The three decklist endpoints answer the list-independent denials (`401`
+anonymous, `402 plan_required`) before the list is parsed, so a rejected caller
+never costs parser time. After whitespace is collapsed, a line longer than 300
+characters is not parsed; it is reported as `line N: line too long` in
+`unparsed` / `errors`.
+
+Decklist syntax notes: Arena exports start with an `About` section (`About` /
+`Name <deck name>`); every line up to the next section header is ignored (not a
+card, not an error). A `Companion` section is bought like the sideboard.
+Section headers are case-insensitive with an optional trailing colon. Trailing
+tags of Archidekt / Moxfield exports are stripped before matching, repeatedly:
+`[Category]`, `^Tag,#hex^` and whitespace-preceded `#word` / `#!word`, also
+after the set / collector number / `*F*` chunk (`1x Counterspell [Interaction]
+^Have,#37d67a^`, `2 Brainstorm #!Cantrip`).
+
+A `ValueError` raised outside decklist parsing answers `400 {"detail": "invalid
+request"}`; only decklist errors (card cap, unique-card cap) return their text.
 `POST /v1/auth/verify/request` sends at most one mail per 120 seconds and 5 per
 rolling 24 hours per user; a throttled call answers `202 {"sent": true}` like a
 successful one but issues no token and sends no mail.
@@ -217,6 +278,26 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
 
   (the 402 `quota` has no `charged`). The legacy `/v1/cards/search` list body
   has no `quota` field.
+- Attempts cap: every card search (`/v1/cards/compare`, `/v1/cards/search`)
+  and bulk search (`/v1/decklists/optimize`, `/optimize/stream`) counts one
+  attempt per quota subject and quota day before any shop is queried, charged
+  or not (free repeats and searches without offers included;
+  `/v1/decklists/check` does not count). Over `CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY`
+  (anonymous, default 20) or `CZ_MTG_QUOTA_ATTEMPTS_PER_DAY` (default 300):
+
+  ```json
+  {"detail": "too many searches today", "code": "attempts_exceeded"}
+  ```
+
+  with status `429` and `Retry-After` = seconds until `resets_at`. A `402`
+  (plan, card cap, charged limit) is checked first and wins. In memory per
+  process; off when the quota is disabled.
+- One running bulk search per quota subject across `/v1/decklists/optimize` and
+  `/optimize/stream`; a second concurrent one answers `429`
+  `{"detail": "a list search is already running", "code": "optimize_running"}`
+  with `Retry-After: 5`. The slot is freed when the search finishes, fails or
+  the client disconnects. Like the attempts denial it is a plain JSON response
+  sent before any stream starts.
 - `POST /v1/decklists/optimize` (bulk search): `401` without login,
   `402 {"detail": "plan required", "code": "plan_required", "quota": {...}}`
   on plans with no bulk searches, `402 {"detail": "bulk search too large for
@@ -275,7 +356,7 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   separate from `search` and `optimize`. Answer `200`:
 
   ```json
-  {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring"}],
+  {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring", "confident": true}],
    "unparsed": ["line 3: could not parse '(not a card)'"]}
   ```
 
@@ -298,6 +379,19 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   the first `max(4, len/2)` characters is tried and the most similar plausible
   completion wins (`Thoughtsieze` → `Thoughtseize`, `sol rnig` → `Sol Ring`).
   If nothing qualifies the name is `unknown`.
+
+  Every `suggestion` carries `confident` (`ok` / `unknown` entries: `null`).
+  It is `true` for a legend shorthand (the card name starts with the typed
+  text plus a comma: `Ragavan` → `Ragavan, Nimble Pilferer`) or a typo fix
+  (difflib similarity of the normalized names, also against the front face, at
+  least 0.85: `Thoughtsieze` → `Thoughtseize`); otherwise `false`. Clients
+  pre-select only confident suggestions. Popularity rule: for a not confident
+  suggestion whose card name contains the typed text (at least 3 characters,
+  a shorthand such as `Bolt` or `Goyf`, not a typo), the check asks Scryfall
+  `GET /cards/search` with `q=name:"<typed>" game:paper`, `order=edhrec`,
+  `unique=cards` and suggests the first game card whose name contains the typed
+  text (`Bolt` → `Lightning Bolt`, still `confident: false`). This costs one
+  unit of the suggestion budget; on a failure the earlier suggestion stays.
   Names longer than 120 characters are `unknown` without any lookup. At most 25
   names per request that the batch missed get per-name lookups (list order); the
   remaining misses are returned as `ok` with `card` equal to the typed name
@@ -320,7 +414,8 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   no-store`. With quota disabled `limit`, `remaining`, `max_cards` and `shops`
   are `null`.
 - `GET /v1/account/searches?limit=50` (1-200, login required) lists charged
-  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at"}]}`,
+  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at", "kind"}]}` (`kind` is `"card"` or
+  `"decklist"`; clients must not turn a `decklist` item into a card search),
   newest first.
 - If the quota store is unavailable, searches fail closed with
   `503 {"detail": "search temporarily unavailable"}`.

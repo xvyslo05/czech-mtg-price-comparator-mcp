@@ -1,9 +1,96 @@
 from __future__ import annotations
 
+import asyncio
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Iterable
+from contextvars import ContextVar
 from typing import Any
 
 from ..models import Offer, SearchQuery, ShopId
+
+# Seconds after the start of ``adapter.search()`` past which an adapter stops
+# starting further requests (next result page, product-detail fetches) and
+# returns what it has. Well below aggregator.PER_SHOP_TIMEOUT_S so a slow shop
+# answers partially instead of timing out and losing everything it fetched.
+SOFT_DEADLINE_S = 10.0
+
+
+class PartialMarker:
+    """Mutable flag the aggregator sets up before ``adapter.search`` and reads
+    afterwards. A shared object (not a plain value), so a :class:`Deadline`
+    running in a copied context (``asyncio.wait_for`` task) still marks the
+    caller's marker."""
+
+    def __init__(self) -> None:
+        self.partial = False
+
+
+partial_marker: ContextVar[PartialMarker | None] = ContextVar("partial_marker", default=None)
+
+
+def _mark_partial() -> None:
+    marker = partial_marker.get()
+    if marker is not None:
+        marker.partial = True
+
+
+def _now() -> float:
+    """Monotonic clock of :class:`Deadline`; tests monkeypatch it."""
+    return time.monotonic()
+
+
+class DeadlineExceeded(Exception):
+    """Result slot of a task :meth:`Deadline.gather` cancelled for lack of time."""
+
+
+class Deadline:
+    """Soft time budget of one ``adapter.search()`` call, started on creation."""
+
+    def __init__(self) -> None:
+        self._start = _now()
+
+    def elapsed(self) -> float:
+        return _now() - self._start
+
+    def passed(self) -> bool:
+        """Whether the budget is spent. Adapters ask this only before fetching
+        a further page, so ``True`` means that page is skipped: the result is
+        partial."""
+        spent = self.elapsed() >= SOFT_DEADLINE_S
+        if spent:
+            _mark_partial()
+        return spent
+
+    def remaining(self) -> float:
+        return max(0.0, SOFT_DEADLINE_S - self.elapsed())
+
+    async def gather(self, awaitables: Iterable[Awaitable[Any]]) -> list[Any]:
+        """Like ``gather(..., return_exceptions=True)`` within the remaining
+        budget: tasks still running when it is spent are cancelled and their
+        slot holds a :class:`DeadlineExceeded`."""
+        pending = list(awaitables)
+        if self.remaining() <= 0:
+            for a in pending:
+                getattr(a, "close", lambda: None)()  # never started
+            if pending:
+                _mark_partial()
+            return [DeadlineExceeded() for _ in pending]
+        tasks = [asyncio.ensure_future(a) for a in pending]
+        if not tasks:
+            return []
+        try:
+            await asyncio.wait(tasks, timeout=self.remaining())
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        results = [
+            DeadlineExceeded() if t.cancelled() else (t.exception() or t.result()) for t in tasks
+        ]
+        if any(isinstance(r, DeadlineExceeded) for r in results):
+            _mark_partial()
+        return results
 
 
 class AccountFeatureNotSupported(RuntimeError):

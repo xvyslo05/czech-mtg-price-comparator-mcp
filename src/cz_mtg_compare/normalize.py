@@ -187,9 +187,12 @@ def normalize_language(value: str | None) -> str | None:
 
 
 def normalize_edition(value: str | None) -> str | None:
-    """Collapse whitespace and drop whitespace before ':' ('Innistrad : Double Feature')."""
+    """Collapse whitespace, drop whitespace before ':' ('Innistrad : Double Feature'),
+    map ´ ’ ‘ ` to ' and write a trailing ' Extras' as ': Extras' (shops differ)."""
     if value is None:
         return None
+    value = re.sub(r"[´’‘`]", "'", value)
     value = re.sub(r"\s+", " ", value).strip()
     value = re.sub(r"\s+:", ":", value)
+    value = re.sub(r"(?<!:) Extras$", ": Extras", value)
     return value or None

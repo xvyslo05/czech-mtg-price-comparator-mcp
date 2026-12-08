@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,17 @@ from cz_mtg_compare import fx as _fx
 from cz_mtg_compare import http_client as _http_client
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+# ``cz_mtg_compare.web.app`` builds the module-level ``app`` at import time,
+# which refuses to start without a public base URL; set it before collection.
+os.environ.setdefault("CZ_MTG_PUBLIC_BASE_URL", "http://localhost:8080")
+
+
+@pytest.fixture(autouse=True)
+def _public_base_url_loopback(monkeypatch):
+    """A bare ``create_app()`` needs the base URL (loopback = development);
+    tests of the refusal or of production opt out with delenv / setenv."""
+    monkeypatch.setenv("CZ_MTG_PUBLIC_BASE_URL", "http://localhost:8080")
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +86,15 @@ def load_fixture(fixtures_dir: Path):
         return (fixtures_dir / name).read_text(encoding="utf-8")
 
     return _load
+
+
+@pytest.fixture(autouse=True)
+def _no_host_pacing(monkeypatch):
+    """Real pacing would slow adapter tests down; pacing tests set their own
+    intervals. Pause and pacing state never leaks between tests."""
+    monkeypatch.setattr(_http_client, "HOST_MIN_INTERVAL_S", {})
+    for name in ("_host_locks", "_next_start", "_pause_until", "_pause_recorded_at"):
+        monkeypatch.setattr(_http_client, name, {})
 
 
 @pytest.fixture(autouse=True)

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import os
 from importlib import metadata
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -39,9 +43,104 @@ USER_AGENT = build_user_agent()
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 PER_HOST_CONCURRENCY = 3
 
+HOST_MIN_INTERVAL_ENV = "CZ_MTG_HOST_MIN_INTERVAL"
+RETRY_AFTER_DEFAULT_S = 5.0
+RETRY_AFTER_MAX_S = 30.0
+_PAUSE_RECORD_TTL_S = 120.0
+
+
+def normalize_host(host: str) -> str:
+    """Lowercase and drop a leading ``www.``: host_slot keys and request URL hosts
+    both go through this so ``blacklotus.cz`` matches ``www.blacklotus.cz``."""
+    host = host.strip().lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _parse_host_intervals(raw: str) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for part in raw.split(","):
+        if not part.strip():
+            continue
+        try:
+            host, sep, seconds = part.partition("=")
+            value = float(seconds)
+            if not host.strip() or not sep or not 0 <= value < float("inf"):
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError(
+                f"{HOST_MIN_INTERVAL_ENV} must look like 'host=seconds,host=seconds'"
+            ) from exc
+        result[normalize_host(host)] = value
+    return result
+
+
+def _load_host_intervals() -> dict[str, float]:
+    defaults = {
+        "axionnow.com": 0.5,
+        "shop.threeforonetrading.com": 0.5,
+        "gateway.mtgspot.pl": 0.25,
+        "untap.cz": 0.25,
+    }
+    return {**defaults, **_parse_host_intervals(os.environ.get(HOST_MIN_INTERVAL_ENV, ""))}
+
+
+# Minimum seconds between two request starts per host (absent = no pacing).
+HOST_MIN_INTERVAL_S: dict[str, float] = _load_host_intervals()
+
 _client: httpx.AsyncClient | None = None
 _client_lock = asyncio.Lock()
 _host_semaphores: dict[str, asyncio.Semaphore] = {}
+_host_locks: dict[str, asyncio.Lock] = {}
+_next_start: dict[str, float] = {}
+_pause_until: dict[str, float] = {}
+_pause_recorded_at: dict[str, float] = {}
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _retry_after_s(header: str | None) -> float:
+    """Seconds to pause after a 429: ``Retry-After`` as seconds or HTTP-date,
+    missing/unparseable -> 5 s, capped at 30 s."""
+    value = (header or "").strip()
+    if not value:
+        return RETRY_AFTER_DEFAULT_S
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            seconds = (when - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            return RETRY_AFTER_DEFAULT_S
+    if not 0 <= seconds < float("inf"):
+        return 0.0 if seconds < 0 else RETRY_AFTER_MAX_S
+    return min(seconds, RETRY_AFTER_MAX_S)
+
+
+def pause_host(host: str, seconds: float) -> None:
+    """Hold new requests to ``host`` (host_slot waits) for ``seconds``."""
+    key = normalize_host(host)
+    now = _now()
+    _pause_until[key] = max(_pause_until.get(key, 0.0), now + seconds)
+    _pause_recorded_at[key] = now
+
+
+def pause_recorded(host: str) -> bool:
+    """Whether a 429 pause was recorded for ``host`` recently."""
+    at = _pause_recorded_at.get(normalize_host(host))
+    return at is not None and _now() - at <= _PAUSE_RECORD_TTL_S
+
+
+async def _on_response(response: httpx.Response) -> None:
+    if response.status_code == 429:
+        pause_host(
+            response.request.url.host,
+            _retry_after_s(response.headers.get("Retry-After")),
+        )
 
 
 async def get_client() -> httpx.AsyncClient:
@@ -58,6 +157,7 @@ async def get_client() -> httpx.AsyncClient:
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=True,
                 http2=True,
+                event_hooks={"response": [_on_response]},
             )
     return _client
 
@@ -69,6 +169,19 @@ async def close_client() -> None:
     _client = None
 
 
+def is_same_site(url: str, host: str) -> bool:
+    """Whether ``url`` is an https URL on the shop ``host`` or a subdomain of its
+    registrable domain (the last two labels: fine for the .cz/.eu/.com shops here).
+    Shop-supplied hrefs must pass this before being fetched server-side."""
+    parts = urlsplit(url)
+    hostname = (parts.hostname or "").casefold()
+    host = host.casefold()
+    if parts.scheme != "https" or not hostname or not host:
+        return False
+    registrable = ".".join(host.split(".")[-2:])
+    return hostname == host or hostname == registrable or hostname.endswith("." + registrable)
+
+
 def _host_sem(host: str) -> asyncio.Semaphore:
     sem = _host_semaphores.get(host)
     if sem is None:
@@ -77,8 +190,29 @@ def _host_sem(host: str) -> asyncio.Semaphore:
     return sem
 
 
+async def _pace(key: str) -> None:
+    """Wait until a new request to ``key`` may start (min interval, 429 pause),
+    then reserve the next start time. Sleeps under a per-host lock so concurrent
+    callers queue up one interval apart; never blocks the event loop."""
+    interval = HOST_MIN_INTERVAL_S.get(key, 0.0)
+    lock = _host_locks.get(key)
+    if lock is None:
+        lock = _host_locks[key] = asyncio.Lock()
+    async with lock:
+        while True:
+            now = _now()
+            ready = max(_pause_until.get(key, 0.0), _next_start.get(key, 0.0))
+            if ready <= now:
+                break
+            await asyncio.sleep(ready - now)
+        if interval:
+            _next_start[key] = _now() + interval
+
+
 @asynccontextmanager
 async def host_slot(host: str) -> AsyncIterator[None]:
-    sem = _host_sem(host)
+    key = normalize_host(host)
+    sem = _host_sem(key)
     async with sem:
+        await _pace(key)
         yield

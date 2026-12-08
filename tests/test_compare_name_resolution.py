@@ -68,11 +68,11 @@ async def test_unrelated_fuzzy_hit_is_not_used():
     assert await svc.resolve_card("sol rng") is None
 
 
-async def test_scryfall_failure_falls_back_to_raw_name_unfiltered():
+async def test_scryfall_failure_falls_back_to_raw_name_filtered_by_typed_name():
     svc = _service(FakeScryfall(fail=True))
     result = await svc.compare_card("Lightning Bolt")
     assert result.query.name == "Lightning Bolt"
-    assert sorted(o.card_name for o in result.offers) == ["Lightning Bolt", "Lightning Bolt Token"]
+    assert sorted(o.card_name for o in result.offers) == ["Lightning Bolt"]  # token product dropped
 
 
 async def test_ligature_name_resolves_to_ascii_canonical_name():
@@ -188,3 +188,11 @@ async def test_typo_in_full_dfc_name_is_accepted_and_front_face_used():
     svc = CardCompareService(aggregator=Aggregator([_shop()]), scryfall=Dfc())
     result = await svc.compare_card("Delver of Secret // Insectile Aberration")
     assert result.query.name == "Delver of Secrets"
+
+
+async def test_token_word_in_typed_name_keeps_token_products_in_single_search():
+    goblin = make_offer("tolarie", "Goblin Token", 5, url="https://example.com/g")
+    shop = StubAdapter("tolarie", table={"Goblin Token": [goblin]})
+    svc = CardCompareService(aggregator=Aggregator([shop]), scryfall=FakeScryfall())
+    result = await svc.compare_card("Goblin Token")
+    assert [o.card_name for o in result.offers] == ["Goblin Token"]

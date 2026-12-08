@@ -184,3 +184,20 @@ async def test_spellenwinkel_has_no_singles_in_fixture(load_fixture):
     assert offers == []
     assert adapter.shop_id == "spellenwinkel"
     assert adapter.base_url == "https://www.spellenwinkel.nl"
+
+
+@pytest.mark.asyncio
+async def test_off_site_href_keeps_shop_url_and_is_never_fetched(load_fixture):
+    adapter = _adapter(enrich_detail=True)
+    html = load_fixture("bazaarofmagic_lightning_bolt_singles.html").replace(
+        'href="https://www.bazaarofmagic.eu/', 'href="https://evil.example/'
+    )
+    async with respx.mock(assert_all_called=False) as mock:
+        search = mock.get(url__regex=r"https://www\.bazaarofmagic\.eu/.*query.*").mock(
+            return_value=httpx.Response(200, text=html)
+        )
+        evil = mock.route(host="evil.example").mock(return_value=httpx.Response(200, text="x"))
+        offers = await adapter.search(SearchQuery(name="Lightning Bolt", in_stock_only=False))
+
+    assert search.called and not evil.called
+    assert offers and all(o.url == adapter.base_url for o in offers)

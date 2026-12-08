@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -14,15 +14,29 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .quota import canonical_ip
 
 
+META_PATHS = frozenset({
+    "/v1/quota",
+    "/v1/auth/me",
+    "/v1/auth/whoami",
+    "/v1/account/searches",
+    "/v1/config",
+    "/v1/shops",
+    "/v1/shops/catalog",
+    "/v1/shops/capabilities",
+})
+
+
 @dataclass(frozen=True)
 class RateLimitSettings:
     search_per_minute: int = 60
     auth_per_minute: int = 10
     optimize_per_minute: int = 3
     max_keys: int = 10000
+    meta_per_minute: int = 120
 
     def __post_init__(self) -> None:
-        if min(self.search_per_minute, self.auth_per_minute, self.optimize_per_minute, self.max_keys) < 1:
+        if min(self.search_per_minute, self.auth_per_minute, self.optimize_per_minute,
+               self.max_keys, self.meta_per_minute) < 1:
             raise ValueError("rate limits and max_keys must be positive")
 
     @classmethod
@@ -44,6 +58,7 @@ class RateLimitSettings:
             auth_per_minute=read("CZ_MTG_RATE_AUTH_PER_MINUTE", 10),
             optimize_per_minute=read("CZ_MTG_RATE_OPTIMIZE_PER_MINUTE", 3),
             max_keys=read("CZ_MTG_RATE_MAX_KEYS", 10000),
+            meta_per_minute=read("CZ_MTG_RATE_META_PER_MINUTE", 120),
         )
 
 
@@ -56,7 +71,8 @@ class RateLimitMiddleware:
         self.app = app
         self.settings = settings or RateLimitSettings.from_env()
         self.clock = clock
-        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        # Least recently used first: the oldest key is evicted when the table is full.
+        self._buckets: OrderedDict[tuple[str, str], deque[float]] = OrderedDict()
 
     def _classify(self, method: str, path: str) -> tuple[str, int] | None:
         # Match whole route paths, including optional trailing slashes, so
@@ -90,6 +106,10 @@ class RateLimitMiddleware:
             "/v1/feedback",
         }:
             return "auth", self.settings.auth_per_minute
+        # Cheap reads (quota, session identity, config, shop lists) that still
+        # hit the database or the shop registry; /v1/health stays unlimited.
+        if method == "GET" and path in META_PATHS:
+            return "meta", self.settings.meta_per_minute
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -107,16 +127,16 @@ class RateLimitMiddleware:
         bucket = self._buckets.get(key)
         if bucket is None:
             if len(self._buckets) >= self.settings.max_keys:
-                # Remove expired keys first. If all are active, reject the new
-                # key rather than evicting a live bucket and resetting a quota.
+                # Remove expired keys first, then evict the least recently
+                # used one: a flood of new keys must not lock out new clients.
                 expired = [k for k, v in self._buckets.items() if v[-1] <= now - 60]
                 for old_key in expired:
                     del self._buckets[old_key]
-                if len(self._buckets) >= self.settings.max_keys:
-                    retry = max(1, math.ceil(min(v[-1] for v in self._buckets.values()) + 60 - now))
-                    await self._reject(scope, receive, send, retry)
-                    return
+                while len(self._buckets) >= self.settings.max_keys:
+                    self._buckets.popitem(last=False)
             bucket = self._buckets[key] = deque()
+        else:
+            self._buckets.move_to_end(key)
         while bucket and bucket[0] <= now - 60:
             bucket.popleft()
         if len(bucket) >= limit:

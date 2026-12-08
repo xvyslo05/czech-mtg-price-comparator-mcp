@@ -10,7 +10,7 @@ from typing import Any
 from selectolax.parser import HTMLParser, Node
 
 from ..credentials import CredentialError, credentials_for
-from ..http_client import get_client, host_slot
+from ..http_client import get_client, host_slot, is_same_site
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
     is_stock_lower_bound,
@@ -21,6 +21,7 @@ from ..normalize import (
 from .base import ShopAdapter
 
 BASE = "https://www.blacklotus.cz"
+_HOST = "www.blacklotus.cz"
 LOGIN_URL = f"{BASE}/action/Customer/Login/"
 CART_ADD_URL = f"{BASE}/action/Cart/addCartItem/"
 CART_CONTENT_URL = f"{BASE}/action/Cart/GetCartContent/"
@@ -120,8 +121,11 @@ class BlackLotusAdapter(ShopAdapter):
 
         async def fetch_one(offer: Offer) -> None:
             try:
+                if not is_same_site(offer.url, _HOST):
+                    return
                 async with host_slot("blacklotus.cz"):
-                    resp = await client.get(offer.url)
+                    # No redirects: a redirect must not lead off the shop.
+                    resp = await client.get(offer.url, follow_redirects=False)
                 resp.raise_for_status()
                 if not self._apply_detail(offer, resp.text):
                     non_mtg.append(offer)
@@ -267,10 +271,11 @@ class BlackLotusAdapter(ShopAdapter):
         link_node = product.css_first('a[data-micro="url"]') or product.css_first("a.image")
         if link_node is not None:
             href = (link_node.attributes.get("href") or "").strip()
-            if href.startswith("/"):
-                url = BASE + href
-            elif href:
-                url = href
+            candidate = BASE + href if href.startswith("/") else href
+            # A href that leads off the shop is never fetched or shown: the
+            # offer keeps the shop's own URL (BASE) instead.
+            if candidate and is_same_site(candidate, _HOST):
+                url = candidate
 
         # Per-row addCartItem form carries the priceId we need for cart calls.
         # On older Shoptet templates the form lives on the detail page only and

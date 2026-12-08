@@ -11,7 +11,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import PasswordResetToken, User
@@ -21,6 +21,8 @@ TOKEN_TTL_ENV = "CZ_MTG_PASSWORD_RESET_TTL_SECONDS"
 _DEFAULT_TTL_SECONDS = 60 * 60  # 1h
 # A user with a live token newer than this gets no new token or mail.
 RESEND_COOLDOWN = timedelta(seconds=120)
+# Reset mails per account in any rolling 24 hours (every issued token counts).
+MAX_PER_DAY = 5
 
 
 def reset_ttl() -> timedelta:
@@ -56,6 +58,21 @@ async def has_recent_token(db: AsyncSession, user: User) -> bool:
         not row.is_expired() and _aware(row.created_at) > cutoff
         for row in result.scalars()
     )
+
+
+async def reset_limit_reached(db: AsyncSession, user: User) -> bool:
+    """True when the user already got ``MAX_PER_DAY`` reset tokens in the last 24 hours."""
+    count = (
+        await db.execute(
+            select(func.count())
+            .select_from(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user.id,
+                PasswordResetToken.created_at > _utcnow() - timedelta(days=1),
+            )
+        )
+    ).scalar_one()
+    return count >= MAX_PER_DAY
 
 
 async def issue_reset_token(db: AsyncSession, user: User) -> str:

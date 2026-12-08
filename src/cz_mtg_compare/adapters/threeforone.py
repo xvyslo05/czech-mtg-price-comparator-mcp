@@ -11,7 +11,7 @@ from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Offer, SearchQuery
 from ..normalize import normalize_condition
-from .base import ShopAdapter
+from .base import Deadline, DeadlineExceeded, ShopAdapter
 
 SHOP_BASE = "https://shop.threeforonetrading.com"
 SUGGEST_ENDPOINT = f"{SHOP_BASE}/search/suggest.json"
@@ -51,6 +51,7 @@ class ThreeForOneAdapter(ShopAdapter):
         self._eur_to_czk = fx.rate_to_czk_nolive("EUR", override=eur_to_czk)
 
     async def search(self, query: SearchQuery) -> list[Offer]:
+        deadline = Deadline()
         eur_to_czk = (
             self._eur_to_czk
             if self._eur_to_czk_override is not None
@@ -79,10 +80,8 @@ class ThreeForOneAdapter(ShopAdapter):
             product_response.raise_for_status()
             return self._parse_product(product_response.text, query, eur_to_czk)
 
-        results = await asyncio.gather(
-            *(fetch_product(handle) for handle in handles),
-            return_exceptions=True,
-        )
+        # Fetches share the soft deadline; unfinished ones are dropped.
+        results = await deadline.gather(fetch_product(handle) for handle in handles)
         offers = [
             offer
             for group in results
@@ -92,9 +91,14 @@ class ThreeForOneAdapter(ShopAdapter):
         # The shop rate-limits product fetches (HTTP 429). Partial results are
         # kept, but a search where every fetch failed must surface as an error
         # instead of looking like "no offers".
-        errors = [r for r in results if isinstance(r, BaseException)]
-        if errors and not offers:
+        errors = [
+            r for r in results if isinstance(r, BaseException) and not isinstance(r, DeadlineExceeded)
+        ]
+        if not offers and errors:
             raise errors[0]
+        if not offers and any(isinstance(r, DeadlineExceeded) for r in results):
+            # Nothing fetched in time: a timeout, not "no offers" (and not a shop fault).
+            raise TimeoutError("no product detail within the soft deadline")
         return offers
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:

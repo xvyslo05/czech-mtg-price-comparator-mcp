@@ -12,7 +12,7 @@ from selectolax.parser import HTMLParser, Node
 
 from .. import fx
 from ..filters import filter_playable
-from ..http_client import get_client, host_slot
+from ..http_client import get_client, host_slot, is_same_site
 from ..models import Condition, Offer, SearchQuery, ShopId
 from .base import ShopAdapter
 
@@ -120,6 +120,9 @@ class BazaarGamesAdapter(ShopAdapter):
         if not href:
             return None
         url = urllib.parse.urljoin(self.base_url, href)
+        if not is_same_site(url, self._host):
+            # Off-site href: never fetched or shown; the offer keeps the shop's own URL.
+            url = self.base_url
 
         header = tile.css_first("a.header")
         visible_name = (
@@ -177,10 +180,13 @@ class BazaarGamesAdapter(ShopAdapter):
 
         async def enrich_one(offer: Offer) -> None:
             try:
+                if not is_same_site(offer.url, self._host):
+                    return
                 async with host_slot(self._host):
                     response = await client.get(
                         offer.url,
                         headers={"User-Agent": BROWSER_USER_AGENT},
+                        follow_redirects=False,  # a redirect must not lead off the shop
                     )
                 response.raise_for_status()
                 self._apply_detail(offer, response.text, eur_to_czk)
@@ -229,6 +235,8 @@ class BazaarGamesAdapter(ShopAdapter):
         card_name, parsed_edition, foil = self._split_name_edition_foil(raw_name)
         edition = " ".join(str(product.get("category") or "").split()) or parsed_edition
         detail_url = str(offers_data.get("url") or url or "").strip()
+        if not is_same_site(detail_url, self._host):
+            detail_url = url if url and is_same_site(url, self._host) else self.base_url
         if not card_name or not detail_url:
             return None
         availability = str(offers_data.get("availability") or "").casefold()

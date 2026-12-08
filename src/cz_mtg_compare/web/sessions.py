@@ -6,6 +6,8 @@ middlewares — both call into this module so the rules stay in one place.
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Response
@@ -17,6 +19,12 @@ from .auth_config import AuthCookieSettings
 LAST_SEEN_INTERVAL = timedelta(seconds=60)
 
 
+def hash_session_id(raw: str) -> str:
+    """Database key of a session: SHA-256 of the cookie value, so a leaked
+    database or backup holds no usable session cookies."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 async def create_session(
     db: AsyncSession,
     settings: AuthCookieSettings,
@@ -24,8 +32,16 @@ async def create_session(
     user_id: str | None = None,
 ) -> Session:
     """Insert a fresh session row. Caller is responsible for committing if
-    they hold an open transaction; this function flushes so ``id`` is set."""
-    session = Session.new(user_id=user_id, ttl=settings.session_ttl)
+    they hold an open transaction; this function flushes so ``id`` is set.
+
+    ``id`` is the hash; the cookie value exists only as the transient
+    ``raw_id`` attribute of the returned object. Anonymous sessions get the
+    short ``anon_session_ttl``."""
+    ttl = settings.session_ttl if user_id is not None else settings.anon_session_ttl
+    session = Session.new(user_id=user_id, ttl=ttl)
+    raw = secrets.token_urlsafe(32)
+    session.id = hash_session_id(raw)
+    session.raw_id = raw  # type: ignore[attr-defined]  # not a column
     db.add(session)
     await db.flush()
     return session
@@ -44,7 +60,7 @@ async def load_session(
     """Return a non-expired session by id, refreshing ``last_seen_at``.
     Returns None if the row is missing or expired; expired rows are deleted
     eagerly so they don't accumulate."""
-    row = await db.get(Session, session_id)
+    row = await db.get(Session, hash_session_id(session_id))
     if row is None:
         return None
     now = datetime.now(timezone.utc)
@@ -67,12 +83,14 @@ def attach_cookies(
     *,
     session_id: str,
     csrf_token: str,
+    anonymous: bool = False,
 ) -> None:
     """Set both cookies on the response with the project's standard
     flags. The session cookie is HttpOnly (JS must never read it); the
     CSRF cookie is readable so the SPA can mirror it into the
     X-CSRF-Token header on state-changing requests."""
-    max_age = int(settings.session_ttl.total_seconds())
+    ttl = settings.anon_session_ttl if anonymous else settings.session_ttl
+    max_age = int(ttl.total_seconds())
     response.set_cookie(
         key=settings.session_cookie,
         value=session_id,
@@ -96,5 +114,14 @@ def attach_cookies(
 
 
 def clear_cookies(response: Response, settings: AuthCookieSettings) -> None:
-    response.delete_cookie(settings.session_cookie, path="/", domain=settings.domain)
-    response.delete_cookie(settings.csrf_cookie, path="/", domain=settings.domain)
+    """Expire both cookies. ``secure``/``samesite`` must match the set_cookie
+    flags: browsers ignore the deletion of a ``__Host-`` cookie without Secure."""
+    for key, httponly in ((settings.session_cookie, True), (settings.csrf_cookie, False)):
+        response.delete_cookie(
+            key,
+            path="/",
+            domain=settings.domain,
+            secure=settings.secure,
+            httponly=httponly,
+            samesite=settings.samesite,
+        )

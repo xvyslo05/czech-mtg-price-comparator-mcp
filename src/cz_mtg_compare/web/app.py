@@ -47,15 +47,19 @@ import json
 import logging
 import os
 import secrets
+from difflib import SequenceMatcher
 from collections.abc import Callable
-from datetime import datetime, timezone
+import math
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlsplit
 
 import anyio
 import httpx
 
 from fastapi import FastAPI, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from pydantic import ValidationError
 
 from sqlalchemy import delete, select
 from starlette.background import BackgroundTask
@@ -64,7 +68,7 @@ from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import OAuthIdentity, Session, User
-from ..decklist import parse_decklist
+from ..decklist import DecklistError, parse_decklist
 from ..models import Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
@@ -108,9 +112,14 @@ from .email_verification import (
     send_verification_email,
 )
 from .feedback import register_feedback_routes
-from .mailer import LoggingMailer, Mailer, mailer_from_env
+from .mailer import LoggingMailer, MailBudget, Mailer, mailer_from_env
 from .maintenance import maintenance_loop, run_maintenance
-from .startup_guard import check_production_config
+from .hardening import (
+    BodySizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+    validation_error_handler,
+)
+from .startup_guard import check_production_config, is_production
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
 from .oauth_config import GoogleOAuthSettings
 from .oauth_google import (
@@ -126,8 +135,16 @@ from .password_reset import (
     has_recent_token,
     invalidate_user_tokens,
     issue_reset_token,
+    reset_limit_reached,
 )
-from .quota import QuotaService, QuotaSettings, card_key, register_quota_routes
+from .quota import (
+    DailyCounter,
+    QuotaService,
+    QuotaSettings,
+    card_key,
+    positive_int_env,
+    register_quota_routes,
+)
 from .rate_limit import RateLimitMiddleware, RateLimitSettings
 from .schemas import (
     AutocompleteResponse,
@@ -154,6 +171,19 @@ CHECK_FALLBACK_BUDGET = 25
 # Scryfall requests (autocomplete and candidate lookups) one check may spend on
 # finding suggestions for names that are tokens, typos or otherwise unusable.
 CHECK_SUGGESTION_BUDGET = 20
+# A suggestion is pre-selectable only as a typo fix at least this similar.
+CHECK_CONFIDENT_RATIO = 0.85
+
+
+def _is_confident_suggestion(typed: str, card: CardInfo) -> bool:
+    """Legend shorthand ("Ragavan" -> "Ragavan, Nimble Pilferer") or a typo fix."""
+    typed_n = normalize_name(typed)
+    names = {normalize_name(card.name), normalize_name(shop_listed_name(card))}
+    return any(
+        n.startswith(typed_n + ",")
+        or SequenceMatcher(None, typed_n, n).ratio() >= CHECK_CONFIDENT_RATIO
+        for n in names
+    )
 
 # Verified against when a login names an unknown or password-less account,
 # so those attempts cost the same argon2 work as a wrong password.
@@ -204,10 +234,31 @@ def create_app(
             and not os.environ.get("CZ_MTG_QUOTA_HASH_SECRET")
         ),
         cookie_insecure=auth_settings is None and not auth.secure,
+        quota_disabled=quota_settings is None and not quota.enabled,
     )
     billing = billing_provider if billing_provider is not None else provider_from_env(now_fn)
+    # The production guard keys off this variable; starting the ASGI app
+    # directly (uvicorn cz_mtg_compare.web.app:app) must not skip it.
+    if (
+        db_settings is None
+        and auth_settings is None
+        and not os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip()
+    ):
+        raise RuntimeError(
+            "CZ_MTG_PUBLIC_BASE_URL is not set. Set it to the public origin "
+            "(https://cardtutor.example) or, for local work, a loopback URL "
+            "(http://127.0.0.1:8080)."
+        )
     mail_cap = AddressMailCap()
+    mail_budget = MailBudget.from_env(now_fn)
+    signup_counter = DailyCounter()
+    signup_per_ip = positive_int_env("CZ_MTG_SIGNUP_PER_IP_PER_DAY", 5)
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
+
+    def _cookie_value(request: Request, session: Any) -> str:
+        """The cookie value of a session: freshly created ones carry it; an
+        existing one is keyed by its hash in the DB, so echo the request's cookie."""
+        return getattr(session, "raw_id", None) or request.cookies[auth.session_cookie]
 
     async def _drop_caller_session(request: Request, db: Any) -> None:
         """Delete the caller's existing session row (if any) so a new
@@ -253,6 +304,12 @@ def create_app(
             "lookup_card, list_shops). See issue #9 for the roadmap."
         ),
         lifespan=_lifespan,
+        # No public API docs in production.
+        **(
+            {"docs_url": None, "redoc_url": None, "openapi_url": None}
+            if is_production()
+            else {}
+        ),
     )
 
     app.state.mail_cap = mail_cap
@@ -266,10 +323,19 @@ def create_app(
         RateLimitMiddleware,
         settings=rate_limit_settings or RateLimitSettings.from_env(),
     )
+    # Outermost: oversized bodies are refused before anything reads them, and
+    # every response (413, 429, 403 included) gets the security headers.
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    app.add_exception_handler(RequestValidationError, validation_error_handler)
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+        # Only decklist errors carry text meant for the caller; anything else
+        # may hold pydantic or internal details.
+        detail = str(exc) if isinstance(exc, DecklistError) else "invalid request"
+        return JSONResponse(status_code=400, content={"detail": detail})
 
     @app.exception_handler(AccountFeatureNotSupported)
     async def _capability_handler(
@@ -316,7 +382,11 @@ def create_app(
 
     @app.get("/v1/shops/capabilities", tags=["shops"])
     def shop_capabilities() -> list[dict[str, Any]]:
-        return svc.shop_account_capabilities()
+        # Whether the operator configured shop credentials is not public.
+        return [
+            {k: v for k, v in entry.items() if k != "credentials_configured"}
+            for entry in svc.shop_account_capabilities()
+        ]
 
     async def _resolve_for_quota(name: str) -> tuple[CardInfo | None, str]:
         """The resolved card (handed on to the service so it is resolved once)
@@ -465,7 +535,9 @@ def create_app(
     ) -> DecklistCheckResponse | JSONResponse:
         """Verify card names against Scryfall. Same access as the bulk search
         but never charges (``reserve`` writes nothing, ``charge`` is not called)."""
-        parsed, unique_entries = unique_decklist_entries(payload.decklist)
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
+        parsed, unique_entries = _unique_entries(payload.decklist)
         if quota.enabled:
             # Same key as the search of this list, so a list already searched
             # today passes; no ``cards=``: the search enforces the plan's cap.
@@ -508,9 +580,7 @@ def create_app(
                     # No exact hit: a plausible fuzzy game card is a suggestion.
                     card = await svc.scryfall.resolve(name, exact=False)
                     if is_game_card(card) and is_plausible_suggestion(name, shop_listed_name(card)):
-                        return DecklistCheckEntry(
-                            name=name, count=count, status="suggestion", card=shop_listed_name(card)
-                        )
+                        return await suggestion(name, count, card)
                 # A token or other non-game hit is never "ok" or suggested; a
                 # typo or a name too short ("Ragavan") may still complete to a card.
                 try:
@@ -520,7 +590,27 @@ def create_app(
                     return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
                 if card is None:
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
-                return DecklistCheckEntry(name=name, count=count, status="suggestion", card=shop_listed_name(card))
+                return await suggestion(name, count, card)
+
+            async def suggestion(name: str, count: int, card: CardInfo) -> DecklistCheckEntry:
+                """A suggestion entry; ``confident`` only for a legend shorthand
+                or a typo fix. A shorthand ("Bolt") is swapped for the most
+                popular card containing it, when Scryfall answers in budget."""
+                suggested = shop_listed_name(card)
+                confident = _is_confident_suggestion(name, card)
+                typed_n = normalize_name(name)
+                if not confident and len(typed_n) >= 3 and typed_n in normalize_name(suggested) and spend():
+                    try:
+                        for popular in await svc.scryfall.popular_containing(name):
+                            listed = shop_listed_name(popular)
+                            if is_game_card(popular) and typed_n in normalize_name(listed):
+                                suggested = listed
+                                break
+                    except (httpx.HTTPError, ValueError):
+                        pass  # keep the text-similarity suggestion
+                return DecklistCheckEntry(
+                    name=name, count=count, status="suggestion", card=suggested, confident=confident
+                )
 
             return list(await asyncio.gather(*(one(e.name, e.quantity) for e in unique_entries)))
 
@@ -540,19 +630,25 @@ def create_app(
         payload: OptimizeDecklistRequest, request: Request
     ) -> DecklistOptimization | JSONResponse:
         async def run(effective: list[ShopId] | None) -> DecklistOptimization:
-            return await svc.optimize_decklist(
-                decklist=payload.decklist,
-                in_stock_only=payload.in_stock_only,
-                include_non_playable=payload.include_non_playable,
-                shops=effective,
-                exclude_shops=payload.exclude_shops,
-                strategy=payload.strategy,
-                min_condition=payload.min_condition,
-            )
+            try:
+                return await svc.optimize_decklist(
+                    decklist=payload.decklist,
+                    in_stock_only=payload.in_stock_only,
+                    include_non_playable=payload.include_non_playable,
+                    shops=effective,
+                    exclude_shops=payload.exclude_shops,
+                    strategy=payload.strategy,
+                    min_condition=payload.min_condition,
+                )
+            except (DecklistError, ValidationError):
+                raise  # a ValidationError may carry internal details
+            except ValueError as exc:  # cap / option messages are meant for the caller
+                raise DecklistError(str(exc)) from exc
 
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
         if not quota.enabled:
-            denied = await quota.deny_bulk(request)
-            return denied if denied is not None else await run(payload.shops)
+            return await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
         # and shop filters are not part of the key (switching them is free).
         key, pieces, unique = _decklist_quota_key(payload.decklist)
@@ -566,8 +662,18 @@ def create_app(
             shops=payload.shops,
             empty_means_all=True,  # the optimizer treats [] as all shops
             cards=unique,
+            exclusive=True,
         )
         return gated if isinstance(gated, JSONResponse) else gated.result
+
+    def _unique_entries(decklist: str):
+        """``unique_decklist_entries`` with its cap message marked caller-safe."""
+        try:
+            return unique_decklist_entries(decklist)
+        except (DecklistError, ValidationError):
+            raise  # a ValidationError may carry internal details
+        except ValueError as exc:
+            raise DecklistError(str(exc)) from exc
 
     def _decklist_quota_key(decklist: str) -> tuple[str, int, int]:
         """(quota key, total pieces, distinct card count) of a decklist."""
@@ -599,8 +705,11 @@ def create_app(
         # Dedupe like the optimizer does and enforce its card cap now: a
         # ValueError here is a 400 (as on the non-stream route), not an
         # error event after the headers are sent.
-        _, unique_entries = unique_decklist_entries(payload.decklist)
+        if (denied := await quota.bulk_precheck(request)) is not None:
+            return denied
+        _, unique_entries = _unique_entries(payload.decklist)
         reservation = None
+        run_token: int | None = None
         label = ""
         shops = payload.shops
         if quota.enabled:
@@ -613,9 +722,13 @@ def create_app(
                 shops=payload.shops,
                 empty_means_all=True,
                 cards=unique,
+                attempt=True,
             )
             if isinstance(reservation, JSONResponse):
                 return reservation
+            run_token = quota.acquire_run(reservation.caller)
+            if run_token is None:
+                return quota.running_response(reservation)
             shops = reservation.effective_shops
         elif (denied := await quota.deny_bulk(request)) is not None:
             return denied
@@ -696,6 +809,8 @@ def create_app(
                             await quota._refund(request, usage_id)
                     raise
             finally:
+                if run_token is not None:
+                    quota.release_run(reservation.caller, run_token)
                 # Client gone (or generator closed): stop the in-flight shop searches.
                 if not task.done():
                     task.cancel()
@@ -728,8 +843,9 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=_cookie_value(request, session),
                 csrf_token=session.csrf_token,
+                anonymous=session.user_id is None,
             )
             return response
 
@@ -807,6 +923,29 @@ def create_app(
         email = payload.email.lower()
         factory = request.app.state.session_factory
 
+        now_utc = now_fn().astimezone(timezone.utc)
+        signup_day = now_utc.date()
+        signup_subject = quota.ip_subject(request)
+        if not mail_budget.available():
+            log.warning("daily mail budget exhausted; signup refused")
+            return JSONResponse(
+                status_code=503, content={"detail": "signup temporarily unavailable"}
+            )
+
+        # Count the attempt before the argon2 hash and the commit: concurrent
+        # signups from one address cannot all pass an "is there room" check.
+        # Every attempt counts, also one refused with 409 (duplicate address).
+        if not signup_counter.hit(signup_subject, signup_day, signup_per_ip):
+            retry = max(1, math.ceil(
+                (datetime.combine(signup_day + timedelta(days=1), time.min, timezone.utc) - now_utc)
+                .total_seconds()
+            ))
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "too many signups"},
+                headers={"Retry-After": str(retry)},
+            )
+
         async with factory() as db:
             existing = await db.execute(select(User).where(User.email == email))
             if existing.scalar_one_or_none() is not None:
@@ -832,7 +971,7 @@ def create_app(
             # ghost. Mailer failures are caught below — signup still
             # succeeds; the user can request a resend from settings. Over the
             # per-address cap (account delete + re-register loops) no mail goes.
-            if mail_cap.allow(user.email):
+            if mail_cap.allow(user.email) and mail_budget.spend():
                 try:
                     await send_verification_email(
                         mailer_instance,
@@ -851,7 +990,7 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=session.raw_id,
                 csrf_token=session.csrf_token,
             )
             return response
@@ -906,7 +1045,7 @@ def create_app(
             attach_cookies(
                 response,
                 auth,
-                session_id=session.id,
+                session_id=session.raw_id,
                 csrf_token=session.csrf_token,
             )
             return response
@@ -938,6 +1077,9 @@ def create_app(
             if not await may_send_verification(db, user) or not mail_cap.allow(
                 user.email, cooldown=RESEND_COOLDOWN.total_seconds()
             ):
+                return JSONResponse(status_code=202, content={"sent": True})
+            if not mail_budget.spend():
+                log.warning("daily mail budget exhausted; verification mail not sent")
                 return JSONResponse(status_code=202, content={"sent": True})
 
             raw_token = await issue_token(db, user)
@@ -1005,15 +1147,30 @@ def create_app(
                 if session is None:  # raced with expiry
                     session = await create_session(db, auth, user_id=None)
             session.oauth_state = state_token
+            if session.user_id is None:
+                # A reused anonymous session must outlive the Google round trip.
+                wanted = datetime.now(timezone.utc) + auth.anon_session_ttl
+                current = session.expires_at
+                if current.tzinfo is None:
+                    current = current.replace(tzinfo=timezone.utc)
+                if current < wanted:
+                    session.expires_at = wanted
             await db.commit()
-            session_id = session.id
+            session_id = _cookie_value(request, session)
             csrf_token = session.csrf_token
+            session_is_anonymous = session.user_id is None
 
         auth_url = google_client.authorization_url(
             state=state_token, redirect_uri=google_settings.redirect_uri
         )
         response = RedirectResponse(url=auth_url, status_code=302)
-        attach_cookies(response, auth, session_id=session_id, csrf_token=csrf_token)
+        attach_cookies(
+            response,
+            auth,
+            session_id=session_id,
+            csrf_token=csrf_token,
+            anonymous=session_is_anonymous,
+        )
         return response
 
     @app.get("/v1/auth/oauth/google/callback", tags=["auth"])
@@ -1107,10 +1264,12 @@ def create_app(
                     )
                     db.add(user)
                     await db.flush()
-                elif not user.email_verified:
-                    # The address was registered but never verified: whoever
-                    # did that may not own it. Drop their password, sessions
-                    # and outstanding tokens before the real owner takes over.
+                elif user.password_hash is not None or not user.email_verified:
+                    # The address was registered with a password (verified or
+                    # not): whoever did that may not own it, and a squatter's
+                    # password must not survive the real owner's Google login.
+                    # Drop the password, sessions and outstanding tokens
+                    # before the real owner takes over.
                     user.email_verified = True
                     user.password_hash = None
                     await db.execute(delete(Session).where(Session.user_id == user.id))
@@ -1140,7 +1299,7 @@ def create_app(
             new_session = await create_session(db, auth, user_id=user.id)
             await db.commit()
 
-            session_id = new_session.id
+            session_id = new_session.raw_id
             csrf_token = new_session.csrf_token
 
         response = RedirectResponse(url=f"{public_base_url}/", status_code=302)
@@ -1159,7 +1318,14 @@ def create_app(
         async with request.app.state.session_factory() as db:
             result = await db.execute(select(User).where(User.email == email))
             user = result.scalar_one_or_none()
-            if user is not None and not await has_recent_token(db, user):
+            if (
+                user is not None
+                and not await has_recent_token(db, user)
+                and not await reset_limit_reached(db, user)
+            ):
+                if not mail_budget.spend():
+                    log.warning("daily mail budget exhausted; password reset mail not sent")
+                    return JSONResponse(status_code=202, content={"sent": True})
                 raw_token = await issue_reset_token(db, user)
                 await db.commit()
                 task = BackgroundTask(_send_reset_email_quietly, user.email, raw_token)
@@ -1279,7 +1445,7 @@ def create_app(
         return response
 
     register_quota_routes(app, quota)
-    register_feedback_routes(app, clock=now_fn)
+    register_feedback_routes(app, clock=now_fn, sender_subject=quota.ip_subject)
     register_billing_routes(
         app, provider=billing, quota_settings=quota.settings, clock=now_fn
     )

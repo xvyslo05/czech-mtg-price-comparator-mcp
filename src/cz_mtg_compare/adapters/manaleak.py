@@ -12,7 +12,7 @@ from .. import fx
 from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
 BASE = "https://www.manaleak.com"
 HOST = "www.manaleak.com"
@@ -71,9 +71,12 @@ class ManaleakAdapter(ShopAdapter):
             if self._gbp_to_czk_override is not None
             else await fx.rate_to_czk("GBP")
         )
+        deadline = Deadline()
         client = await get_client()
         offers: list[Offer] = []
         for page in range(1, MAX_PAGES + 1):
+            if page > 1 and deadline.passed():
+                break  # slow shop: answer with the listing pages read so far
             async with host_slot(HOST):
                 response = await client.get(self._search_url(query, page))
             response.raise_for_status()
@@ -84,7 +87,7 @@ class ManaleakAdapter(ShopAdapter):
             if page >= total_pages:
                 break
 
-        offers = await self._enrich(client, offers, gbp_to_czk)
+        offers = await self._enrich(client, offers, gbp_to_czk, deadline)
         return offers if query.include_non_playable else filter_playable(offers)
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:
@@ -187,17 +190,21 @@ class ManaleakAdapter(ShopAdapter):
         client,
         offers: list[Offer],
         gbp_to_czk: float,
+        deadline: Deadline | None = None,
     ) -> list[Offer]:
         targets = [o for o in offers if o.stock_qty > 0][:MAX_DETAIL_FETCHES]
         if not targets:
             return offers
-        results = await asyncio.gather(
-            *(self._fetch_conditions(client, o, gbp_to_czk) for o in targets)
+        # Detail fetches share what is left of the soft deadline; those not
+        # finished in time are cancelled and keep their listing data.
+        deadline = deadline or Deadline()
+        results = await deadline.gather(
+            self._fetch_conditions(client, o, gbp_to_czk) for o in targets
         )
         replacements = {
             id(offer): variants
             for offer, variants in zip(targets, results, strict=True)
-            if variants
+            if isinstance(variants, list) and variants
         }
         enriched: list[Offer] = []
         for offer in offers:

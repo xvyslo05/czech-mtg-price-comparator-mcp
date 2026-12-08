@@ -6,11 +6,13 @@ tests leave it unset or loopback and are never affected."""
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
+from ..models import ALL_SHOPS
 from .billing import LOOPBACK_HOSTS
 
 
@@ -43,12 +45,23 @@ def is_in_memory_database(url: str) -> bool:
     return parsed.database in (None, "", ":memory:") or parsed.query.get("mode") == "memory"
 
 
+def _trusts_every_peer(entry: str) -> bool:
+    """``*``, or a network with prefix length 0 (``0.0.0.0/0``, ``::/0``)."""
+    if entry == "*":
+        return True
+    try:
+        return ipaddress.ip_network(entry, strict=False).prefixlen == 0
+    except ValueError:
+        return False  # a plain host name or junk: not this check's business
+
+
 def check_production_config(
     *,
     database_url: str | None,
     logging_mailer: bool,
     quota_secret_missing: bool,
     cookie_insecure: bool,
+    quota_disabled: bool = False,
 ) -> None:
     """Raise ``RuntimeError`` naming every missing item. ``database_url`` is
     None when the caller injected its own database settings."""
@@ -63,6 +76,29 @@ def check_production_config(
         missing.append("CZ_MTG_QUOTA_HASH_SECRET")
     if cookie_insecure:
         missing.append("CZ_MTG_COOKIE_SECURE must not be false")
+    if quota_disabled:
+        missing.append("CZ_MTG_QUOTA_ENABLED must not be false")
+    shop_vars = [
+        f"CZ_MTG_{shop.upper()}_{suffix}"
+        for shop in ALL_SHOPS
+        for suffix in ("USER", "PASS", "PASSWORD")
+    ]
+    # Cardmarket API credentials (adapters/cardmarket.py); MKM_EUR_TO_CZK and
+    # MKM_API_BASE are harmless settings.
+    mkm_vars = ["MKM_APP_TOKEN", "MKM_APP_SECRET", "MKM_ACCESS_TOKEN", "MKM_ACCESS_TOKEN_SECRET"]
+    for name in [*shop_vars, *mkm_vars]:
+        if os.environ.get(name, "").strip():
+            missing.append(f"{name} must be unset (public searches would use the operator's shop account)")
+    base_url = os.environ.get("CZ_MTG_PUBLIC_BASE_URL", "").strip()
+    if urlsplit(base_url).scheme == "http":
+        missing.append("CZ_MTG_PUBLIC_BASE_URL must be https")
+    proxies = [e.strip() for e in os.environ.get("CZ_MTG_TRUSTED_PROXIES", "").split(",")]
+    if any(_trusts_every_peer(e) for e in proxies if e):
+        missing.append("CZ_MTG_TRUSTED_PROXIES must not trust every peer (*, 0.0.0.0/0, ::/0): name the proxy address")
+    if os.environ.get("CZ_MTG_COOKIE_SAMESITE", "").strip().lower() == "none":
+        missing.append("CZ_MTG_COOKIE_SAMESITE must not be none")
+    if os.environ.get("CZ_MTG_DATABASE_ECHO", "").strip().lower() in {"1", "true", "yes"}:
+        missing.append("CZ_MTG_DATABASE_ECHO must not be true (it logs session ids)")
     if missing:
         raise RuntimeError(
             "CZ_MTG_PUBLIC_BASE_URL is a non-loopback host (production) but: "

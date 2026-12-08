@@ -83,23 +83,36 @@ async def test_failed_shop_keeps_partial_status_and_error_row():
 
 
 @pytest.mark.asyncio
-async def test_non_exact_query_does_not_filter():
-    shop = StubAdapter("tolarie", offers=[make_offer("tolarie", "Tundra Wolves")])
+async def test_unresolved_query_keeps_only_offers_with_the_typed_name():
+    shop = StubAdapter(
+        "tolarie",
+        offers=[
+            make_offer("tolarie", "Tundra Wolves"),
+            make_offer("tolarie", "Tundr", url="https://example.com/t"),
+        ],
+    )
     svc = _service(FakeScryfall(None), shop)
     result = await svc.compare_card("tundr")
 
-    assert [o.card_name for o in result.offers] == ["Tundra Wolves"]
+    assert [o.card_name for o in result.offers] == ["Tundr"]
+    assert result.shops[0].offer_count == 1
     assert result.status == "success"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exc", [httpx.ConnectError("down"), TimeoutError()])
-async def test_scryfall_failure_does_not_filter(exc):
-    shop = StubAdapter("tolarie", offers=[make_offer("tolarie", "Tundra Wolves")])
+async def test_scryfall_failure_filters_by_typed_name(exc):
+    shop = StubAdapter(
+        "tolarie",
+        offers=[
+            make_offer("tolarie", "Tundra Wolves"),
+            make_offer("tolarie", "Tundra", url="https://example.com/t"),
+        ],
+    )
     svc = _service(FakeScryfall(exc), shop)
     result = await svc.compare_card("Tundra")
 
-    assert [o.card_name for o in result.offers] == ["Tundra Wolves"]
+    assert [o.card_name for o in result.offers] == ["Tundra"]
 
 
 @pytest.mark.asyncio

@@ -10,16 +10,25 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_
+from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from ..db.models import EmailVerificationToken, PasswordResetToken, SearchUsage, Session
+from ..db.models import (
+    EmailVerificationToken,
+    OAuthIdentity,
+    PasswordResetToken,
+    SearchUsage,
+    Session,
+    User,
+)
+from .account import delete_user_account
 from .quota import QuotaService
 
 log = logging.getLogger(__name__)
 
 SEARCH_HISTORY_RETENTION_DAYS = 90
 TOKEN_RETENTION_DAYS = 7
+UNVERIFIED_ACCOUNT_RETENTION_DAYS = 7
 MAINTENANCE_INTERVAL_S = 24 * 60 * 60
 
 
@@ -42,6 +51,19 @@ async def run_maintenance(factory, quota: QuotaService) -> None:
                         or_(token.used_at.is_not(None), token.expires_at < now),
                     )
                 )
+            # Accounts never verified (and not signed in via Google) are purged
+            # with everything account deletion removes.
+            stale = (
+                await db.execute(
+                    select(User).where(
+                        User.email_verified.is_(False),
+                        User.created_at < now - timedelta(days=UNVERIFIED_ACCOUNT_RETENTION_DAYS),
+                        ~exists().where(OAuthIdentity.user_id == User.id),
+                    )
+                )
+            ).scalars().all()
+            for user in stale:
+                await delete_user_account(db, user)
             await db.commit()
     except SQLAlchemyError as exc:
         log.warning("maintenance skipped: %s", type(exc).__name__)

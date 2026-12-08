@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from .aggregator import Aggregator
 from .decklist import DeckSection, DecklistEntry, DecklistParseResult, parse_decklist
 from .models import Condition, Offer, SearchQuery, ShopId
+from .filters import is_tournament_illegal
 from .name_match import normalize_name, offer_matches, strip_decorations, unresolved_match_kind
 
 log = logging.getLogger(__name__)
@@ -160,6 +161,9 @@ class ShoppingLine(BaseModel):
     unit_price_czk: float
     subtotal_czk: float  # quantity * unit_price_czk
     url: str
+    # The shop's own price for foreign shops (None for CZK offers).
+    unit_price_native: float | None = None
+    currency: str = "CZK"
 
 
 class ShoppingGroup(BaseModel):
@@ -416,6 +420,30 @@ def unique_decklist_entries(
     return parsed, unique_entries
 
 
+def _merge_same_card(
+    entries: list[DecklistEntry], resolved: dict[str, ResolvedName]
+) -> tuple[list[DecklistEntry], dict[str, list[str]]]:
+    """Merge entries that resolved to the same card: quantities are summed, the
+    first entry keeps its name and section. Returns the merged entries and, per
+    kept (lowercased) name, the typed names folded into it."""
+    merged: dict[object, DecklistEntry] = {}
+    aliases: dict[str, list[str]] = {}
+    for entry in entries:
+        card = resolved.get(entry.name.lower())
+        key: object = (
+            (card.search_name.lower(), tuple(n.lower() for n in card.extra_names))
+            if card is not None
+            else entry.name.lower()
+        )
+        kept = merged.get(key)
+        if kept is None:
+            merged[key] = entry
+            continue
+        merged[key] = kept.model_copy(update={"quantity": kept.quantity + entry.quantity})
+        aliases.setdefault(kept.name.lower(), []).append(entry.name)
+    return list(merged.values()), aliases
+
+
 class DecklistOptimizer:
     def __init__(self, aggregator: Aggregator | None = None) -> None:
         self._aggregator = aggregator or Aggregator()
@@ -446,12 +474,16 @@ class DecklistOptimizer:
         resolved: dict[str, ResolvedName] = {}
         if resolve_names is not None and unique_entries:
             resolved = await resolve_names([e.name for e in unique_entries])
+        # Name variants of one Scryfall card ("Fire // Ice" / "Fire/Ice") are one
+        # pick; progress still reports every typed name (the aliases).
+        progress_total = len(unique_entries)
+        unique_entries, aliases = _merge_same_card(unique_entries, resolved)
 
         # Fan out one aggregator.search() per unique card, capped by an outer
         # concurrency limit so the per-host queue inside the aggregator stays
         # short enough that individual requests don't time out waiting their turn.
         sem = asyncio.Semaphore(self._concurrency)
-        total = len(unique_entries)
+        total = progress_total
         done = 0
         # An empty ``shops`` list means all shops, as in Aggregator.search().
         shop_filter = list(shops) if shops is not None else None
@@ -502,16 +534,19 @@ class DecklistOptimizer:
             finally:
                 if more is not None:
                     more.cancel()
+            # Gold-bordered / collector printings are not tournament legal.
+            offers = [o for o in offers if not is_tournament_illegal(o)]
             if min_condition is not None:
                 limit = _CONDITION_RANK[min_condition]
                 offers = [
                     o for o in offers if _CONDITION_RANK.get(o.condition, 99) <= limit
                 ]
             if on_progress is not None:
-                done += 1
-                outcome = on_progress(done, total, entry.name, len(offers))
-                if inspect.isawaitable(outcome):
-                    await outcome
+                for name in (entry.name, *aliases.get(entry.name.lower(), ())):
+                    done += 1
+                    outcome = on_progress(done, total, name, len(offers))
+                    if inspect.isawaitable(outcome):
+                        await outcome
             return entry, offers
 
         # Explicit tasks: if one search (or the callback) fails, or we are
@@ -845,6 +880,8 @@ def _build_shopping_plan(picks: list[CardPick]) -> list[ShoppingGroup]:
                 unit_price_czk=a.offer.price_czk,
                 subtotal_czk=a.subtotal_czk,
                 url=a.offer.url,
+                unit_price_native=a.offer.price_native if a.offer.currency != "CZK" else None,
+                currency=a.offer.currency,
             )
             by_shop.setdefault(a.offer.shop, []).append(line)
 
