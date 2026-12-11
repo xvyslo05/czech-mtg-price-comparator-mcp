@@ -1,0 +1,34 @@
+# Hourly SQLite backup: online-safe copy, integrity check, restic upload to the
+# repository configured in /etc/cardtutor/backup.env. Runs as root (the
+# staging directory is root-only, 0700). Triggered by cardtutor-backup.timer.
+
+[Unit]
+Description=Card Tutor database backup
+Documentation=file:///opt/cardtutor/current/docs/production.md
+After=network-online.target
+Wants=network-online.target
+# Nothing to back up before the first deploy created the database.
+ConditionPathExists=/var/lib/cardtutor/app.db
+ConditionPathExists=/opt/cardtutor/current/deploy/bin/backup.sh
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cardtutor/current/deploy/bin/backup.sh
+# restic keeps its cache here (CacheDirectory= creates it and makes it writable).
+CacheDirectory=cardtutor-restic
+Environment=RESTIC_CACHE_DIR=/var/cache/cardtutor-restic
+# A hung upload must not pile up behind the next hourly run.
+TimeoutStartSec=50min
+Nice=10
+IOSchedulingClass=idle
+SyslogIdentifier=cardtutor-backup
+NoNewPrivileges=true
+ProtectSystem=strict
+# /var/lib/cardtutor: sqlite3 (as user cardtutor) reads the live database and writes
+# its temporary copy there before backup.sh moves it to /var/backups/cardtutor.
+ReadWritePaths=/var/backups/cardtutor /var/lib/cardtutor
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true

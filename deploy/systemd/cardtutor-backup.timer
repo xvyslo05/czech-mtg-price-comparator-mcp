@@ -1,0 +1,14 @@
+# Hourly backup. Persistent=true runs a missed backup after a reboot or
+# downtime; the random delay spreads the load and the restic repository traffic.
+
+[Unit]
+Description=Hourly Card Tutor database backup
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=cardtutor-backup.service
+
+[Install]
+WantedBy=timers.target

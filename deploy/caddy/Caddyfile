@@ -1,0 +1,88 @@
+# Card Tutor: one Caddy v2 site for a single VPS. Serves the static web files
+# and proxies ONLY /v1/* to the backend on 127.0.0.1:8080.
+#
+# The site address below is an environment placeholder that deploy/provision.sh
+# replaces with the real domain when it writes /etc/caddy/Caddyfile. To validate
+# this file by hand:
+#   CARDTUTOR_DOMAIN=cardtutor.example caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; img-src 'self' https://cards.scryfall.io data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "geolocation=(), camera=(), microphone=(), payment=()"
+		-Server
+	}
+}
+
+{$CARDTUTOR_DOMAIN} {
+	# "current" is a symlink to the active web release (scripts/deploy.sh in
+	# the web repository switches it atomically).
+	root * /var/www/cardtutor/current
+
+	import security_headers
+
+	# The e-mail links carry a one-time token in the query string: never log it,
+	# nor let it reach the log through the Referer of the page's asset requests.
+	# Retention: rotated files older than 14 days (336h) are deleted. Caddy
+	# rotates by size only (roll_size), so the active file can hold older lines
+	# until it fills up; keep roll_size small.
+	log {
+		output file /var/log/caddy/cardtutor.access.log {
+			roll_size 10MiB
+			roll_keep 50
+			roll_keep_for 336h
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete token
+				}
+				request>headers>Referer delete
+			}
+		}
+	}
+
+	# Optimization progress is NDJSON: no compression, no buffering.
+	handle /v1/decklists/optimize/stream {
+		request_body {
+			max_size 512KB
+		}
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+		}
+	}
+
+	# The only path forwarded to the backend. Dial 127.0.0.1, not localhost.
+	handle /v1/* {
+		encode zstd gzip
+		request_body {
+			max_size 512KB
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle {
+		# Internal rewrites (not redirects); the query string is kept.
+		rewrite /verify /auth.html
+		rewrite /reset /auth.html
+
+		@assets path *.html *.js *.css
+		header @assets Cache-Control no-cache
+
+		encode zstd gzip
+		file_server
+	}
+
+	# Unknown paths: 404.html with status 404.
+	handle_errors {
+		@notfound expression `{http.error.status_code} == 404`
+		rewrite @notfound /404.html
+		import security_headers
+		file_server
+	}
+}

@@ -798,7 +798,7 @@ export CZ_MTG_DATABASE_URL="sqlite+aiosqlite:////var/lib/cardtutor/app.db"   # P
 alembic upgrade head
 
 # 3. Start the server
-cz-mtg-compare-web --host 127.0.0.1 --port 8080   # behind a reverse proxy; see docs/production.md
+cz-mtg-compare-web --host 127.0.0.1 --port 8080   # behind a reverse proxy; VPS runbook: docs/production.md, scripts and units: deploy/
 ```
 
 Without `CZ_MTG_DATABASE_URL` the engine falls back to in-memory SQLite — fine for poking around, not for anything persistent. The MCP server does not use this DB at all; only the HTTP / web surface does.
