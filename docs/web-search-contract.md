@@ -182,10 +182,10 @@ keystrokes and cache suggestions locally.
 ## Card lookup
 
 `GET /v1/cards/lookup?name=<name>&exact=<bool>` returns the card info or
-`null`. `name` must be 1-120 characters (otherwise 422). A Scryfall error,
-timeout or an active Scryfall backoff answers
-`502 {"detail": "Lookup unavailable"}` without upstream detail; a failure
-starts the backoff. The endpoint shares the `search` rate-limit bucket.
+`null`. `name` must be 1-120 characters (otherwise 422). A Scryfall error or
+timeout answers `502 {"detail": "Lookup unavailable"}` without upstream
+detail and starts the backoff. During the backoff a name cached on disk is
+still answered; any other name gets the 502. The endpoint shares the `search` rate-limit bucket.
 
 ## Card printings
 
@@ -440,7 +440,7 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   call per 75 names (hits are cached), then `cards/named` exact and fuzzy for
   the rest, then `cards/autocomplete` for names without a usable hit. The
   check never answers `502`: when Scryfall fails, times out (45 s overall) or
-  is backing off, the names without a verdict are `ok` with `card` equal to
+  is backing off, names cached on disk are still verified, and the names without a verdict are `ok` with `card` equal to
   the typed name (unverified) and a failure starts the 45 s Scryfall pause.
 - `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
   `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:

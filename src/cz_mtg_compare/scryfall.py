@@ -247,8 +247,14 @@ class ScryfallClient:
             return None
         if (card := self._card_from(cached)) is not None:
             return card  # a fuzzy file here is a legacy entry (written by older versions)
-        if not exact and (canonical := self._alias_for(name)):
-            if (card := self._read_card(self._cache_path("exact", canonical))) is not None:
+        if not exact:
+            # A typed name with an exact entry on disk is its own canonical name:
+            # answer from disk (fuzzy hits are stored under that name too).
+            if (card := self._read_card(self._cache_path("exact", name))) is not None:
+                return card
+            if (canonical := self._alias_for(name)) and (
+                card := self._read_card(self._cache_path("exact", canonical))
+            ) is not None:
                 return card
         if self._is_miss(mode, name):
             return None

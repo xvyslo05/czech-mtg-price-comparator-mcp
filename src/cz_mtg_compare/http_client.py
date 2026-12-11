@@ -176,8 +176,10 @@ def is_same_site(url: str, host: str) -> bool:
     (a leading ``www.`` is ignored on both sides). Deliberately no "last two
     labels" shortcut: that is wrong for suffixes like ``co.uk``. Shop-supplied
     hrefs must pass this before being fetched server-side or shown as links."""
-    parts = urlsplit(url)
     try:
+        # urlsplit itself raises ValueError on a malformed host ("https://[x]/");
+        # a bad shop href must be a "no", never an exception for the caller.
+        parts = urlsplit(url)
         hostname = normalize_host(parts.hostname or "")
     except ValueError:
         return False

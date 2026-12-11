@@ -463,6 +463,9 @@ class CardCompareService:
                 cards[name.lower()] = card
 
         async def resolve() -> None:
+            # Disk hits first, so a timeout during the collection request
+            # still keeps them (a cancelled exact_many attaches no partial).
+            cards.update(self.scryfall.exact_cached(lookups))
             try:
                 cards.update(await self.scryfall.exact_many(lookups))
                 collection_ok = True

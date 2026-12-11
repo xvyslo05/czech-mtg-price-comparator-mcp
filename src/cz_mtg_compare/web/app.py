@@ -496,6 +496,11 @@ def create_app(
         exact: bool = False,
     ) -> CardInfo | None | JSONResponse:
         if svc.scryfall_backing_off():
+            # Answer from the disk cache while Scryfall backs off; only an
+            # uncached name gets the 502.
+            cached = svc.scryfall.exact_cached([name]).get(name.lower())
+            if cached is not None:
+                return cached
             return JSONResponse(status_code=502, content={"detail": "Lookup unavailable"})
         try:
             return await svc.lookup_card(name, exact=exact)
@@ -572,7 +577,16 @@ def create_app(
             # Scryfall failing or backing off: fail open like the optimizer, every
             # name passes unverified (the parser already rejected over-long names).
             if svc.scryfall_backing_off():
-                return [unverified(e.name, e.quantity) for e in unique_entries]
+                # Names cached on disk are still verified; the rest pass unverified.
+                cached = svc.scryfall.exact_cached([e.name for e in unique_entries])
+                return [
+                    DecklistCheckEntry(
+                        name=e.name, count=e.quantity, status="ok", card=shop_listed_name(card)
+                    )
+                    if is_game_card(card := cached.get(e.name.lower()))
+                    else unverified(e.name, e.quantity)
+                    for e in unique_entries
+                ]
             exact = await svc.scryfall.exact_many([e.name for e in unique_entries])
             # Only the first CHECK_FALLBACK_BUDGET collection misses (list order)
             # get per-name requests; the rest pass unverified as "ok" so one

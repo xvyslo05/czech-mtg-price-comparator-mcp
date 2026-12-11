@@ -204,10 +204,13 @@ class CardmarketAdapter(ShopAdapter):
                 continue
             price_czk = round(price_eur * rate, 2)
 
-            url = (
+            # MKM API 2.0 gives `website` relative to the site root
+            # ("/en/Magic/Products/Singles/..."); make every link absolute.
+            url = urllib.parse.urljoin(
+                "https://www.cardmarket.com",
                 product.get("website")
                 or product.get("url")
-                or f"https://www.cardmarket.com/en/Magic/Products/Singles/{urllib.parse.quote(name)}"
+                or f"/en/Magic/Products/Singles/{urllib.parse.quote(name)}",
             )
 
             offers.append(
