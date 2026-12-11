@@ -101,6 +101,7 @@ from .oauth_google import (
     GoogleOAuthClient,
     GoogleUserInfo,
     OAuthExchangeError,
+    has_provider_identity,
 )
 from .passwords import hash_password, needs_rehash, verify_password
 from .password_reset import (
@@ -1319,6 +1320,12 @@ def create_app(
                     await db.execute(
                         delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
                     )
+
+                # A verified, password-less account that already has a Google
+                # identity with another subject: a second Google account must
+                # not take it over (one identity per provider and user).
+                if await has_provider_identity(db, user.id, "google"):
+                    return generic_invalid
 
                 db.add(
                     OAuthIdentity(

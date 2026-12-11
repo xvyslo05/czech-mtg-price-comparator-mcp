@@ -735,3 +735,32 @@ def test_start_reuses_existing_session_row(app_factory):
         client.get("/v1/auth/oauth/google/start")
         after = _row_count(sync_url, "sessions")
     assert after == before  # same row reused
+
+
+def test_second_google_account_cannot_take_over_a_google_only_account(app_factory):
+    """A verified, password-less account already linked to one Google subject:
+    another Google account with the same address is refused (it used to hit the
+    unique (provider, user_id) constraint and answer 500)."""
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(
+            provider_user_id="goog-second", email="owner@example.com", email_verified=True
+        )
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    user_id = _insert_user(sync_url, email="owner@example.com", email_verified=True)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        conn.execute(
+            sqlalchemy.text("UPDATE users SET password_hash = NULL WHERE id = :id"),
+            {"id": user_id},
+        )
+    eng.dispose()
+    _insert_oauth_identity(
+        sync_url, user_id=user_id, provider_user_id="goog-first", email="owner@example.com"
+    )
+
+    with TestClient(app):  # keeps the app lifespan (DB engine) running
+        client, r = _google_signin(app, stub)
+        assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+        assert client.get("/v1/auth/whoami").json()["authenticated"] is False
+    assert _row_count(sync_url, "oauth_identities") == 1
