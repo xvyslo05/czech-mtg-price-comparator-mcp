@@ -102,8 +102,8 @@ async def test_service_exception_is_not_charged(tmp_path):
 
     async with Env(tmp_path, service=Boom(), quota=settings()) as env:
         c = env.client()
-        with pytest.raises(RuntimeError):
-            await c.get(COMPARE, params={"name": "Card A"})
+        r = await c.get(COMPARE, params={"name": "Card A"})
+        assert (r.status_code, r.json()) == (500, {"detail": "internal error"})
         assert env.rows(U) == []
 
 
