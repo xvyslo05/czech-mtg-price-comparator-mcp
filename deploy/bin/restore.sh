@@ -108,6 +108,20 @@ if [ "$apply" -eq 0 ]; then
 fi
 
 # --- apply ------------------------------------------------------------------
+# No backup may run while the database files are swapped: pause the timer and
+# take the backup lock (wait for a running backup to finish).
+timer_was_active=0
+if systemctl is-active --quiet cardtutor-backup.timer; then
+  timer_was_active=1
+  systemctl stop cardtutor-backup.timer
+fi
+resume_timer() {
+  if [ "$timer_was_active" -eq 1 ]; then systemctl start cardtutor-backup.timer || true; fi
+}
+trap resume_timer EXIT
+install -d -m 0700 "$STAGING"
+exec 9>"$STAGING/.lock"
+flock -w 900 9 || die "a backup held the lock for 15 minutes; try again"
 log "stopping $SERVICE"
 systemctl stop "$SERVICE"
 aside="$DB.pre-restore-$ts"

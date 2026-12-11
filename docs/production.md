@@ -173,8 +173,11 @@ ssh -i ~/.ssh/id_ed25519 root@<server-ip> true
 # 2. Upload the deploy/ directory of the backend repository (any commit).
 git archive HEAD deploy | ssh root@<server-ip> 'mkdir -p /root/cardtutor && tar -x -C /root/cardtutor'
 
-# 3. Provision.
-ssh root@<server-ip> 'bash /root/cardtutor/deploy/provision.sh --domain cardtutor.example --admin-user <admin>'
+# 3. Provision in an interactive session that stays open until the new login
+#    is tested (a one-shot "ssh root@... 'bash ...'" would already be closed).
+ssh root@<server-ip>
+bash /root/cardtutor/deploy/provision.sh --domain cardtutor.example --admin-user <admin>
+# ... leave this session open; in a SECOND terminal: ssh <admin>@<server-ip>
 ```
 
 The script refuses to start (and changes nothing) when `/root/.ssh/authorized_keys`
@@ -183,8 +186,16 @@ you out. When it finishes it prints the next steps. **Open a second terminal and
 log in as `<admin>` before you close the first session.** Root login is off from
 now on.
 
+Before it turns root login off, the script also stops (and changes nothing about
+SSH) when sshd has `AllowUsers`, `AllowGroups`, `DenyUsers` or `DenyGroups` set,
+because it does not evaluate those lists; ufw allows the port(s) sshd really
+listens on, not just 22.
+
 Re-running it later (for example to change the domain or to pick up a changed
-Caddyfile) is safe; it never touches an existing `cardtutor.env`.
+Caddyfile) is safe; it never touches an existing `cardtutor.env`. Root login is
+off by then, so re-run it as the admin:
+`git archive HEAD deploy | ssh <admin>@<server> 'mkdir -p ~/cardtutor && tar -x -C ~/cardtutor'`,
+then `ssh <admin>@<server> 'sudo bash ~/cardtutor/deploy/provision.sh --domain ... --admin-user <admin>'`.
 
 ## Environment file
 
@@ -396,12 +407,21 @@ the health check passed.
 
 ## Rollback
 
+**Live database commands always run as `cardtutor`** (`sudo -u cardtutor sqlite3 ...`,
+also with `-readonly`). Opening the WAL database as root creates root-owned
+`app.db-wal`/`app.db-shm` files when they are absent (a read-only connection cannot
+remove them again), and the service then cannot write. Backup copies under
+`/var/backups/cardtutor` are self-contained files and can be read as root.
+
 ### Code (backend)
 
 Automatic: a failed health check after a deploy switches back to the previous
-release by itself. Before every deploy `remote-install.sh` keeps a pre-migration
+release by itself. Before every deploy `remote-install.sh` runs `backup.sh --wait` (it waits for a
+running hourly backup instead of reusing that run's older copy) and keeps the pre-migration
 copy of the database in `/var/backups/cardtutor/pre-deploy/<release-id>.db`
-(the last 5 deploys). If the failed release changed the Alembic revision, the
+(the last 5 deploys). If the failed release changed the Alembic revision or the
+schema itself (a migration that failed halfway changes tables without changing
+the revision; SQLite DDL is not transactional under Alembic), the
 switch back also restores that copy (`restore.sh --file ... --apply`), because
 the older code cannot start on the newer schema. The failed release never
 passed its health check, so at most the writes of those few seconds are lost;
@@ -425,7 +445,7 @@ head` (in `ExecStartPre`) fails with a message about a revision it cannot find,
 so the service does not start. To check before switching back:
 
 ```bash
-sudo sqlite3 -readonly /var/lib/cardtutor/app.db 'select version_num from alembic_version'
+sudo -u cardtutor sqlite3 -readonly /var/lib/cardtutor/app.db 'select version_num from alembic_version'
 sudo bash -c 'set -a; . /etc/cardtutor/cardtutor.env; set +a; cd /opt/cardtutor/releases/<older-release-id> && .venv/bin/alembic heads'
 ```
 
@@ -483,7 +503,7 @@ before launch and then monthly.** Put a recurring reminder in your calendar.
    It prints the path, size, number of tables and Alembic revision, and runs
    `PRAGMA integrity_check`.
 2. Look at the data: `sudo sqlite3 -readonly <path> 'select count(*) from users;'`,
-   and compare with `sudo sqlite3 -readonly /var/lib/cardtutor/app.db 'select count(*) from users;'`
+   and compare with `sudo -u cardtutor sqlite3 -readonly /var/lib/cardtutor/app.db 'select count(*) from users;'`
    (the restored one may lag by up to an hour).
 3. Check the repository itself: `sudo bash -c 'set -a; . /etc/cardtutor/backup.env; set +a; restic check'`.
 4. **Once**, from a different machine (your laptop): install restic, export the
@@ -620,7 +640,7 @@ First look, in every incident: `systemctl status cardtutor caddy`, `journalctl
    - out of memory (`journalctl -k | grep -i oom`): the box has 2 GB; restart
      and look at what ran concurrently.
 3. If it follows a deploy: roll back (code), see above.
-4. If the database is corrupt (`sudo sqlite3 -readonly /var/lib/cardtutor/app.db 'pragma integrity_check'`
+4. If the database is corrupt (`sudo -u cardtutor sqlite3 -readonly /var/lib/cardtutor/app.db 'pragma integrity_check'`
    is not `ok`): restore with `restore.sh --apply`.
 5. Caddy itself: `journalctl -u caddy -n 50`; `sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`.
 
@@ -699,7 +719,7 @@ failed deploys.
    compromise (`restore.sh --list`; hourly for 48 hours, then daily). Deploy
    backend and web. Point DNS at the new machine.
 6. **Invalidate sessions** (the restore may bring back old ones):
-   `sudo sqlite3 /var/lib/cardtutor/app.db 'delete from sessions;'` with the
+   `sudo -u cardtutor sqlite3 /var/lib/cardtutor/app.db 'delete from sessions;'` with the
    service stopped, and consider forcing password resets.
 7. **Tell people.** If personal data may have been exposed, a notification duty
    towards the supervisory authority (in the Czech Republic the Office for
@@ -724,7 +744,7 @@ implements all of these. If you ever use another proxy, it must too.
   reachable even if enabled), cap request bodies (`request_body max_size 512KB`
   on both `/v1` handlers), and set the security headers (HSTS, CSP, `X-Frame-Options`,
   `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, no `Server`).
-- `Cache-Control: no-cache` for html, js and css; `encode zstd gzip` for the
+- `Cache-Control: no-cache` for every static response (`/` and the rewritten `/verify`, `/reset` included); `encode zstd gzip` for the
   static files and for `/v1/*` except the stream; unknown paths return `404.html`
   with status 404.
 - Do not log the `token` query parameter of the e-mail links nor the `Referer`

@@ -60,6 +60,18 @@ live_revision() {
   setpriv --reuid=cardtutor --regid=cardtutor --init-groups -- \
     sqlite3 "$DB" 'SELECT version_num FROM alembic_version;' 2>/dev/null || true
 }
+# The schema itself (tables, indexes, their SQL). SQLite DDL is not
+# transactional under alembic, so a migration that fails halfway can change the
+# schema without changing the revision. (PRAGMA schema_version is no use: the
+# ".backup" copy bumps it.)
+SCHEMA_SQL="SELECT type || '|' || name || '|' || coalesce(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name;"
+copy_schema() {
+  sqlite3 -readonly "$1" "$SCHEMA_SQL" 2>/dev/null | sha256sum || true
+}
+live_schema() {
+  setpriv --reuid=cardtutor --regid=cardtutor --init-groups -- \
+    sqlite3 "$DB" "$SCHEMA_SQL" 2>/dev/null | sha256sum || true
+}
 
 [ "$(id -u)" -eq 0 ] || die "run as root"
 [[ "$release_id" =~ ^[0-9]{14}-[0-9a-f]{7,40}$ ]] || die "bad release id: $release_id"
@@ -69,8 +81,10 @@ dest="$RELEASES/$release_id"
 
 # --- preconditions ----------------------------------------------------------
 [ -r "$ENV_FILE" ] || die "$ENV_FILE is missing; run deploy/provision.sh first"
-if grep -q 'CHANGE_ME' "$ENV_FILE"; then
-  die "$ENV_FILE still contains CHANGE_ME placeholders: $(grep -c 'CHANGE_ME' "$ENV_FILE") line(s). Fill them in first"
+# Only assignments count: the file's own comments mention the token too.
+placeholders="$(grep -E '^[A-Z0-9_]+=CHANGE_ME[[:space:]]*$' "$ENV_FILE" | cut -d= -f1 || true)"
+if [ -n "$placeholders" ]; then
+  die "$ENV_FILE still has CHANGE_ME values: $(echo "$placeholders" | tr '\n' ' ')- fill them in first"
 fi
 id cardtutor >/dev/null 2>&1 || die "user cardtutor is missing; run deploy/provision.sh first"
 
@@ -100,11 +114,11 @@ old_revision=""
 if [ -f "$DB" ]; then
   if [ -r "$BACKUP_ENV" ]; then
     say "pre-migration backup (restic)"
-    "$dest/deploy/bin/backup.sh"
+    "$dest/deploy/bin/backup.sh" --wait
   else
     say "WARNING: $BACKUP_ENV does not exist, so backups are not configured yet."
     say "WARNING: making a LOCAL-ONLY copy; it is not an off-server backup."
-    "$dest/deploy/bin/backup.sh" --local-only
+    "$dest/deploy/bin/backup.sh" --local-only --wait
   fi
   # Keep the pre-migration copy apart from the hourly copies (backup.sh keeps
   # only the last 3 of those, so it would be gone after about 3 hours).
@@ -171,11 +185,17 @@ if [ "$failed" -eq 1 ]; then
   if [ -n "$previous" ] && [ -d "$previous" ]; then
     systemctl stop cardtutor >/dev/null 2>&1 || true
     new_revision=""
-    if [ -f "$DB" ]; then new_revision="$(live_revision)"; fi
+    schema_changed=0
+    if [ -f "$DB" ]; then
+      new_revision="$(live_revision)"
+      if [ -n "$backup_file" ] && [ "$(live_schema)" != "$(copy_schema "$backup_file")" ]; then
+        schema_changed=1
+      fi
+    fi
     say "switching back to $previous"
     switch_to "$previous"
     systemctl reset-failed cardtutor >/dev/null 2>&1 || true
-    if [ -n "$backup_file" ] && [ "$new_revision" != "$old_revision" ]; then
+    if [ -n "$backup_file" ] && { [ "$new_revision" != "$old_revision" ] || [ "$schema_changed" -eq 1 ]; }; then
       # The failed release migrated the schema (revision ${old_revision} -> ${new_revision});
       # the previous code cannot start on it. It never passed the health check, so
       # restoring the copy taken a moment before loses at most the writes of those

@@ -27,7 +27,9 @@ ProtectSystem=strict
 # /var/lib/cardtutor: sqlite3 (as user cardtutor) reads the live database and writes
 # its temporary copy there before backup.sh moves it to /var/backups/cardtutor.
 ReadWritePaths=/var/backups/cardtutor /var/lib/cardtutor
-ProtectHome=true
+# read-only, not true: an SFTP restic repository authenticates with root's key
+# and known_hosts in /root/.ssh.
+ProtectHome=read-only
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

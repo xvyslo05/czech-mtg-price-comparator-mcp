@@ -131,6 +131,11 @@ rm -f "$sudoers_tmp"
 
 # --- SSH hardening ------------------------------------------------------------
 step "SSH hardening (keys only, no root login)"
+# An AllowUsers/AllowGroups/DenyUsers/DenyGroups list could keep the new admin
+# out once root login is off. This script does not evaluate them: stop instead.
+if grep -qiE '^(allowusers|allowgroups|denyusers|denygroups) ' < <(sshd -T); then
+  die "sshd has AllowUsers/AllowGroups/DenyUsers/DenyGroups set; make sure $admin may log in, then re-run (nothing about SSH was changed)"
+fi
 ssh_conf="/etc/ssh/sshd_config.d/10-cardtutor.conf"
 ssh_tmp="$(mktemp)"
 cat >"$ssh_tmp" <<'CONF'
@@ -159,14 +164,15 @@ fi
 rm -f "$ssh_tmp"
 
 # --- firewall -----------------------------------------------------------------
-step "ufw: deny incoming; allow SSH, 80/tcp, 443/tcp, 443/udp"
+step "ufw: deny incoming; allow the SSH port(s), 80/tcp, 443/tcp, 443/udp"
 ufw default deny incoming
 ufw default allow outgoing
-if grep -q '^ *OpenSSH$' < <(ufw app list 2>/dev/null); then
-  ufw allow OpenSSH
-else
-  ufw allow 22/tcp
-fi
+# Allow the port(s) sshd really uses (not just 22), so ufw cannot lock us out.
+ssh_ports="$(sshd -T | awk '$1 == "port" { print $2 }' | sort -u)"
+[ -n "$ssh_ports" ] || ssh_ports=22
+for port in $ssh_ports; do
+  ufw allow "$port/tcp"
+done
 ufw allow 80/tcp
 ufw allow 443/tcp
 ufw allow 443/udp

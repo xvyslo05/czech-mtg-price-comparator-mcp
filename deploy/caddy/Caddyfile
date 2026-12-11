@@ -71,8 +71,9 @@
 		rewrite /verify /auth.html
 		rewrite /reset /auth.html
 
-		@assets path *.html *.js *.css
-		header @assets Cache-Control no-cache
+		# Every static response revalidates ("/" and the rewritten /verify and
+		# /reset included), so markup and scripts of one deploy always match.
+		header Cache-Control no-cache
 
 		encode zstd gzip
 		file_server

@@ -26,6 +26,8 @@ Back up /var/lib/cardtutor/app.db. Run as root on the server.
                 not send the dead-man ping. Used by deploy when
                 /etc/cardtutor/backup.env does not exist yet.
   --prune       run "restic forget --prune" now even if it already ran today.
+  --wait        wait (up to 15 minutes) for a running backup instead of skipping;
+                used before a deploy migration, which needs a copy made now.
   --help        show this text.
 
 Configuration: /etc/cardtutor/backup.env (see deploy/backup.env.example).
@@ -36,10 +38,12 @@ USAGE
 
 local_only=0
 force_prune=0
+wait_lock=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --local-only) local_only=1 ;;
     --prune) force_prune=1 ;;
+    --wait) wait_lock=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "backup.sh: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -85,7 +89,10 @@ trap on_exit EXIT
 # --- one run at a time ------------------------------------------------------
 install -d -m 0700 "$STAGING"
 exec 9>"$STAGING/.lock"
-if ! flock -n 9; then
+if [ "$wait_lock" -eq 1 ]; then
+  # A deploy needs a copy taken now, not the previous run's.
+  flock -w 900 9 || { echo "backup.sh: another backup held the lock for 15 minutes" >&2; exit 1; }
+elif ! flock -n 9; then
   log "another backup is running; skipping"
   trap - EXIT
   exit 0
