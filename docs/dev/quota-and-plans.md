@@ -4,7 +4,7 @@ How the three subscription tiers are defined, how a caller's tier is decided, ho
 
 Source files: `src/cz_mtg_compare/web/plans.py`, `web/quota.py`, `web/billing.py`, `web/billing_provider.py`, `web/stripe_client.py`, `web/feedback.py`, `scripts/stripe_setup.py`, quota and billing wiring in `web/app.py`, `db/models.py` (`SearchUsage`, `Subscription`, `BillingEvent`, `Feedback`).
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
 Paths are relative to `src/cz_mtg_compare/` unless they start with `tests/`, `docs/` or `scripts/`.
 
@@ -59,7 +59,7 @@ Entitlement is `billing.entitled_plan(sub, now)` (section 5.1). The beta flag do
 | `CZ_MTG_QUOTA_ANON_PER_DAY` | `anon_per_day` | 2 (`ANONYMOUS.daily_searches`) | positive int |
 | `CZ_MTG_QUOTA_FREE_PER_DAY` | `free_per_day` | 10, or 100 in beta | positive int; wins over the beta default |
 | `CZ_MTG_QUOTA_ANON_SHOPS` | `anon_shops` | `cernyrytir` | comma list; unknown id or empty list raises |
-| `CZ_MTG_QUOTA_FREE_SHOPS` | `free_shops` | `FREE_SHOPS`, or all shops (`None`) in beta | same validation; if the variable exists at all (even empty) it is parsed, and an empty value raises |
+| `CZ_MTG_QUOTA_FREE_SHOPS` | `free_shops` | `FREE_SHOPS`, or all shops (`None`) in beta | same validation; if the variable exists at all (even empty) it is parsed, and an empty value raises (startup fails; "none" is not expressible, by design) |
 | `CZ_MTG_BETA_FREE_PREMIUM` | `beta_free_premium` | false | `1`, `true`, `yes`, `on`. Free tier takes `PREMIUM` for `daily_searches`, `shops`, `bulk_max_cards` (`free_bulk_max_cards`); id, name, price, `ads` stay `free`'s. |
 | `CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY` | `anon_attempts_per_day` | 20 | positive int |
 | `CZ_MTG_QUOTA_ATTEMPTS_PER_DAY` | `attempts_per_day` | 300 | positive int |
@@ -88,7 +88,7 @@ The decklist key includes quantities: the same cards with different quantities a
 Rules (`web/quota.py` `QuotaService`):
 
 - A repeat of the same card (same `key`) on the same quota day is free, whatever edition, stock toggle or shops were used.
-- Only a search that returned at least one offer is charged: `app.py` passes `chargeable=lambda offers: len(offers) > 0` for card routes and `lambda _result: True` for the bulk route. `no_results`, failed shops and exceptions from the service charge nothing (exceptions propagate out of `gate` before `charge`).
+- A single-card search is charged only when it returned at least one offer (`app.py` passes `chargeable=lambda offers: len(offers) > 0` for `/v1/cards/search` and `lambda result: len(result.offers) > 0` for `/compare`). A bulk list is charged on every successful run, even when no card had an offer (`lambda _result: True`; accepted behaviour). `no_results` of a card, failed shops and exceptions from the service charge nothing (exceptions propagate out of `gate` before `charge`).
 - A client that disconnected before the charge is not charged (`QuotaService._disconnected` via `request.is_disconnected()`, best effort).
 - All uses share one budget: `_used(db, caller)` counts every `kind` of the subject for the day, `Caller.limit(kind)` ignores `kind` (kept "for compatibility").
 - `day` is the calendar date in `settings.tz` of the clock; `resets_at` is the next local midnight converted to UTC (`_resets_at`), so it moves correctly across daylight saving changes (`tests/test_web_quota.py` `test_day_rollover_and_resets_at_across_dst`).
@@ -112,12 +112,12 @@ Rules (`web/quota.py` `QuotaService`):
 
 `gate(...)` composes `reserve` -> `run(effective_shops)` -> `charge`. With `exclusive=True` it also takes the running-search slot.
 
-`bulk_precheck(request)` answers the denials that do not depend on the list (`401`, `402 plan_required`, `503`) so the list is not parsed for callers who would be refused (SEC-1). It calls `reserve(kind="decklist", key="")`, which writes nothing, and passes on every other outcome, including `quota_exceeded`, because that depends on whether this list was already searched. `POST /v1/decklists/check` uses `reserve` without `attempt` and never `charge`, so it is never charged and does not count as an attempt.
+`bulk_precheck(request)` answers the denials that do not depend on the list (`401`, `402 plan_required`, `503`) so the list is not parsed for callers who would be refused (SEC-1). It calls `reserve(kind="decklist", key="")`, which writes nothing, and passes on every other outcome, including `quota_exceeded`, because that depends on whether this list was already searched. `POST /v1/decklists/check` uses `reserve` without `attempt` and never `charge`, so it is never charged and does not count as an attempt. The plain `POST /v1/decklists/optimize` enforces the unique-card cap (`_unique_entries`) before `gate`, like check and stream, so a list over `CZ_MTG_MAX_UNIQUE_CARDS` spends no attempt and takes no run slot.
 
 ### 3.2 Bulk specifics
 
 - `RunningGuard` (`web/quota.py`): one running bulk search per subject, per process. `acquire` returns a slot token or `None` while another search of that subject holds one younger than `RUN_SLOT_MAX_AGE_S` = 900 s (a lost release cannot lock a subject out forever); `release` only frees the slot with the same token. A refused call answers `429 {"detail": "a list search is already running", "code": "optimize_running"}` with `Retry-After: 5`, and `running_response` gives the counted attempt back (`unhit`) so a client retrying per `Retry-After` does not burn its attempts.
-- `/v1/decklists/optimize/stream` (`app.py` `optimize_decklist_stream`) calls `reserve` and `charge` itself around the NDJSON generator: the charge happens after the result is computed inside `anyio.CancelScope(shield=True)`; if the client is gone the row is refunded and no `result` event is sent; a cancelled generator refunds in its `except BaseException` branch; the running slot is released in `finally`. A denial at that point becomes an `error` event (with `code` and `quota` for a `402`).
+- `/v1/decklists/optimize/stream` (`app.py` `optimize_decklist_stream`) calls `reserve` and `charge` itself around the NDJSON generator: the charge happens after the result is computed inside `anyio.CancelScope(shield=True)`; if the client is gone the row is refunded and no `result` event is sent; a cancelled generator refunds in its `except BaseException` branch; the running slot is released in `finally` and, through `_SlotReleasingStreamingResponse`, also when the response ends before the generator ever started (client gone before the first byte). A denial at that point becomes an `error` event (with `code` and `quota` for a `402`).
 - `Caller.limit` and `QuotaStatus` carry no bulk-specific counter; `/v1/quota` builds the legacy `decklists` object from the unified counter (`limit`, `used`, `remaining`, and `max_cards`; zeros when the plan has no bulk).
 
 ### 3.3 Denial bodies
@@ -172,7 +172,7 @@ With no provider, `register_billing_routes` still serves `GET /v1/billing/plans`
 
 ### 5.3 Routes
 
-All in `billing.register_billing_routes`. `/v1/billing/checkout`, `/checkout/confirm`, `/portal` are in the rate `auth` bucket; the webhook, plans and subscription are not limited. Webhook is CSRF-exempt.
+All in `billing.register_billing_routes`. `/v1/billing/checkout`, `/checkout/confirm`, `/portal` are in the rate `auth` bucket; `GET /v1/billing/plans` and `/subscription` are in the `meta` bucket; the webhook (and `dev/cancel`) are not limited. The webhook is CSRF-exempt. Every path under `/v1/billing/` gets `Cache-Control: no-store` from `SecurityHeadersMiddleware` (`NO_STORE_PREFIXES`), also the `503 billing not configured` answer.
 
 | Route | Behaviour |
 |---|---|
@@ -182,7 +182,7 @@ All in `billing.register_billing_routes`. `/v1/billing/checkout`, `/checkout/con
 | `POST /v1/billing/checkout/confirm` `{"session_id"}` | Syncs right after Checkout so the plan is right before the webhook arrives. `session_id` must match `^[A-Za-z0-9_]{1,255}$`; the checkout's user must equal the caller; an unpaid checkout syncs nothing; any mismatch or provider "not found" is `400 invalid checkout session`; other provider errors `502`. Returns the subscription body. |
 | `POST /v1/billing/portal` | `409 {"code": "no_customer"}` without a stored customer; else `{"url"}`, return URL `{base}/account.html`. Needs the Customer Portal configured at Stripe, otherwise `502`. |
 | `POST /v1/billing/webhook` | See 5.4. |
-| `POST /v1/billing/dev/cancel` | Registered only when the provider is a `DevBillingProvider`. |
+| `POST /v1/billing/dev/cancel` | Registered only when the provider is a `DevBillingProvider` (not registered otherwise). |
 
 ### 5.4 Webhook handling
 
@@ -243,13 +243,16 @@ Account deletion keeps the row and nulls `user_id` and `email`. Rows are never p
 - A request that is charged once is cheap to repeat: the usage unique constraint is the idempotency mechanism. Do not change `card_key` or the decklist key derivation without a migration plan; yesterday's rows use the old keys only for history, but today's repeat detection would break at the deploy.
 - `Caller.limit(kind)` ignores `kind`. Adding a separate bulk budget means changing `_used`, `reserve`, `/v1/quota` and the plans response together.
 - `resolve` runs a DB query per gated request; `reserve` runs two more reads. Quota logic that needs another read belongs in those blocks, not in the handler.
-- The attempts counters and `RunningGuard` are per process. `RunningGuard` frees a slot after 900 s even if the search is still running.
+- The attempts counters and `RunningGuard` are per process. `RunningGuard` frees a slot after 900 s (`RUN_SLOT_MAX_AGE_S`) even if the search is still running, so a very slow list can overlap with a second one of the same subject. It exists so a lost release cannot lock a subject out forever.
+- The attempts cap is the `user:` cap (300) only for verified users; a logged-in unverified account is an IP subject and gets the anonymous cap (20).
 - A logged-in unverified user is not `user_id`-bearing, so they share the anonymous IP bucket and the anonymous attempts cap, and a user with a session but a deleted account row is simply anonymous.
 - Bulk denials are checked before the list is parsed (`bulk_precheck`), but the cap check `bulk_too_large` needs the parsed unique-card count, so it runs after parsing.
 - `GET /v1/billing/plans` is public and reports the beta-adjusted free tier; the web client displays what it returns.
 - `billing_events` stores only ids of handled events; ignored types are re-evaluated on every delivery.
-- A stored plan id that no longer exists in `plans.py` silently degrades the user to free (`entitled_plan_for` returns `None`). Removing or renaming a plan id therefore downgrades its subscribers without any migration.
-- `CZ_MTG_QUOTA_FREE_SHOPS` set to an empty string fails startup.
+- A stored plan id that no longer exists in `plans.py` silently degrades the user to free (`entitled_plan_for` returns `None`). Removing or renaming a plan id therefore downgrades its subscribers without any migration. Deliberate: `entitled_plan_for` returns `None`.
+- `CZ_MTG_QUOTA_FREE_SHOPS` set to an empty string fails startup (an empty list is refused; unset the variable instead).
+- `account_delete` (`/v1/auth/account/delete`) answers `502` when a non-terminal subscription row exists and billing is not configured (for example after payments were switched off), because the subscription cannot be cancelled at a provider.
+- `AccountFeatureNotSupported` (409) is not part of the quota or billing flow; it exists only for the MCP account tools and is never raised over HTTP.
 - `price_cents` and `currency` in `plans.py` feed both the plans response and `stripe_setup.py`, but changing them does not change the Stripe price (immutable).
 
 ## Changing this safely
@@ -264,6 +267,4 @@ Account deletion keeps the row and nulls `user_id` and `email`. Rows are never p
 
 ## Discrepancies found while writing this document
 
-- `docs/web-search-contract.md` (search history) says a bulk label is `Decklist (N karet)`; `app.py` `_decklist_label` produces `Seznam: N karet, M kusů` (the README matches the code).
-- `docs/billing.md` calls a bulk search "one unit per distinct card list"; the key (`_decklist_quota_key`) includes quantities, so the same cards with other quantities cost another unit.
-- `web/billing_provider.py` `DevBillingProvider` docstring says `create_app` refuses to build it outside loopback; the refusal is in `billing.provider_from_env` (called by `create_app`).
+- None open. The earlier discrepancies (contract history label, `docs/billing.md` "one unit per distinct card list", the `DevBillingProvider` docstring) were fixed in the docs and the code comments.

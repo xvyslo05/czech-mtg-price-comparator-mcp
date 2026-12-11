@@ -4,7 +4,7 @@ Every table and column of the web service database, the nine Alembic migrations,
 
 Source files: `src/cz_mtg_compare/db/models.py`, `db/engine.py`, `db/config.py`, `db/__init__.py`, `migrations/env.py`, `migrations/script.py.mako`, `migrations/versions/0001` to `0009`, `alembic.ini`, `src/cz_mtg_compare/web/maintenance.py`, `web/account.py`, `scripts/beta_stats.py`, `scripts/dev_web.py`.
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
 ## 1. Entity relationships
 
@@ -47,7 +47,7 @@ Datetimes are `DateTime(timezone=True)`. SQLite drops the offset on a round trip
 | `created_at`, `last_seen_at`, `expires_at` | `DateTime(tz)` NN | `last_seen_at` written at most once per 60 s |
 | `oauth_state` | `String(64)` null | Google flow `state`; cleared on callback |
 
-Methods: `Session.new(user_id, ttl)`, `is_expired(now)`. Migration 0002 also created `ix_sessions_expires_at`, which the model does not declare (section 5).
+Methods: `Session.new(user_id, ttl)`, `is_expired(now)`. The model declares `ix_sessions_expires_at` (`Index("ix_sessions_expires_at", "expires_at")` in `__table_args__`), as migration 0002 created it.
 
 ### 2.3 `email_verification_tokens` and `password_reset_tokens`
 
@@ -144,7 +144,7 @@ No IP address or user agent is stored.
 
 Release note recorded in 0009: the same release switched Secure cookies to `__Host-` names, so users sign in once more.
 
-`migrations/env.py`: async (`async_engine_from_config`, `NullPool`), the URL comes from `DatabaseSettings.from_env().url` every run (so secrets are not in `alembic.ini`, whose `sqlalchemy.url` is empty), `target_metadata = Base.metadata`. Offline mode (`--sql`) is supported with `literal_binds`. `migrations/script.py.mako` is the template (typed `revision`, `down_revision`, `branch_labels`, `depends_on`, `from __future__ import annotations`). `alembic.ini` sets no `file_template`.
+`migrations/env.py`: async (`async_engine_from_config`, `NullPool`), the URL comes from `DatabaseSettings.from_env().url` every run (so secrets are not in `alembic.ini`, whose `sqlalchemy.url` is empty), `target_metadata = Base.metadata`. It exits (`SystemExit`, message names `CZ_MTG_DATABASE_URL`) when the variable is unset or the URL is an in-memory SQLite database (`make_url(url).database` in `None`, `""`, `:memory:`), because migrating a database that vanishes with the process would report success and leave the real one untouched (`tests/test_db.py` `test_alembic_refuses_unset_or_in_memory_database_url`). Offline mode (`--sql`) is supported with `literal_binds`. `migrations/script.py.mako` is the template (typed `revision`, `down_revision`, `branch_labels`, `depends_on`, `from __future__ import annotations`). `alembic.ini` sets no `file_template`.
 
 ### 3.1 Writing a new migration
 
@@ -155,8 +155,8 @@ Release note recorded in 0009: the same release switched Secure cookies to `__Ho
 5. SQLite: `ALTER TABLE ADD COLUMN` works (0003, 0005). Anything that alters or drops constraints or changes a column type needs `op.batch_alter_table(...)` (table copy) on SQLite; no existing migration does this and `env.py` does not set `render_as_batch`. Dropping a column needs SQLite 3.35 or newer (0003 and 0005 downgrades rely on it).
 6. Boolean defaults: existing migrations use `server_default=sa.text("0")` (0001, 0007), which is fine for SQLite. The project's open-questions list (#25) records the concern that PostgreSQL rejects an integer default on a boolean column; use `sa.false()` (or `sa.text("false")`, valid on SQLite 3.23+) in new migrations. Not verified: no migration was ever run on PostgreSQL.
 7. Data migrations: make them idempotent (0009 pattern) and use lightweight `sa.table(...)` constructs, not the ORM models, so the migration keeps working after the models change.
-8. Extend the drift test: `tests/test_db.py` `test_alembic_migration_matches_orm_metadata` lists expected column sets per table; add the new table or columns. If account data is added, also update `web/account.py` and `web/maintenance.py`.
-9. Apply: `alembic upgrade head` before starting the app (see 4.3). Tests do not run migrations; they use `Base.metadata.create_all` (see `testing.md`).
+8. Keep the models and the migrations identical: declare every index and named unique constraint in `db/models.py` (`__table_args__` or `index=True`), with the same names as the migration. `tests/test_db.py` `test_alembic_schema_has_no_drift_from_orm_models` runs `alembic upgrade head` and compares the result with `Base.metadata` through `alembic.autogenerate.compare_metadata` (columns, indexes, unique constraints; the diff must be empty); `test_alembic_migration_matches_orm_metadata` lists the expected column sets per table, so add the new table or columns there too. If account data is added, also update `web/account.py` and `web/maintenance.py`.
+9. Apply: `alembic upgrade head` before starting the app (see 4.3). Most web tests build the schema with `Base.metadata.create_all`, but some run the real migrations in a subprocess: `tests/test_db.py` (upgrade head, downgrade base, drift, the in-memory refusal) and `tests/test_web_abuse_limits.py` (`test_migration_hashes_existing_session_ids`, upgrade to 0008 then head).
 
 ## 4. Engine, URL and operations
 
@@ -166,27 +166,21 @@ Release note recorded in 0009: the same release switched Secure cookies to `__Ho
 
 ### 4.2 `db/engine.py`
 
-- `create_engine_from_settings(settings)` returns `create_async_engine(url, echo, future=True)`. For SQLite it registers a `connect` listener that runs `PRAGMA journal_mode=WAL` (file databases only, not in-memory), `PRAGMA busy_timeout=5000` and `PRAGMA synchronous=NORMAL` on every new connection (`tests/test_web_beta_hardening.py` `test_file_sqlite_runs_in_wal_with_busy_timeout`). Foreign keys are not switched on (SQLite default: off), which is why deletes are explicit.
+- `create_engine_from_settings(settings)` returns `create_async_engine(url, echo, future=True)`. For SQLite it registers a `connect` listener that runs `PRAGMA journal_mode=WAL` (file databases only, not in-memory), `PRAGMA busy_timeout=5000` and `PRAGMA synchronous=NORMAL` on every new connection (`tests/test_web_beta_hardening.py` `test_file_sqlite_runs_in_wal_with_busy_timeout`). Foreign keys are not switched on (no `PRAGMA foreign_keys`; SQLite default: off), which is why deletes are explicit.
 - `session_factory_from_engine(engine)` is `async_sessionmaker(..., expire_on_commit=False, class_=AsyncSession)`. `expire_on_commit=False` is relied upon: routes read attributes after `commit()` and the middleware expunges rows.
-- `get_session(factory)` (commit on success, rollback on error) is a helper no route uses; routes open `async with request.app.state.session_factory() as db` and commit themselves.
+- `get_session(factory)` (commit on success, rollback on error) is a helper no route uses (its docstring says so; tested as the commit/rollback reference, `tests/test_db.py` `test_get_session_commits_on_success`, `test_get_session_rolls_back_on_error`); routes open `async with request.app.state.session_factory() as db` and commit themselves.
 - `db/__init__.py` imports lazily (`__getattr__`), so the MCP-only install, which lacks sqlalchemy, never imports the DB stack.
 - The engine and `app.state.session_factory` are created in the app lifespan (`web/app.py` `_lifespan`), which also runs one maintenance pass and starts `maintenance_loop`; shutdown cancels the loop and disposes the engine. Code running outside the lifespan has no session factory.
 
 ### 4.3 Supported databases
 
-SQLite through `aiosqlite` is the production decision (one VPS, a file such as `sqlite+aiosqlite:////var/lib/<app>/app.db`, WAL). PostgreSQL (`asyncpg` is in the `web` extra) is supported in code but has never been verified: not by tests, not by a live run. What would verify it: run `alembic upgrade head` and the web test suite against a PostgreSQL URL.
+SQLite through `aiosqlite` is the production decision (one VPS, a file such as `sqlite+aiosqlite:////var/lib/<app>/app.db`, WAL). PostgreSQL (`asyncpg` is in the `web` extra) is supported in code but has never been verified: not by tests, not by a live run (the docstrings of `db/models.py` and `migrations/env.py` say the same). What would verify it: run `alembic upgrade head` and the web test suite against a PostgreSQL URL.
 
 SQLite operations notes (from `docs/production.md`): run `alembic upgrade head` before every start, start production on a fresh database, back up with `sqlite3 app.db ".backup ..."` or copy the `-wal` file with the main file. Local development: `scripts/dev_web.py` migrates `.local/web.sqlite3` itself unless `CZ_MTG_DATABASE_URL` is already set (then it skips migration). It looks for the virtualenv at `<repo>/.venv`, so it does not run from a git worktree that has no `.venv` of its own.
 
-## 5. Model versus migration differences
+## 5. Model versus migration agreement
 
-Tests build schemas with `Base.metadata.create_all`; production uses the migrations. They agree on columns (`test_alembic_migration_matches_orm_metadata` compares column sets and a few index and constraint names) but not entirely:
-
-- `ix_sessions_expires_at` exists only in migration 0002, not in the model.
-- For `token_hash` (both token tables) the model says `unique=True, index=True`, which SQLAlchemy emits as one unique index; the migrations create a named unique constraint plus a separate non-unique index. Likewise `subscriptions.user_id`, `stripe_customer_id`, `stripe_subscription_id` are `unique=True` in the model (unnamed) and named `uq_subscriptions_*` constraints in 0007.
-- The model has no `compare_type` check; index and constraint drift is not tested.
-
-Harmless today; keep it in mind when writing queries that depend on index names, or if you ever generate migrations with `--autogenerate`.
+Tests mostly build schemas with `Base.metadata.create_all`; production uses the migrations. The models declare the migrations' indexes and named unique constraints (`ix_sessions_expires_at`; `uq_email_verification_token_hash` / `uq_password_reset_token_hash` plus a separate non-unique index on `token_hash`; `uq_subscriptions_user_id`, `uq_subscriptions_customer_id`, `uq_subscriptions_subscription_id`; the `search_usage` constraint and index), so the two agree. `tests/test_db.py` `test_alembic_schema_has_no_drift_from_orm_models` enforces it: after `alembic upgrade head` on a temporary SQLite file, `compare_metadata(MigrationContext, Base.metadata)` must return an empty list. `compare_type` is not enabled in `env.py`, so a changed column type alone is not detected.
 
 ## 6. Retention and maintenance
 
@@ -196,7 +190,7 @@ Harmless today; keep it in mind when writing queries that depend on index names,
 |---|---|---|
 | `search_usage` | `day` older than 90 days before today (quota time zone) | `SEARCH_HISTORY_RETENTION_DAYS` |
 | `search_usage` with `subject LIKE 'ip:%'` | `day` before yesterday; only when the quota is enabled; separate statement run after the main pass even if it failed | `QuotaService.cleanup_anonymous` |
-| `sessions` | `expires_at` in the past (expired rows met by a request are also deleted on the spot) | |
+| `sessions` | `expires_at` in the past (an expired row presented by a request is also deleted and the delete committed in `sessions.load_session`) | |
 | `email_verification_tokens`, `password_reset_tokens` | older than 7 days (`created_at`) and either used or expired | `TOKEN_RETENTION_DAYS` |
 | `users` (with everything account deletion removes) | `email_verified` false, created more than 7 days ago, and no `oauth_identities` row | `UNVERIFIED_ACCOUNT_RETENTION_DAYS` |
 | `feedback`, `billing_events`, `subscriptions` of living users | never | |
@@ -216,9 +210,9 @@ Prints beta numbers (per day: new accounts, verified, via Google, active users, 
 
 ## Gotchas
 
-- `create_all` (tests) and the migrations (production) are two sources of truth; a model change without a migration passes most tests and fails in production on the first query. The drift test catches missing columns only for the tables it lists.
+- `create_all` (most tests) and the migrations (production) are two sources of truth; a model change without a migration passes most tests but is caught by `test_alembic_schema_has_no_drift_from_orm_models` (columns, indexes, unique constraints, all tables); only a column type change escapes it (`compare_type` is off).
 - Foreign keys are off on SQLite: orphan rows are possible if code deletes a user without `delete_user_account`. A new table with `user_id` must be added to `delete_user_account` and its retention considered in `run_maintenance`.
-- `alembic upgrade head` with `CZ_MTG_DATABASE_URL` unset migrates a throw-away in-memory database and reports success.
+- `alembic upgrade head` with `CZ_MTG_DATABASE_URL` unset or in-memory is refused by `migrations/env.py` (exit with a message naming the variable). Deploy scripts must therefore load the env file first.
 - SQLite file permissions: the migration user and the service user must be able to write the database directory (WAL creates `-wal` and `-shm` files next to the file).
 - Naive datetimes come back from SQLite; comparing them with aware ones raises `TypeError`.
 - The unique constraints are load-bearing: `search_usage` for charge idempotency, `subscriptions.user_id` (one row per user), `billing_events.id` (duplicate webhook delivery), `oauth_identities` pairs. Code catches `IntegrityError` on these deliberately (`QuotaService.charge`, `billing.store_customer`, `billing.sync_subscription`, the webhook handler).
@@ -226,7 +220,7 @@ Prints beta numbers (per day: new accounts, verified, via Google, active users, 
 
 ## Changing this safely
 
-- Add a column: model, a new migration (3.1), `tests/test_db.py` drift expectations, every raw-SQL or `sa.insert` test helper that must now supply it (`tests/_web_env.py` `set_subscription`, `tests/test_web_auth_sessions.py` `_insert_user_and_session` use explicit column lists).
+- Add a column: model, a new migration (3.1), `tests/test_db.py` column expectations (the drift test checks indexes and constraints automatically), every raw-SQL or `sa.insert` test helper that must now supply it (`tests/_web_env.py` `set_subscription`, `tests/test_web_auth_sessions.py` `_insert_user_and_session` use explicit column lists).
 - Add a user-owned table: model with `ForeignKey("users.id", ondelete="CASCADE")`, migration, `delete_user_account` entry, retention rule, `tests/test_web_account_security.py` deletion test.
 - Change retention: constants at the top of `web/maintenance.py`; update `docs/production.md`, `docs/billing.md`, README ("Retention") and this file; tests in `tests/test_web_beta_hardening.py` (`test_maintenance_purges_old_rows_only`) and `tests/test_web_abuse_limits.py` (`test_maintenance_purges_stale_unverified_accounts`).
 - Switch to PostgreSQL: set the URL, review the Boolean defaults (3.1 item 6), the unenforced-FK assumptions (the explicit deletes still work), naive versus aware datetimes (PostgreSQL returns aware values) and run the whole suite plus the migrations against it. Nothing here has been done.
@@ -234,7 +228,5 @@ Prints beta numbers (per day: new accounts, verified, via Google, active users, 
 
 ## Discrepancies found while writing this document
 
-- `db/engine.py` `get_session` docstring says no endpoint uses it yet ("PR1 of B1 is foundation only"); that is still true, but the comment is stale in spirit: all routes manage their own sessions.
-- `db/models.py` module docstring says the models are portable (no PostgreSQL-only types); that claim is unverified (see 4.3).
-- `models.py` `User.password_hash` comment and migration 0003 refer to OAuth accounts as "PR5/6" (historic wording).
-- Model versus migration index and constraint differences (section 5) are not documented anywhere else.
+- `db/models.py` `User.password_hash` comment and migration 0003 refer to OAuth accounts as "PR5/6" (historic wording).
+- PostgreSQL is supported but unverified (see 4.3); the migrations use `server_default=text("0")` for booleans, which PostgreSQL may reject (section 3.1 item 6).

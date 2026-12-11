@@ -40,10 +40,13 @@ read from the shared `list_shops` last-call snapshot.
 
 The top-level `status` is one of:
 
-- `success`: at least one offer, all selected shops succeeded.
-- `partial`: some selected shops failed and some succeeded.
-- `no_results`: all selected shops succeeded but produced no visible offers.
-- `failed`: every selected shop failed.
+- `success`: at least one offer, every queried shop succeeded.
+- `partial`: some queried shops failed and some succeeded.
+- `no_results`: every queried shop succeeded but produced no visible offers.
+- `failed`: every queried shop failed (also when every selected shop was skipped).
+
+A shop the circuit breaker skipped is listed with error code `unavailable`
+but does not count as queried, so it never turns `success` into `partial`.
 - `no_shops`: no configured shops were selected (including explicit `shops=[]`).
 
 Per-shop `status` is `success` or `error`; `offer_count` counts offers that
@@ -51,7 +54,8 @@ remain after the default non-playable-card filter and the exact-name filter
 (see below), so a shop whose offers were all filtered out is `success` with
 `offer_count` 0. `duration_ms` measures that
 shop's request including cache lookup. Error codes are stable public categories
-(`timeout` or `adapter_error`); public messages are generic and must not expose
+(`timeout`, `adapter_error` or `unavailable`: the shop's circuit breaker is
+open and it was not contacted); public messages are generic and must not expose
 exception detail, credentials, tracebacks, or upstream URLs.
 
 ## Selection behavior
@@ -65,9 +69,12 @@ exception detail, credentials, tracebacks, or upstream URLs.
   adapters). The new status-bearing `compare_card` / `search_with_status` uses
   the safer explicit-empty behavior above.
 - `name` is trimmed, must contain a non-whitespace character, and is limited to
-  120 characters. `edition` is trimmed and limited to 120 characters; blank
-  edition is treated as omitted. Over-long `name` or `edition` is rejected
-  with 422 by the HTTP layer before any shop request.
+  120 characters (`models.MAX_NAME_LENGTH`, also reported as
+  `search.max_name_length` by `GET /v1/config`). `edition` is trimmed and
+  limited to 120 characters; blank edition is treated as omitted. A `name`
+  (or `edition`) over 120 characters is rejected with 422 by the HTTP layer
+  before any shop request, on every card route (`/v1/cards/search`, `compare`,
+  `lookup`, `prints`, `autocomplete`).
 - Unknown shop ids in `shops` are rejected with 422; clients should only send
   ids from the catalog. A known id whose adapter is not enabled (for example
   from an old shared link) is accepted and ignored: when no enabled shop is
@@ -92,8 +99,9 @@ query health belongs in each compare result.
 ## Exact-name filtering
 
 Shops search by substring or fuzzy match, so compare (and `search_card`) look
-the requested `name` up on Scryfall (exact match, 5 s timeout, concurrently
-with the shop searches). When it is an exact card name, only offers whose
+the requested `name` up on Scryfall (exact match, then a fuzzy match when
+there is no exact one, both inside one 5 s budget, concurrently with the
+shop searches). When it is an exact card name, only offers whose
 `card_name` equals that card are returned; shop decorations are ignored:
 `(...)` / `[...]` groups anywhere and a trailing ` - ...` or ` | ...` tail
 (`Tundra (GD)` and `Tundra - Promo Pack` match `Tundra`, `Tundra Wolves` and
@@ -111,7 +119,8 @@ legend shorthand `Ragavan` for `Ragavan, Nimble Pilferer` when no offer is
 equal; token products never), with `offer_count` and `status` recomputed as
 above. `lightning` returns only offers named `Lightning`, not `Chain Lightning`;
 an exact name Scryfall failed to resolve still returns its own offers. If only
-the printed-names lookup fails, English names are used. `query.name` is unchanged.
+the printed-names lookup fails, English names are used (the failure is
+remembered for 5 minutes and answered with an empty set meanwhile). `query.name` is unchanged.
 
 ## Edition filtering
 
@@ -170,6 +179,14 @@ Results are not cached server-side. The endpoint shares the `search`
 rate-limit bucket with compare, search and lookup, so clients should debounce
 keystrokes and cache suggestions locally.
 
+## Card lookup
+
+`GET /v1/cards/lookup?name=<name>&exact=<bool>` returns the card info or
+`null`. `name` must be 1-120 characters (otherwise 422). A Scryfall error,
+timeout or an active Scryfall backoff answers
+`502 {"detail": "Lookup unavailable"}` without upstream detail; a failure
+starts the backoff. The endpoint shares the `search` rate-limit bucket.
+
 ## Card printings
 
 `GET /v1/cards/prints?name=<exact card name>` returns the paper printings of a
@@ -187,11 +204,12 @@ card from Scryfall, one entry per set, newest release first:
 `set_code` is upper-case. `image_url` / `thumb_url` are Scryfall's `normal` /
 `small` images (the front face for double-faced cards) and may be `null`, as
 may `released_at` and `collector_number`. When a set has several printings the
-one with the lowest collector number (the regular printing) is kept. `name` must be 1-200 characters (otherwise
+one with the lowest collector number (the regular printing) is kept. `name` must be 1-120 characters (otherwise
 422); a blank name returns `{"prints": []}` without calling Scryfall, as does a
 card Scryfall does not know. Upstream failures or timeouts return 502
-`{"detail": "Prints unavailable"}` without upstream detail. Results (including
-the empty list) are cached on disk for 7 days; failures are never cached. The
+`{"detail": "Prints unavailable"}` without upstream detail. Non-empty results are cached on disk for 7 days; an empty result is not
+written to disk (it is remembered in memory for an hour), and failures are
+never cached. The
 endpoint is not quota-charged and shares the `search` rate-limit bucket.
 
 ## Public config
@@ -227,7 +245,9 @@ The three decklist endpoints answer the list-independent denials (`401`
 anonymous, `402 plan_required`) before the list is parsed, so a rejected caller
 never costs parser time. After whitespace is collapsed, a line longer than 300
 characters is not parsed; it is reported as `line N: line too long` in
-`unparsed` / `errors`.
+`unparsed` / `errors`. An item whose card name is longer than 120 characters
+is reported as `line N: name too long` (in `unparsed` for check,
+`parser_errors` for optimize); it never fails the rest of the list.
 
 Decklist syntax notes: Arena exports start with an `About` section (`About` /
 `Name <deck name>`); every line up to the next section header is ignored (not a
@@ -269,7 +289,9 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   `shops`; locked shops are dropped silently. `shops` given, non-empty and
   entirely locked answers `402 {"detail": "shop not available on this plan",
   "code": "plan_required", "quota": {...}}` without searching or charging.
-- A search is charged only when it returned at least one offer. Repeating a
+- A search is charged only when it returned at least one offer (card searches; a bulk
+  list is charged on every successful run, even when no card had an offer,
+  see below). Repeating a
   card the same day with other parameters (edition, stock toggle, shops) is
   free, and `Front // Back` equals `Front`. A request the client aborted
   (disconnected) before the server charged it is not charged (best effort).
@@ -303,17 +325,21 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   `/optimize/stream`; a second concurrent one answers `429`
   `{"detail": "a list search is already running", "code": "optimize_running"}`
   with `Retry-After: 5`. The slot is freed when the search finishes, fails or
-  the client disconnects. Like the attempts denial it is a plain JSON response
+  the client disconnects, including a disconnect before the stream starts
+  (a slot not freed is released by a 900 s timeout). Like the attempts denial it is a plain JSON response
   sent before any stream starts.
 - `POST /v1/decklists/optimize` (bulk search): `401` without login,
   `402 {"detail": "plan required", "code": "plan_required", "quota": {...}}`
   on plans with no bulk searches, `402 {"detail": "bulk search too large for
   this plan", "code": "bulk_too_large", "max_cards": N, "quota": {...}}` when
   the list has more distinct card names than the plan allows (checked after
-  parsing, before the daily limit), `402` with `code: "quota_exceeded"` when
+  parsing, before the daily limit; the unique-card cap `400` is likewise
+  checked before the quota gate on the plain, stream and check routes), `402` with `code: "quota_exceeded"` when
   used up (`quota` is the unified daily counter shared with card searches).
-  One bulk search costs one unit of the same `daily_searches` budget; one unit
-  is one distinct card list; other strategy/shops on the same list is free. The list accepts several
+  One bulk search costs one unit of the same `daily_searches` budget, charged on
+  every successful run even when no card had an offer; one unit is one
+  distinct card list (names and quantities); other strategy/shops on the same
+  list is free. The list accepts several
   items per line (`;`, or `,` followed by whitespace and a digit), quantities
   `5`, `5x`, `5 x`, `5×`, `5ks`, `5 ks`, `5krát`, `5 krát` (case-insensitive)
   and items without a quantity (count 1); `Jace, the Mind Sculptor` and
@@ -399,7 +425,8 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   `unique=cards` and suggests the first game card whose name contains the typed
   text (`Bolt` → `Lightning Bolt`, still `confident: false`). This costs one
   unit of the suggestion budget; on a failure the earlier suggestion stays.
-  Names longer than 120 characters are `unknown` without any lookup. At most 25
+  A name longer than 120 characters never reaches the check (the parser reports
+  `name too long` in `unparsed`). At most 25
   names per request that the batch missed get per-name lookups (list order); the
   remaining misses are returned as `ok` with `card` equal to the typed name
   (unverified). Suggestion lookups share a budget of 20 Scryfall requests per
@@ -411,9 +438,10 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   `parser_errors` of the optimize result.
   Lookup: the exact-name disk cache, then one Scryfall `cards/collection`
   call per 75 names (hits are cached), then `cards/named` exact and fuzzy for
-  the rest, then `cards/autocomplete` for names without a usable hit. A
-  failure of the batch or per-name lookups, or the 45 s overall timeout, returns
-  `502 {"detail": "Name check unavailable"}` without upstream detail.
+  the rest, then `cards/autocomplete` for names without a usable hit. The
+  check never answers `502`: when Scryfall fails, times out (45 s overall) or
+  is backing off, the names without a verdict are `ok` with `card` equal to
+  the typed name (unverified) and a failure starts the 45 s Scryfall pause.
 - `GET /v1/quota` returns the same fields as `quota` (without `charged`) plus
   `"decklists": {"limit", "used", "remaining", "max_cards"}` (legacy shape:
   `limit`/`used`/`remaining` mirror the unified counter, so card and bulk uses
@@ -421,7 +449,7 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   no-store`. With quota disabled `limit`, `remaining`, `max_cards` and `shops`
   are `null`.
 - `GET /v1/account/searches?limit=50` (1-200, login required) lists charged
-  first searches of each card per day, and bulk searches (label `Decklist (N karet)`): `{"searches": [{"name", "searched_at", "kind"}]}` (`kind` is `"card"` or
+  first searches of each card per day, and bulk searches (label `Seznam: N karet, M kusů`, N distinct cards and M pieces, Czech plurals as in `Seznam: 1 karta, 1 kus`): `{"searches": [{"name", "searched_at", "kind"}]}` (`kind` is `"card"` or
   `"decklist"`; clients must not turn a `decklist` item into a card search),
   newest first.
 - If the quota store is unavailable, searches fail closed with

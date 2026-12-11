@@ -58,8 +58,8 @@ does not look at the English name that lives in the short description.
 1. `GET /?s=<English name>&post_type=product` (about 1 MB HTML, 50 rows per page,
    in-stock printings first). Rows are kept when category classes mark a Magic
    single and the English name (or, without one, the Italian title) equals a
-   known name of the queried card (Scryfall English + Italian printed names, as
-   before). A full page with matches and an `a.next` link is followed, at most
+   known name of the queried card (Scryfall English name plus printed names in every language, `lang:any`;
+   the lookup is bounded to `SCRYFALL_TIMEOUT_S` = 6 s and falls back to the typed name). A full page with matches and an `a.next` link is followed, at most
    3 pages, under the soft deadline.
 2. `GET /wp-json/wc/store/v1/products?type=variation&parent=<ids>&per_page=100`
    for the matched printings (only in-stock rows unless `in_stock_only=False`;
@@ -87,7 +87,7 @@ further pages; the shared `host_slot` is used for every request.
   "IVA inclusa" in the data we read, so Italian 22 % VAT included is assumed.
 - Only NM was seen in live data so far; the other condition slugs are mapped
   from the attribute list and covered by unit tests only.
-- No default per-host pacing exists for `magicstore.it` in `http_client`
-  (`CZ_MTG_HOST_MIN_INTERVAL`); the HTML page is about 1 MB.
+- Per-host pacing: `http_client._load_host_intervals` now defaults `magicstore.it` to 0.5 s between request
+  starts (`CZ_MTG_HOST_MIN_INTERVAL` overrides); the HTML page is about 1 MB.
 - Italian-only set names are not mapped to English ones, so `edition` filters
   must match the shop's label.

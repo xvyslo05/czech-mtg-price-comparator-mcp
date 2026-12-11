@@ -5,6 +5,7 @@ This document covers the whole bulk-list ("decklist") flow of the backend: the t
 Source files:
 
 - `src/cz_mtg_compare/decklist.py` (parser)
+- `src/cz_mtg_compare/models.py` (`MAX_NAME_LENGTH`, imported by the parser)
 - `src/cz_mtg_compare/optimizer.py` (strategies, allocation, result models)
 - `src/cz_mtg_compare/service.py` (`CardCompareService.optimize_decklist`, bulk name resolution, suggestion lookup)
 - `src/cz_mtg_compare/scryfall.py` (`ScryfallClient`: collection lookup, caches, throttle)
@@ -13,9 +14,9 @@ Source files:
 - `src/cz_mtg_compare/web/schemas.py` (request / response models)
 - `src/cz_mtg_compare/web/quota.py`, `src/cz_mtg_compare/web/rate_limit.py` (only the calls the decklist flow makes; quota internals are documented elsewhere)
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
-Tests: `tests/test_decklist_parser.py`, `tests/test_decklist_names_security.py`, `tests/test_optimizer.py`, `tests/test_optimizer_allocation.py`, `tests/test_optimizer_limits.py`, `tests/test_optimizer_merge_and_native.py`, `tests/test_optimizer_progress.py`, `tests/test_optimizer_tolerance.py`, `tests/test_optimizer_unresolved_and_status.py`, `tests/test_web_decklist_check.py`, `tests/test_web_decklist_stream.py` (shared fixtures: `tests/_factories.py` `StubAdapter` / `make_offer`, `tests/_web_env.py` `Env`).
+Tests: `tests/test_decklist_parser.py`, `tests/test_decklist_names_security.py`, `tests/test_optimizer.py`, `tests/test_optimizer_allocation.py`, `tests/test_optimizer_limits.py`, `tests/test_optimizer_merge_and_native.py`, `tests/test_optimizer_progress.py`, `tests/test_optimizer_tolerance.py`, `tests/test_optimizer_unresolved_and_status.py`, `tests/test_web_decklist_check.py`, `tests/test_web_decklist_stream.py`, `tests/test_review_web.py` (name length, cap order, check fail-open, stream slot release), `tests/test_review_core.py` (decklist resolution timeout keeps resolved names) (shared fixtures: `tests/_factories.py` `StubAdapter` / `make_offer`, `tests/_web_env.py` `Env`).
 
 ## Where the flow is used
 
@@ -38,6 +39,7 @@ All optimize paths go through `CardCompareService.optimize_decklist`, which call
 |---|---|---|
 | `MAX_TOTAL_CARDS` | 1000 | Cap on the summed quantities of all accepted items |
 | `MAX_LINE_LENGTH` | 300 | Cap on a line's length after whitespace collapsing |
+| `models.py` `MAX_NAME_LENGTH` | 120 | Cap on one card name; a longer name is the parse error `line N: name too long` (the same limit as `SearchQuery.name` and every card route) |
 | `web/schemas.py` `MAX_DECKLIST_LENGTH` | 100_000 | Request body field cap (`min_length=1`); longer or empty -> 422 |
 | `optimizer.py` `DEFAULT_MAX_UNIQUE_CARDS` / `MAX_UNIQUE_CARDS_ENV` (`CZ_MTG_MAX_UNIQUE_CARDS`) | 100 | Cap on distinct card names per optimize / check call (see section 4) |
 
@@ -45,7 +47,7 @@ All optimize paths go through `CardCompareService.optimize_decklist`, which call
 
 - `decklist has {total} cards, exceeds the 1000-card limit` (from `parse_decklist`, a `DecklistError`).
 - `decklist has {n} unique cards, exceeds the {limit}-card search limit.` raised by `optimizer.py` `unique_decklist_entries` as a plain `ValueError`; `web/app.py` `_unique_entries` and the `run` closure of `optimize_decklist` re-raise it as `DecklistError` so the text is shown (a `pydantic.ValidationError` is re-raised untouched, see Gotchas).
-- Parse messages that go into `errors` (not exceptions): `line {i}: line too long`, `line {i}: could not parse '{shown}'`, `line {i}: invalid entry '{shown}'`. `i` is the 1-based line number; `shown` is the whole line if it held one item, else just that item. They are returned as `unparsed` by the check endpoint and as `parser_errors` in the optimize result (same strings).
+- Parse messages that go into `errors` (not exceptions): `line {i}: line too long`, `line {i}: could not parse '{shown}'`, `line {i}: invalid entry '{shown}'`, `line {i}: name too long`. `i` is the 1-based line number; `shown` is the whole line if it held one item, else just that item (the `name too long` message does not repeat the text). They are returned as `unparsed` by the check endpoint and as `parser_errors` in the optimize result (same strings). No parse error fails the whole list.
 
 Every `ValueError` that is not a `DecklistError` reaching the app becomes `400 {"detail": "invalid request"}` (`web/app.py` `_value_error_handler`); a `DecklistError` becomes `400 {"detail": <its message>}`.
 
@@ -93,7 +95,7 @@ Per item, in this order:
    - optional `*...*` foil marker; then end of item.
 4. A leading quantity of the item wins. Only when there is none, a trailing quantity inside the name is read (`_TRAILING_QTY_RE`: `\s+(?:[xX×]\s*(\d{1,4})|(\d{1,4})\s*[xX×])$`) and removed from the name.
 5. Quantity absent -> 1.
-6. Rejections (error `line N: invalid entry '...'`): quantity `<= 0`, empty name, or a name that is only digits (`123`). No match at all (for example `(CMR) 263`) -> `line N: could not parse '...'`.
+6. Rejections (error `line N: invalid entry '...'`): quantity `<= 0`, empty name, or a name that is only digits (`123`). A name longer than `MAX_NAME_LENGTH` (120) characters, checked after the rejections above and after tag, set and quantity were removed, is `line N: name too long`; such an item adds nothing to the totals and the other items of the line still count. No match at all (for example `(CMR) 263`) -> `line N: could not parse '...'`.
 
 Accepted examples (all verified by tests or by running the parser):
 
@@ -123,6 +125,7 @@ Not parsed as you might expect (all verified by running the parser):
 | `4 Lightning Bolt # comment` | name `Lightning Bolt # comment` | only a single trailing `#word` token is a tag; inline comments are not supported |
 | `4 Lightning Bolt,` | name `Lightning Bolt,` | trailing comma not trimmed |
 | `600 Island, 401 Swamp` | `DecklistError` (1001 > 1000) | caps apply across items |
+| `1 Sol Ring` followed by a 130 character name | error `line 2: name too long`, Sol Ring kept | an item with an over-long name is skipped, not fatal |
 
 ### What is ignored
 
@@ -146,8 +149,8 @@ Field semantics: `name` as typed (first spelling of a case-insensitively merged 
 ### Access and quota (what the route does before looking at Scryfall)
 
 1. `quota.bulk_precheck(request)`: 401 anonymous, 402 `plan_required`, 503 quota store down - before the list is parsed.
-2. `_unique_entries(payload.decklist)`: parses and dedupes; a `DecklistError` (1000-card cap, unique-card cap) is `400` with its message; no quota effect.
-3. Quota enabled: `quota.reserve(request, kind="decklist", key=<list key>)` with no `cards=` and no `attempt=`: the plan's card cap (`bulk_too_large`) is **not** checked here (the search enforces it), the daily limit is (402 `quota_exceeded`) unless the same list was already charged today (`Reservation.exists`). `charge` is never called, so nothing is written and the attempts cap is not touched. Quota disabled: `quota.deny_bulk` (verified login still required).
+2. `_unique_entries(payload.decklist)`: parses and dedupes; a `DecklistError` (1000-card cap, unique-card cap) is `400` with its message; no quota effect. Names over 120 characters never get here: they are in `unparsed` (`line N: name too long`).
+3. Quota enabled: `quota.reserve(request, kind="decklist", key=<list key>)` with no `cards=` and no `attempt=`: the plan's card cap (`bulk_too_large`) is **not** checked here (the search enforces it), the daily limit is (402 `quota_exceeded`) unless the same list was already charged today (`Reservation.exists`). `charge` is never called, so nothing is written and the attempts cap is not touched. Quota disabled: nothing more (`bulk_precheck` already ran `quota.deny_bulk`, so a verified login is still required).
 4. The list key (`_decklist_quota_key`) is the SHA-256 of the sorted lines `"<quantity> <normalize_name(name)>"` of all parsed entries (not merged per name, sections ignored), so the same list reordered or re-cased maps to the same key; it is the same key the optimize endpoints use, which is why a list already searched today passes the check when the daily budget is used up.
 5. Rate limit: `rate_limit.py` classifies `POST /v1/decklists/check` into its own bucket `check`, with the limit `optimize_per_minute` (`CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, default 3 per client IP per process per minute).
 
@@ -161,7 +164,7 @@ Constants in `web/app.py`:
 | `CHECK_FALLBACK_BUDGET` | 25 | Names the batch missed that may get per-name requests |
 | `CHECK_SUGGESTION_BUDGET` | 20 | Scryfall requests for suggestions per check |
 | `CHECK_CONFIDENT_RATIO` | 0.85 | `SequenceMatcher` ratio for a typo fix to be `confident` |
-| `MAX_NAME_LENGTH` | 120 | Longer names are `unknown` and never sent to Scryfall |
+| `models.py` `MAX_NAME_LENGTH` | 120 | enforced by the parser (`name too long` in `unparsed`), so the check never sees a longer name |
 | `service.py` `CHECK_SUGGESTION_MIN_RATIO` | 0.7 | Minimum similarity of a fuzzy hit to be offered |
 | `service.py` `AUTOCOMPLETE_CANDIDATES` | 20 | Completions requested per autocomplete call |
 | `service.py` `SUGGESTION_RESOLVE_TRIES` | 3 | Candidates resolved to a game card per name |
@@ -170,11 +173,11 @@ Constants in `web/app.py`:
 
 Steps:
 
-1. `svc.scryfall.exact_many(names ≤ 120 chars)`: exact on-disk cache first, then one collection request per 75 uncached names (hits are written to the cache; misses are not cached). Returns a dict keyed by lowercased name. Failure raises (`httpx.HTTPError`) and the whole check ends as 502 (see below).
+0. If `svc.scryfall_backing_off()` the whole list is returned unverified (`ok`, `card` = typed name) without any request.
+1. `svc.scryfall.exact_many(names)`: exact on-disk cache first, then one collection request per 75 uncached names (hits are written to the cache; misses are not cached). Returns a dict keyed by lowercased name. A failure raises (`httpx.HTTPError`); see "Failure mapping" below.
 2. Collection misses in list order: the first `CHECK_FALLBACK_BUDGET` (25) are "budgeted"; the rest of the misses are returned as `ok` with `card` equal to the typed name (unverified) so one caller cannot flood the shared Scryfall throttle.
-3. Per entry (`one()`, all entries concurrently via `asyncio.gather`):
-   - name longer than 120 -> `unknown`;
-   - not in the collection result and not budgeted -> `ok`, `card` = typed name;
+3. Per entry (`one()` wraps `verify()`; all entries concurrently via `asyncio.gather`):
+   - not in the collection result and either not budgeted or Scryfall started backing off meanwhile -> `ok`, `card` = typed name (unverified);
    - otherwise `card = collection hit or scryfall.resolve(name, exact=True)`; a game card (`is_game_card`: layout not in `NON_GAME_LAYOUTS`) -> `ok`, `card = shop_listed_name(card)`;
    - no exact hit (`card is None`) -> `scryfall.resolve(name, exact=False)` (fuzzy); a game card that passes `is_plausible_suggestion` (typed name contained in the found name, or similarity >= 0.7; `sol rng` -> `Oathsworn Giant` fails) becomes a suggestion;
    - a token or other non-game hit (exact or fuzzy), an implausible fuzzy hit, or a name too short (`Ragavan`, `Jace` resolve to tokens) falls to `svc.suggest_game_card(name, spend)`: Scryfall autocomplete of the typed text (limit 20); when empty and the first `max(4, len // 2)` characters differ from the name, autocomplete of that prefix; candidates from `_suggestion_candidates` (a single legend shorthand `name,` first - several shorthands such as `Jace` give no candidates at all -, then names containing the typed text as whole words (word at the start first), then as a substring, then plausible similar names by ratio); at most 3 candidates are resolved exactly and the first game card wins. Every Scryfall call first asks `spend()`.
@@ -183,9 +186,11 @@ Steps:
 
 `status="suggestion"` entries are the only ones with `confident` set. Web clients pre-select only confident ones.
 
-Failure mapping: `httpx.HTTPError`, `ValueError` or `TimeoutError` out of `lookup()` -> `502 {"detail": "Name check unavailable"}` (logged by exception type only). Scryfall failing inside the suggestion path is softer: the names become `ok` unverified.
+Failure mapping: the check never answers 502 and never turns a Scryfall problem into `unknown`. An `httpx.HTTPError`, `ValueError` or `TimeoutError` while verifying ONE name (`one()`) marks that name `ok` unverified and starts the Scryfall backoff (`svc.start_scryfall_backoff()`); the same exception out of `lookup()` as a whole (the collection call, or the 45 s `CHECK_TIMEOUT_S`) starts the backoff and returns EVERY name unverified. Only the exception type is logged. Scryfall failing inside the suggestion path (`SuggestionUnavailable`) also leaves the name `ok` unverified.
 
 Tokens are never `ok`: a name whose exact (or fuzzy) Scryfall hit has a layout in `NON_GAME_LAYOUTS` (`token`, `double_faced_token`, `emblem`, `art_series`, `planar`, `scheme`, `vanguard`, `front_card`) is never returned as `ok` and never offered as the suggestion.
+
+Because every unverifiable name is `ok`, a client cannot tell a verified name from an unverified one except that `card` equals the typed name.
 
 The suggestion budget is a closure counter shared by all concurrent names of one request (`spend()`); who gets the 20 requests depends on await order, so under a large list of bad names the later names become unverified `ok`.
 
@@ -193,15 +198,15 @@ The suggestion budget is a closure counter shared by all concurrent names of one
 
 The optimizer resolves names in `CardCompareService._resolve_decklist_names(names) -> dict[lowercased typed name, ResolvedName]`. It is stricter and more fail-open than the check:
 
-1. Names longer than `MAX_CARD_NAME_LENGTH` (120) are not looked up.
+1. Names longer than `MAX_CARD_NAME_LENGTH` (120) are not looked up (the parser has already rejected them; this is a second line of defence for direct service calls).
 2. While Scryfall is in backoff (`_scryfall_down_until`, set for `SCRYFALL_BACKOFF_S` = 45 s after any failure), no requests are made, but cached cards still resolve (`ScryfallClient.exact_cached`).
 3. Otherwise `exact_many` (collection, 75 per batch, disk cache). On failure the exception's `partial` attribute (cache hits and finished batches) is kept, backoff starts, and no per-name lookups follow.
 4. If the collection succeeded, the first `DECKLIST_RESOLVE_FALLBACK_BUDGET` (25) misses get a per-name `scryfall.resolve(name, exact=True)` (`_exact_game_card`, 5 s each, `SCRYFALL_LOOKUP_TIMEOUT_S`). This finds face names of double-faced cards, which the collection endpoint misses. Never fuzzy.
 5. Tokens and other non-game objects are refused (`is_game_card`).
 6. Names still unresolved get `_shorthand_names`: only a single unambiguous legend shorthand from autocomplete is accepted (`Ragavan` -> `Ragavan, Nimble Pilferer`), `suggest_game_card(..., shorthand_only=True)`, budget `BULK_SHORTHAND_BUDGET` = 40 Scryfall requests, at most the first 25 unresolved names. Nothing else is guessed.
-7. The whole resolution is capped by `DECKLIST_RESOLVE_TIMEOUT_S` = 45; on any exception or timeout the result is `{}` and every name is searched as typed.
+7. The whole resolution is capped by `DECKLIST_RESOLVE_TIMEOUT_S` = 45. On the timeout the Scryfall backoff starts and the names resolved up to then (cache hits, finished batches, finished exact lookups; `cards` is filled as results arrive) are kept, the rest are searched as typed. On any other exception the result is `{}` and every name is searched as typed.
 
-`ResolvedName` (`optimizer.py`): `search_name` (the name shops list it under, `shop_listed_name`), `targets` (accepted offer names: card names, printed names Scryfall already returned, front face, plus the typed name for an exact match), `extra_names` (the full `A // B` when `search_name` is a front face; searched as an extra query per shop), `more_targets` (async callable fetching printed names in other languages, `ScryfallClient.printed_names`, at most 3 result pages and 8 s, disk cached; started per card while that card's shop search runs so it never delays it; a failure only logs a warning and English names are used).
+`ResolvedName` (`optimizer.py`): `search_name` (the name shops list it under, `shop_listed_name`), `targets` (accepted offer names: card names, printed names Scryfall already returned, front face, plus the typed name for an exact match), `extra_names` (the full `A // B` when `search_name` is a front face; searched as an extra query per shop), `more_targets` (async callable `CardCompareService._printed_names`: printed names in other languages through `ScryfallClient.printed_names`, at most 3 result pages and 8 s, disk cached; empty while Scryfall is backing off; started as a task when the card's shop search starts, but awaited AFTER that search inside the same per-card `_search`, so a cold lookup can delay that card's filtering and progress event by up to 8 s (it does not hold the concurrency slot); a failure only logs a warning and English names are used).
 
 Scryfall budgets and throttling, summarised (there is no "per minute" Scryfall budget in the code; the only per-minute limits are on our own endpoints, section 5):
 
@@ -215,7 +220,7 @@ Scryfall budgets and throttling, summarised (there is no "per minute" Scryfall b
 | Optimize: shorthand guesses | 40 requests | `BULK_SHORTHAND_BUDGET` |
 | Whole-step timeouts | 45 s (check and optimize resolution) | `CHECK_TIMEOUT_S`, `DECKLIST_RESOLVE_TIMEOUT_S` |
 
-Caching (`scryfall.py`): cards found by `resolve` / `exact_many` are cached on disk as JSON under `CZ_MTG_SCRYFALL_CACHE` (default `~/.cache/cz-mtg-compare/scryfall/`), entries do not expire (except printings: `PRINTS_CACHE_TTL_S`, 7 days). Not-found results are kept in memory only (`_misses`, `MISS_CACHE_MAX` = 5000, `MISS_CACHE_TTL_S` = 3600 s) so anonymous clients cannot grow the cache directory. `exact_many` does not cache misses; `popular_containing` and `autocomplete` are not cached. Failures are never cached.
+Caching (`scryfall.py`): cards found by `resolve` / `exact_many` are cached on disk as JSON under `CZ_MTG_SCRYFALL_CACHE` (default `~/.cache/cz-mtg-compare/scryfall/`), entries do not expire (except printings: `PRINTS_CACHE_TTL_S`, 7 days). Not-found results are kept in memory only (`_misses`, `MISS_CACHE_MAX` = 5000, `MISS_CACHE_TTL_S` = 3600 s) so anonymous clients cannot grow the cache directory. `exact_many` does not cache misses; `popular_containing` and `autocomplete` are not cached. Failures are never cached on disk (a failed printed-names lookup is remembered in memory for `FAILURE_MEMORY_TTL_S` = 300 s). Fuzzy hits (the check's typo path) are stored on disk only under the canonical name; the typed text goes into an in-memory alias map.
 
 ## 4. Optimizer (`optimizer.py`)
 
@@ -225,7 +230,7 @@ Caching (`scryfall.py`): cards found by `resolve` / `exact_many` are cached on d
 
 - `min_condition`: coerced to `Condition`; `Condition.UNKNOWN` raises `ValueError("min_condition must be one of NM, EX, GD, LP, PL, HP")`. The web schema only allows `NM|EX|GD|LP|PL|HP` or `null` (422 otherwise).
 - `shops=[]` means all shops here (`shop_filter == []` -> `None`), unlike `Aggregator.search_with_status`, where an empty list selects no shops. The web layer passes the plan-adjusted shop list (`reservation.effective_shops`; `empty_means_all=True`).
-- `unique_decklist_entries(text)` parses, merges entries case-insensitively (quantities summed; first-seen casing and section kept) and enforces the unique-card cap: `_max_unique_cards()` reads `CZ_MTG_MAX_UNIQUE_CARDS`; unset, empty, non-integer or `<= 0` values log a warning and fall back to `DEFAULT_MAX_UNIQUE_CARDS` = 100 (this env var never fails startup).
+- `unique_decklist_entries(text)` parses, merges entries case-insensitively (quantities summed; first-seen casing and section kept) and enforces the unique-card cap: `_max_unique_cards()` reads `CZ_MTG_MAX_UNIQUE_CARDS`; unset or empty silently gives `DEFAULT_MAX_UNIQUE_CARDS` = 100, a non-integer or `<= 0` value logs a warning and falls back to it (this env var never fails startup).
 
 ### Pipeline
 
@@ -238,7 +243,7 @@ Caching (`scryfall.py`): cards found by `resolve` / `exact_many` are cached on d
 
 ### Concurrency
 
-`MAX_CONCURRENT_CARDS` = 6, overridable with `CZ_MTG_OPTIMIZE_CONCURRENCY` (`OPTIMIZE_CONCURRENCY_ENV`), read when the `DecklistOptimizer` is constructed (`_max_concurrent_cards()`); an invalid or non-positive value raises `ValueError("CZ_MTG_OPTIMIZE_CONCURRENCY must be a positive integer")` at construction. Rationale (comment in `optimizer.py`): each card search fans out to every shop; without the outer cap a 100-card deck enqueued hundreds of requests behind the per-host semaphore and most timed out waiting in the queue. The semaphore covers only the aggregator search, not the name filtering afterwards. It is a rolling window, not strict waves (a new card starts as soon as a slot frees), but each card finishes only when its slowest shop answers (see section 8).
+`MAX_CONCURRENT_CARDS` = 6, overridable with `CZ_MTG_OPTIMIZE_CONCURRENCY` (`OPTIMIZE_CONCURRENCY_ENV`), read when the `DecklistOptimizer` is constructed (`_max_concurrent_cards()`); an invalid or non-positive value raises `ValueError("CZ_MTG_OPTIMIZE_CONCURRENCY must be a positive integer")` at construction. Rationale (comment in `optimizer.py`): each card search fans out to every enabled shop; without the outer cap a 100-card deck enqueued hundreds of requests behind the per-host semaphore and most timed out waiting in the queue; with the cap the requests in flight are about six times the number of shops. The semaphore covers only the aggregator search, not the name filtering afterwards. It is a rolling window, not strict waves (a new card starts as soon as a slot frees), but each card finishes only when its slowest shop answers (see section 8).
 
 Tasks are created explicitly; if one raises, or the optimize is cancelled, all siblings are cancelled and awaited before re-raising (`except BaseException` around `asyncio.gather`), so shop requests stop.
 
@@ -329,19 +334,20 @@ The `Offer` model is in `models.py` (`shop`, `card_name`, `edition`, `set_code`,
 
 ## 5. HTTP endpoints for optimizing
 
-Both endpoints take `OptimizeDecklistRequest` (`web/schemas.py`): `decklist` (1 to 100 000 chars), `in_stock_only` (default true), `include_non_playable` (default false), `shops` (list of `ShopId` or null), `exclude_shops`, `strategy` (`cheapest` default | `fewest_shops`), `min_condition`. CSRF and cookie auth apply as for any POST. Rate limit: both share the bucket `optimize` with `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` (default 3 per client IP per minute, in-memory per process); over it a plain `429 {"detail": "Too many requests"}` with `Retry-After`.
+Both endpoints take `OptimizeDecklistRequest` (`web/schemas.py`): `decklist` (1 to 100 000 chars), `in_stock_only` (default true), `include_non_playable` (default false), `shops` (list of `ShopId` or null), `exclude_shops`, `strategy` (`cheapest` default | `fewest_shops`), `min_condition`. CSRF and cookie auth apply as for any POST. Rate limit: both share the bucket `optimize` with `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` (default 3 per client IP per minute, in-memory per process; the separate `check` bucket uses the same limit value); over it a plain `429 {"detail": "Too many requests"}` with `Retry-After`.
 
 ### `POST /v1/decklists/optimize`
 
 Order of work in `optimize_decklist`:
 
 1. `quota.bulk_precheck` (401 / 402 `plan_required` / 503 before parsing).
-2. Quota disabled: `run(payload.shops)` directly (`quota.bulk_precheck` already ran `deny_bulk`); no attempt cap, no running guard, no charge.
-3. Quota enabled: `_decklist_quota_key` parses the list once (so a total-card-cap `DecklistError` is a 400 before anything is counted), then `quota.gate(kind="decklist", key=..., label=..., run=run, chargeable=lambda _r: True, shops=payload.shops, empty_means_all=True, cards=unique, exclusive=True)`:
+2. `_unique_entries(payload.decklist)`: the unique-card cap (`CZ_MTG_MAX_UNIQUE_CARDS`) is checked here, before the quota gate, exactly as on the check and stream routes: a refusal is a 400 that spends no attempt and takes no run slot.
+3. Quota disabled: `run(payload.shops)` directly (`quota.bulk_precheck` already ran `deny_bulk`); no attempt cap, no running guard, no charge.
+4. Quota enabled: `_decklist_quota_key` parses the list once (so a total-card-cap `DecklistError` is a 400 before anything is counted), then `quota.gate(kind="decklist", key=..., label=..., run=run, chargeable=lambda _r: True, shops=payload.shops, empty_means_all=True, cards=unique, exclusive=True)`:
    - `reserve(..., attempt=True)`: 401 (anonymous), 402 `plan_required`, `bulk_too_large` (`cards` > plan cap), `shop_locked` reported as `plan_required`, `quota_exceeded` (unless free repeat), 429 `attempts_exceeded`. The attempt is counted here, before any shop is queried.
    - exclusive run slot (`acquire_run`): a second concurrent list of the same subject gets `429 optimize_running` (`Retry-After: 5`) and its attempt is given back.
    - `run(effective_shops)` calls `svc.optimize_decklist`; any exception propagates and nothing is charged.
-   - `charge(...)` after a successful run. `chargeable` is always true here: a list is charged even if it found no offers or was empty (cards, in contrast, are charged only when they returned offers). A free repeat (`reservation.exists`) or a client that is already disconnected is not charged.
+   - `charge(...)` after a successful run. `chargeable` is always true here: a bulk list is charged on every successful run, even if it found no offers or was empty (single cards, in contrast, are charged only when they returned at least one offer). A free repeat (`reservation.exists`) or a client that is already disconnected is not charged.
    - the response body is the `DecklistOptimization` itself; `charged` / quota are not part of the plain endpoint body.
 
 `run` maps `ValueError` to `DecklistError` (so cap messages reach the caller) but re-raises `pydantic.ValidationError` untouched (generic `400 invalid request`).
@@ -350,7 +356,7 @@ Order of work in `optimize_decklist`:
 
 Same request, same access rules, but the answer is NDJSON (`media_type="application/x-ndjson"`, headers `Cache-Control: no-store`, `X-Accel-Buffering: no`; one compact JSON object per line, `ensure_ascii=False`, built by `_ndjson`). Reverse proxies must not buffer it.
 
-Everything that can be decided before streaming is a normal JSON response, in this order: `bulk_precheck` (401/402/503); `_unique_entries` (400 for caps, also before quota is touched); `quota.reserve(..., attempt=True, cards=unique, shops=..., empty_means_all=True)` (402 `plan_required` / `bulk_too_large` / `quota_exceeded`, 429 `attempts_exceeded`); `quota.acquire_run` (429 `optimize_running`; `running_response` gives the attempt back); quota disabled: `deny_bulk` instead. 422 comes from request validation.
+Everything that can be decided before streaming is a normal JSON response, in this order: `bulk_precheck` (401/402/503, which also runs `deny_bulk` when the quota is disabled); `_unique_entries` (400 for caps, also before quota is touched); `quota.reserve(..., attempt=True, cards=unique, shops=..., empty_means_all=True)` (402 `plan_required` / `bulk_too_large` / `quota_exceeded`, 429 `attempts_exceeded`); `quota.acquire_run` (429 `optimize_running`; `running_response` gives the attempt back). 422 comes from request validation.
 
 Events, in order (the web contract's example is in `docs/web-search-contract.md`; this table is the complete field list):
 
@@ -381,9 +387,9 @@ Charging in the stream:
 - A free repeat (same list key today) yields `charged: false`.
 - Like the plain endpoint, the stream charges even when no card had offers.
 
-Cancellation and disconnect: the `finally` of `events()` releases the run slot (`quota.release_run`) and, if the task is still running, cancels it and awaits it; the optimizer's `except BaseException` then cancels all per-card tasks and the `fewest_shops` thread, which cancels the in-flight shop requests. `tests/test_web_decklist_stream.py` covers a client cancel and a raw ASGI `http.disconnect` (both leave `adapter.cancelled == 2` and no `SearchUsage` rows).
+Cancellation and disconnect: the response class is `_SlotReleasingStreamingResponse` (`web/app.py`), which calls `release_slot` (idempotent) in a `finally` around the whole ASGI call. It exists because the `finally` of `events()` never runs when the client disconnects before the generator starts (the slot would then stay taken for `RUN_SLOT_MAX_AGE_S`); whichever of the two runs first releases it. The `finally` of `events()` releases the run slot (`quota.release_run`) and, if the task is still running, cancels it and awaits it; the optimizer's `except BaseException` then cancels all per-card tasks and the `fewest_shops` thread, which cancels the in-flight shop requests. `tests/test_web_decklist_stream.py` covers a client cancel and a raw ASGI `http.disconnect` (both leave `adapter.cancelled == 2` and no `SearchUsage` rows).
 
-One running list per subject: `RunningGuard` in `web/quota.py` (per process, in memory, keyed by the quota subject). A slot older than `RUN_SLOT_MAX_AGE_S` = 900 s counts as stale and may be taken over, so a stuck run cannot lock a user out for longer than 15 minutes. The guard is only used when quota is enabled (`reservation` exists); with `CZ_MTG_QUOTA_ENABLED=false` nothing limits concurrent lists of one user except the rate limit.
+One running list per subject: `RunningGuard` in `web/quota.py` (per process, in memory, keyed by the quota subject). A slot older than `RUN_SLOT_MAX_AGE_S` = 900 s counts as stale and may be taken over, so a stuck run cannot lock a user out for longer than 15 minutes. The flip side, accepted as is: a search that is still running after 900 s no longer holds its slot, so the same subject can start a second list. The guard is only used when quota is enabled (`reservation` exists); with `CZ_MTG_QUOTA_ENABLED=false` nothing limits concurrent lists of one user except the rate limit.
 
 Timeouts: the stream and the plain endpoint have no overall deadline. Time is bounded per shop request (`PER_SHOP_TIMEOUT_S` 20 s hard, adapters' `SOFT_DEADLINE_S` 10 s soft), by the 45 s name resolution step and by the run-slot age of 900 s. A 92-card list therefore legitimately runs for minutes (section 8); reverse proxies need a matching read timeout. Not verified: `docs/production.md` does not state a proxy timeout for this endpoint; check the deployed proxy config.
 
@@ -397,9 +403,9 @@ Timeouts: the stream and the plain endpoint have no overall deadline. Time is bo
 
 | Situation | Check | Optimize / stream |
 |---|---|---|
-| Scryfall collection request fails | 502 `Name check unavailable` | names resolved from cache only, rest searched as typed; backoff 45 s |
+| Scryfall collection request fails | all names `ok` unverified (`card` = typed name), backoff 45 s; never 502 | names resolved from cache and finished batches only, rest searched as typed; backoff 45 s |
 | Scryfall fails in the suggestion path | names `ok` unverified; backoff 45 s | not used (shorthand guesses silently skipped) |
-| Scryfall backing off | suggestions unavailable -> `ok` unverified; the collection and exact lookups still run (they do not check the backoff) | no Scryfall requests; cached cards still resolve |
+| Scryfall backing off | every name `ok` unverified, no Scryfall request | no Scryfall requests; cached cards still resolve |
 | Name unknown to Scryfall | `unknown` (or suggestion) | searched as typed, only offers that plainly carry the name |
 | Token-only name | never `ok`; suggestion or `unknown` | not resolved; shorthand guess if unambiguous, else typed-name filter that drops token products |
 | One shop fails or is skipped by the breaker | n/a | `shop_status` entry; offers of other shops still used |
@@ -408,27 +414,23 @@ Timeouts: the stream and the plain endpoint have no overall deadline. Time is bo
 
 ## Gotchas
 
-- A name of 121 to 300 characters survives the parser (line cap 300) and is `unknown` in the check, but if it reaches the optimizer, `SearchQuery(name=...)` (max 120) raises a `pydantic.ValidationError` for the whole list: plain endpoint `400 {"detail": "invalid request"}` (verified; the attempt was counted, nothing charged), stream `start` followed by `error` `search failed` (verified). One over-long pasted line therefore fails the entire bulk search. Not verified: whether the web client strips `unknown` entries before searching (private repo).
+- A name of 121 to 300 characters passes the line cap (300) but is rejected by the parser as `line N: name too long` (in `unparsed` for the check, `parser_errors` for optimize and stream); the other items of the list are searched normally. Not verified: how the web client presents `unparsed` before searching (private repo).
 - The parser, the check, the unique-card cap and the optimizer each parse the list again (`unique_decklist_entries`, `_decklist_quota_key`, `parse_decklist` in the optimizer); all must keep agreeing on dedupe (`name.lower()`) and on the quota key (`normalize_name`, not merged per name).
-- The unique-card cap is enforced before `reserve` in the check and stream routes (`_unique_entries`), but in the plain optimize route only inside `run`, i.e. after the attempt was counted and the run slot taken (released in `finally`). With a lowered `CZ_MTG_MAX_UNIQUE_CARDS` an over-cap list costs an attempt there.
-- Bulk lists are charged even when no offers were found; card searches are not. README and `quota.py` docstring say "charged only after it returned offers", which is true for cards only.
-- `deny_bulk` runs twice per request when quota is disabled (once inside `bulk_precheck`, once in the route's `elif`); harmless but each call resolves the caller.
-- The check route calls `scryfall.exact_many` and `scryfall.resolve` directly: they ignore the service's backoff (`_scryfall_down_until`) and failures there make the whole check a 502 instead of failing open like the optimizer's resolution. Only `suggest_game_card` respects and sets the backoff.
+- The unique-card cap is enforced before `reserve` on all three routes (`_unique_entries`); `run` of the plain route and `optimize_decklist` check it again, harmlessly.
+- Bulk lists are charged on every successful run, even when no offers were found (accepted behaviour); single-card searches are charged only when they returned at least one offer. The `quota.py` docstring now says so.
+- The check route calls `scryfall.exact_many` and `scryfall.resolve` itself, but wraps them: it looks at the service backoff first, treats Scryfall errors as "unverified" and starts the backoff on a failure, so (unlike a card search) a failing Scryfall gives all-`ok` answers, which a client may misread as verified.
 - `DecklistCheckEntry.status == "ok"` can mean "not verified" (budget spent, Scryfall failing, name past the 25-name fallback budget, collection miss outside the budget). `card` equals the typed name in those cases, which is the only visible hint.
-- `fewest_shops` minimises missing copies first, then shops, then price; the docstring and README describe it as "fewest shops, ties by total". It also needs `baseline_total > 0`; an all-missing list returns the baseline.
+- `fewest_shops` minimises missing copies first, then shops, then price (the `_build_fewest_shops_picks` docstring states the key). It also needs `baseline_total > 0`; an all-missing list returns the baseline, and with more than 12 contributing shops the baseline is also returned when no enumerated subset fits.
+- `shop_status` lists every shop that answered at least once, including shops that errored (status `error` or `unavailable`).
 - `shopping_plan[].lines[].name` is the typed name of the first spelling, not the shop's listing name (`offer.card_name` is on `picks[].allocations[].offer`).
 - `CardPick.section` is informational: commander, sideboard and maybeboard cards are bought like main-deck cards.
 - Sorting and tie-breaking use plain floats for prices; totals are rounded only for output, with the budget computed from the rounded baseline.
 - `RunningGuard`, the attempts counter and the rate limiter are per process. Several worker processes multiply the effective limits (`docs/production.md` describes a single `uvicorn` process).
-- Comment in `optimizer.py` (`MAX_CONCURRENT_CARDS`) computes "6 cards x 4 shops = 24 requests"; the deployment now has many more shops, so real in-flight requests are higher (see `EXPLORATORY-TESTING-3.md` R3-12, which led to per-shop pacing in `http_client.py`).
+- The `MAX_CONCURRENT_CARDS` comment in `optimizer.py` now says the requests in flight are six times the number of enabled shops (16 by default); that is why per-shop pacing exists in `http_client.py` (`EXPLORATORY-TESTING-3.md` R3-12).
 
-## 7. Discrepancies found while writing this document
+## 7. Documentation consistency
 
-- `docs/web-search-contract.md` says the history label of a bulk search is `Decklist (N karet)`; the code (`web/app.py` `_decklist_label`) and `tests/test_web_decklist_stream.py` use `Seznam: N karet, M kusů` (README is correct).
-- `README.md` (configuration table) describes `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` as the limit "for `/v1/decklists/optimize`"; it is also the limit of `/optimize/stream` and of the separate `check` bucket (`rate_limit.py` `_classify`).
-- `README.md` "How it works" says "100 cards -> 100 sequential-per-host searches"; the optimizer runs up to `MAX_CONCURRENT_CARDS` card searches at once, each hitting all shops in parallel.
-- `web/quota.py` module docstring and `docs/web-search-contract.md` ("A search is charged only when it returned at least one offer") do not apply to bulk lists: `optimize_decklist` passes `chargeable=lambda _result: True` and the stream calls `charge` with the default `chargeable=True`.
-- `optimizer.py` `_build_fewest_shops_picks` docstring says the fallback to the baseline is "only reachable when there is nothing to consolidate (e.g. every card missing)"; it is also taken whenever no subset fits the budget or the missing-copy limit.
+The first version of this document listed five discrepancies with `README.md`, `docs/web-search-contract.md` and code comments. They are fixed: the bulk history label is `Seznam: N karet, M kusů` everywhere, the README names `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` as the limit of `/optimize`, `/optimize/stream` and `/check`, the optimizer runs up to `MAX_CONCURRENT_CARDS` cards at once (README "How it works"), the `quota.py` docstring and the contract say that a bulk list is charged on every successful run, and the `_build_fewest_shops_picks` docstring names the comparison key and both fallback cases. Remaining mismatch to know about: the web client keeps its own copy of some list parsing for the check UI (private repo).
 
 ## 8. Performance notes
 
@@ -456,7 +458,7 @@ Not verified: current timings after commit bb5b68a; they need a live run (`tests
 ## Changing this safely
 
 Parser (new quantity or tag syntax, new section keyword):
-- Edit `decklist.py` (`_LINE_RE`, `_TAG_RE`, `_split_items`, `_SECTION_KEYWORDS`). Add cases to `tests/test_decklist_parser.py` (grammar) and, for anything touching regexes or whitespace, `tests/test_decklist_names_security.py` (timing). Update the grammar notes in `README.md` ("Decklist syntax") and `docs/web-search-contract.md` ("Request limits"). Mind that the quota key (`web/app.py` `_decklist_quota_key`) is derived from parsed entries: changing how a line parses changes which lists count as "the same list" today. The web client has its own copy of some parsing for the check UI (private repo; keep them aligned, QA item R3-3).
+- Edit `decklist.py` (`_LINE_RE`, `_TAG_RE`, `_split_items`, `_SECTION_KEYWORDS`; the name-length rule uses `models.MAX_NAME_LENGTH`). Add cases to `tests/test_decklist_parser.py` (grammar) and, for anything touching regexes or whitespace, `tests/test_decklist_names_security.py` (timing); the name-length cases are in `tests/test_review_web.py`. Update the grammar notes in `README.md` ("Decklist syntax") and `docs/web-search-contract.md` ("Request limits"). Mind that the quota key (`web/app.py` `_decklist_quota_key`) is derived from parsed entries: changing how a line parses changes which lists count as "the same list" today. The web client has its own copy of some parsing for the check UI (private repo; keep them aligned, QA item R3-3).
 
 Caps and limits:
 - Total pieces: `MAX_TOTAL_CARDS` in `decklist.py`; line length: `MAX_LINE_LENGTH`; unique cards: `DEFAULT_MAX_UNIQUE_CARDS` / `CZ_MTG_MAX_UNIQUE_CARDS` in `optimizer.py` (tests: `tests/test_optimizer_limits.py`); plan cap: `web/plans.py` `bulk_max_cards` (quota ticket). Update the README configuration table.

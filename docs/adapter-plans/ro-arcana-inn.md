@@ -1,6 +1,6 @@
 # Adapter plan: Arcana Inn (arcanainn)
 
-Status: implemented in `src/cz_mtg_compare/adapters/arcanainn.py`; not yet registered. Recon 2026-11-26.
+Status: implemented in `src/cz_mtg_compare/adapters/arcanainn.py` and registered in `build_default_adapters` (enabled by default). Recon 2026-11-26; the text below is the historical recon log (the User-Agent named in it is the old `cz-mtg-compare-mcp/0.1`; the current agent is `CardTutor/<version> (+<contact>)`).
 
 ## Verdict
 
@@ -46,11 +46,11 @@ Skip non-MTG: require `type == "Singles"` and tag `mtg` (shop also sells Pokemon
 
 ## FX
 
-`fx.py` has no RON in `STATIC_DEFAULTS`/`ENV_VARS`; `rate_to_czk("RON")` reads CNB live/disk cache
-(CNB sheet lists `Rumunsko|leu|1|RON|4,577` on 2026-11-26), but unknown currencies otherwise fall back to 1.0.
-The adapter treats exactly 1.0 as "unknown" and uses `DEFAULT_RON_TO_CZK = 4.6`. Cleaner follow-up (shared file):
-add `"RON": 4.6` to `fx.STATIC_DEFAULTS` and `"RON": "CZ_MTG_RON_TO_CZK"` to `ENV_VARS`, then drop the
-sentinel in the adapter. Note `_fetch_cnb` requires every `STATIC_DEFAULTS` code in the CNB sheet; RON is present.
+At the time of the recon `fx.py` had no RON, so the adapter treated a rate of exactly 1.0 as "unknown" and used
+`DEFAULT_RON_TO_CZK = 4.6`. Since then `fx.STATIC_DEFAULTS` has `"RON": 4.6` and `fx.ENV_VARS` has
+`"RON": "CZ_MTG_RON_TO_CZK"`; the sentinel `_resolve_static_ron` is still in `arcanainn.py` as a harmless guard.
+`_fetch_cnb` requires every `STATIC_DEFAULTS` code in the CNB sheet; RON is present (CNB sheet listed
+`Rumunsko|leu|1|RON|4,577` on 2026-11-26).
 
 ## Risks / unverified
 

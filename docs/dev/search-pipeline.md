@@ -4,7 +4,7 @@ This document follows one card search from the typed name to the response: input
 
 Source files: `src/cz_mtg_compare/service.py`, `aggregator.py`, `scryfall.py`, `normalize.py`, `name_match.py`, `filters.py`, `editions.py`, `fx.py`, `models.py`, `credentials.py`, `adapters/__init__.py`, `adapters/base.py`, `web/app.py` (search routes only).
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
 ## Overview
 
@@ -31,16 +31,18 @@ Layers, outermost first:
 
 | Layer | Rule | Symbol |
 |---|---|---|
-| Route `GET /v1/cards/compare` | `name` 1 to `MAX_NAME_LENGTH` (120) characters, `edition` at most 120; violation is a 422 | `web/app.py` `compare_card`, `MAX_NAME_LENGTH` |
-| Route `GET /v1/cards/search` | `name` 1 to 200 characters; `edition` has no length limit at the route | `web/app.py` `search_card` |
+| Route `GET /v1/cards/compare` | `name` 1 to `MAX_NAME_LENGTH` (120) characters, `edition` at most 120; violation is a 422 | `web/app.py` `compare_card`; `models.py` `MAX_NAME_LENGTH` (the one source for every route and the decklist parser) |
+| Route `GET /v1/cards/search` | `name` 1 to `MAX_NAME_LENGTH` (120) characters (422 above); `edition` has no length limit at the route (the service never puts it into `SearchQuery`, see below) | `web/app.py` `search_card` |
+| Routes `GET /v1/cards/lookup`, `/v1/cards/prints`, `/v1/cards/autocomplete` (`q`) | same 1 to 120 characters, 422 above | `web/app.py` |
 | `SearchQuery` | `name` stripped, 1 to 120 characters, whitespace-only rejected; `edition` stripped, at most 120, blank becomes `None` | `models.py` `SearchQuery`, `trim_name`, `trim_edition` |
 | `ShopId` | `shops` / `exclude_shops` must be members of the `ShopId` literal (422 on the HTTP routes) | `models.py` |
 
 Notes:
 
-- `SearchQuery` is built inside `compare_card` AFTER name resolution, from `query_name`. A typed name over 120 characters therefore passes the route on `/v1/cards/search` (limit 200) and the Scryfall lookup, and then fails with a pydantic `ValidationError` (a `ValueError`), which the web layer answers as `400 {"detail": "invalid request"}`. The compare route rejects it earlier with 422.
+- `SearchQuery` is built inside `compare_card` AFTER name resolution, from `query_name`. On the HTTP routes the length is already limited to 120 (422), measured on the raw query string before any trimming; `SearchQuery` strips first and then checks, so a padded name that the route refuses would pass it. Where the route check does not apply (MCP tools, direct service calls) an overlong name fails with a pydantic `ValidationError` (a `ValueError`). The same applies to a canonical `query_name` taken from Scryfall (always short in practice).
 - `SearchQuery.edition` is always `None` when the service builds the query: the edition is never sent to shops (section 7).
 - `include_non_playable` and `in_stock_only` are plain booleans on `SearchQuery`.
+- A blank or whitespace-only `edition` means "no edition": `compare_card` and `search_card` strip it first (`(edition or "").strip() or None`).
 
 ## 2. Name resolution through Scryfall
 
@@ -58,10 +60,10 @@ Note that an exact hit that is a token (non-game layout) ends the lookup with `N
 
 | Method | Scryfall endpoint | Cache | Notes |
 |---|---|---|---|
-| `resolve(name, exact=)` | `GET /cards/named` with `exact=` or `fuzzy=` | disk file `exact-...` or `fuzzy-...`; 404 only in the memory miss cache | returns `CardInfo` or `None`; other HTTP errors raise (`raise_for_status`) |
+| `resolve(name, exact=)` | `GET /cards/named` with `exact=` or `fuzzy=` | exact hit: disk file `exact-<typed name>`. Fuzzy hit: the card is written to disk only as `exact-<canonical name>`, and the typed text is remembered in the in-memory alias map (`ALIAS_CACHE_MAX` 5000, `ALIAS_CACHE_TTL_S` 3600 s) so a repeat is served from the canonical file; a legacy `fuzzy-...` file from older versions is still read first. 404 only in the memory miss cache | returns `CardInfo` or `None`; other HTTP errors raise (`raise_for_status`) |
 | `exact_many(names)` | `POST /cards/collection`, batches of `COLLECTION_BATCH_SIZE` (75) | reads the exact disk cache first; writes hits under the exact key of the requested name; misses are not cached | raises `httpx.HTTPError`; the exception carries `.partial` (cache hits and finished batches) |
 | `exact_cached(names)` | none | disk only | used while Scryfall is backing off |
-| `printed_names(name)` | `GET /cards/search?q=!"<name>" lang:any&unique=prints`, follows `next_page` up to `PRINTED_NAMES_MAX_PAGES` (3) | disk `printed-names-...`, no expiry; failures never cached | whole call bounded by `asyncio.wait_for(..., PRINTED_NAMES_TIMEOUT_S)` (8.0 s); multi-face cards add both `"A // B"` joined printed names and the front-face printed name |
+| `printed_names(name)` | `GET /cards/search?q=!"<name>" lang:any&unique=prints`, follows `next_page` up to `PRINTED_NAMES_MAX_PAGES` (3) | disk `printed-names-...`, no expiry, written only for a found result (`{"names": [...]}`). A 404 is remembered in memory only (`MISS_CACHE_TTL_S`, answered as an empty set); a failure is remembered in memory for `FAILURE_MEMORY_TTL_S` (300 s) and during that time the call answers an empty set without a request (the failing call itself still raises) | whole call bounded by `asyncio.wait_for(..., PRINTED_NAMES_TIMEOUT_S)` (8.0 s); multi-face cards add both `"A // B"` joined printed names and the front-face printed name |
 | `prints(name)` | `GET /cards/search?q=!"<name>" game:paper&unique=prints&order=released&dir=desc`, up to `PRINTS_MAX_PAGES` (3) | disk `prints-...` fresh for `PRINTS_CACHE_TTL_S` (7 days, judged by file mtime); an empty result is not written to disk, only remembered in the memory miss cache | bounded by `PRINTS_TIMEOUT_S` (8.0 s); one `CardPrint` per set, keeping the lowest collector number (`_collector_key`); a name containing a backslash returns `[]` without a request; a name containing `"` is resolved exactly first and queried by `oracleid:<id> game:paper` |
 | `autocomplete(query, limit=10)` | `GET /cards/autocomplete` | none | returns at most `limit` names |
 | `popular_containing(text)` | `GET /cards/search?q=name:"<text>" game:paper&order=edhrec&unique=cards` | none | own timeout `POPULAR_TIMEOUT_S` (8.0); quotes and backslashes stripped from the text first |
@@ -69,7 +71,7 @@ Note that an exact hit that is a token (non-game layout) ends the lookup with `N
 
 Throttling and concurrency: every call first `await self._throttle()` (a lock held while sleeping so that request starts are at least `MIN_REQUEST_INTERVAL_S` = 0.1 s apart per client), then runs inside `host_slot("api.scryfall.com")` (3 concurrent). Scryfall asks consumers to stay at or below 10 requests per second (comment at `MIN_REQUEST_INTERVAL_S`).
 
-Disk cache details: directory from `CZ_MTG_SCRYFALL_CACHE` or `~/.cache/cz-mtg-compare/scryfall` (`_default_cache_dir`), created in `ScryfallClient.__init__`. File name `{mode}-{safe}-{hash}.json` where `safe` is the lowercased stripped name with non-alphanumerics replaced by `-` (first 60 characters) and `hash` the first 16 hex digits of `sha1(name.lower().strip())` (`_key`). Hits never expire except `prints`. A corrupted or unreadable file is a miss. A legacy `{"__not_found__": true}` file is still read as "not found" (older versions wrote them; new code never does). The memory miss cache `_misses` holds `(mode, lowercased name)` for `MISS_CACHE_TTL_S` (3600 s), at most `MISS_CACHE_MAX` (5000) entries; the reason (comment) is that a disk file per distinct name would let anonymous clients grow the cache directory without bound.
+Disk cache details: directory from `CZ_MTG_SCRYFALL_CACHE` or `~/.cache/cz-mtg-compare/scryfall` (`_default_cache_dir`, read when a client is constructed), created in `ScryfallClient.__init__`; if that raises `OSError` the client logs a warning and runs without a disk cache (`_disk` false; reads are misses, writes are skipped). File name `{mode}-{safe}-{hash}.json` where `safe` is the lowercased stripped name with non-alphanumerics replaced by `-` (first 60 characters) and `hash` the first 16 hex digits of `sha1(name.lower().strip())` (`_key`). Hits never expire except `prints`. A corrupted, unreadable or non-object JSON file is a miss. A legacy `{"__not_found__": true}` file is still read as "not found" (older versions wrote them; new code never does). The memory miss cache `_misses` holds `(mode, lowercased name)` for `MISS_CACHE_TTL_S` (3600 s), at most `MISS_CACHE_MAX` (5000) entries; the reason (comment) is that a disk file per distinct name would let anonymous clients grow the cache directory without bound.
 
 `CardInfo` (`scryfall.py`): `name`, `oracle_id`, `set_code` (upper case), `set_name`, `collector_number`, `rarity`, `mana_cost`, `type_line`, `oracle_text`, `image_url` (first of `normal`, `large`, `small`; the front face for double-faced cards), `scryfall_uri`, `layout`, `printed_names` (`{lang: printed_name}` of this one payload; filled only when the payload carries `printed_name`).
 
@@ -79,7 +81,7 @@ Disk cache details: directory from `CZ_MTG_SCRYFALL_CACHE` or `~/.cache/cz-mtg-c
 |---|---|
 | Scryfall lookup error or timeout in `resolve_card` | `card = None`; 45 s backoff for `resolve_card`, `suggest_game_card`, `_edition_codes`, `_printed_names`, `_exact_game_card` (all check `_scryfall_down_until`); search proceeds with the typed name and the unresolved name filter |
 | Name not found / unrelated fuzzy hit / token | `card = None`, no backoff; same unresolved path |
-| `printed_names` failure in `_name_targets` | warning `scryfall printed-names lookup failed, using English names only`; targets are the English names only (`_card_names`). Note `_name_targets` does not look at the backoff flag, so it still tries during a backoff |
+| `printed_names` failure in `_name_targets` | warning `scryfall printed-names lookup failed, using English names only`; targets are the English names only (`_card_names`). `_printed_names` returns an empty set without a request while the service backoff is active (a failure here does not start it; the client's own 5-minute failure memory covers repeats) |
 | `prints` failure or timeout (`EDITION_CODES_TIMEOUT_S` = 3.0 s) in `_edition_codes` | warning; both code sets empty, edition matched by words only |
 | Non-HTTP errors in the Scryfall client | not special-cased; a bug raising a non-`Exception` would propagate |
 
@@ -104,7 +106,7 @@ compare_card(name, edition, in_stock_only, shops, exclude_shops, include_non_pla
 5. Two background tasks are started with `asyncio.ensure_future` so they run while the shops answer: `_name_targets(card)` and, only when `edition` is truthy, `_edition_codes(card, edition)`.
 6. `await aggregator.search_with_status(query, shops=, exclude_shops=, extra_names=)` (section 5), then `await targets_task` and `await codes_task`. Both tasks are cancelled in a `finally` if the search raises. A cold printed-names lookup can therefore add up to `PRINTED_NAMES_TIMEOUT_S` (8 s) after the shops answered; warm lookups come from disk.
 7. Name filter (section 6): `card is None` uses the typed-name rule; otherwise, when `targets is not None`, `offer_matches` against the targets.
-8. Edition filter (section 7), only when `edition` is truthy (a whitespace-only edition is truthy; see Gotchas).
+8. Edition filter (section 7), only when `edition` is non-blank (it was stripped at the top of `compare_card`).
 9. `result.model_copy(update={"requested_name": name})`: `requested_name` is the name as typed, `query.name` the name sent to shops.
 
 `_filter_offers(result, keep)` (used by both filters): drops the offers `keep` rejects, recomputes `offer_count` for every shop whose status is not `error` from the remaining offers (a shop emptied by the filter stays `success` with `offer_count` 0), leaves error rows untouched, and degrades only an overall `success` to `no_results`. `partial` stays `partial` even when no offer is left, and `failed` stays `failed`.
@@ -119,15 +121,15 @@ Per adapter, in parallel (`asyncio.gather`), `_search_shop(adapter, queries)`:
 
 1. Breaker admission, unless every sub-query is already cached (architecture doc, "Circuit breaker"). A skipped shop returns an `error` row with `code="unavailable"`.
 2. Per sub-query `_search_one_with_status`, run in parallel: `_run_one` -> `TTLCache.get_or_compute(_cache_key, fetch, ttl_of)` where `fetch` runs `asyncio.wait_for(adapter.search(query), PER_SHOP_TIMEOUT_S)` with a fresh `PartialMarker` bound to the `partial_marker` context variable. The cached value is the adapter's RAW offer list; a partial result (soft deadline hit) is cached for `PARTIAL_CACHE_TTL_S` (60 s), others for `CACHE_TTL_S` (600 s).
-3. On success the raw list is reduced by `filters.filter_playable` unless `query.include_non_playable`. `ShopSearchResult.offer_count` is the count AFTER that filter; `ShopStatus.last_offer_count` (the `/v1/shops` view) is the raw count before it.
-4. `_merge_responses` folds the sub-queries of one shop: with a single query it is returned as is; if none succeeded, the first sub-query's error row is used (with the max `duration_ms`); otherwise the successful sub-queries' offers are merged and de-duplicated by the key `(shop, url, shop_ref, edition, set_code, condition, language, foil, price_czk)` (a later offer with the same key is dropped; `stock_qty`, `card_name` and `fetched_at` are not part of the key), `duration_ms` is the slowest sub-query, and failed sub-queries are ignored silently.
-5. The breaker records one outcome for the whole shop search.
+3. On success, after every adapter call (cached or not), `_sanitize_offers` drops offers with `price_czk <= 0` (debug log) and offers whose `url` is not `https` on the adapter's `base_url` host or a subdomain (`http_client.is_same_site`: https only, host equal to the allowed host or a subdomain of it, a leading `www.` ignored on both sides, no "last two labels" shortcut; a warning with the count is logged). The list is then reduced by `filters.filter_playable` unless `query.include_non_playable`. `ShopSearchResult.offer_count` is the count AFTER the playable filter; `ShopStatus.last_offer_count` (the `/v1/shops` view) is the count after sanitizing but before it.
+4. `_merge_responses` folds the sub-queries of one shop: with a single query it is returned as is; if none succeeded, or some failed and the successful ones found no offers, the first failed sub-query's error row is used (with the max `duration_ms`), so the shop is reported as `error` with that code instead of looking like "no hits"; otherwise the successful sub-queries' offers are merged and de-duplicated by the key `(shop, url, shop_ref, edition, set_code, condition, language, foil, price_czk)` (a later offer with the same key is dropped; `stock_qty`, `card_name` and `fetched_at` are not part of the key), `duration_ms` is the slowest sub-query, and a failed sub-query is ignored when the others found offers.
+5. The breaker records one outcome for the whole shop search: when the merged result is `error` the outcome is a fault if any fetched sub-query was a fault, else neutral, never success (details in the architecture doc).
 
 After the gather, offers from shops whose row is not `error` are concatenated and sorted by `(price_czk, shop)` (a stable sort, so ties keep adapter order). `Aggregator._last_status` is updated per shop from this call's own result (never by reading the shared snapshot after the concurrent requests finished: the `search_with_status` docstring states this on purpose).
 
 Overall status (`search_with_status`): among shops actually queried (those without an `unavailable` row): all failed (or none queried) gives `failed`; some failed gives `partial`; none failed with offers gives `success`; otherwise `no_results`. `SearchResult.duration_ms` is wall time of the aggregator call only (it does not include Scryfall resolution or the post-filters).
 
-Where in-stock filtering happens: each adapter applies `query.in_stock_only` itself (for example `if query.in_stock_only and offer.stock_qty <= 0` in most adapters; `cernyrytir` also sends `inStockOnly` to the API; `threeforone` checks `available`). There is no central in-stock filter, and `in_stock_only` is part of the cache key.
+Where in-stock filtering happens: each adapter applies `query.in_stock_only` itself (for example `if query.in_stock_only and offer.stock_qty <= 0` in most adapters; `cernyrytir` also sends `inStockOnly` to the API; `threeforone` checks `available`). There is no central in-stock filter, and `in_stock_only` is part of the cache key (so is `include_non_playable`, see section 8).
 
 Where the edition goes: the service passes `edition=None`. Several adapters still contain their own `query.edition` filter (for example `arcanainn`, `axionnow`, `blacklotus`, `cardmarket`) which is therefore inactive on the service path but active when `Aggregator`/an adapter is called directly with an edition (the cache key includes the edition for that case).
 
@@ -200,7 +202,7 @@ Tests: `tests/test_editions.py`, `tests/test_service_edition_filter.py`.
 
 ## 8. Filters (`filters.py`)
 
-- `is_non_playable(offer)` / `filter_playable(offers)`: display-only products. A case-insensitive match of `art series`, `art card`, `oversized`, `helper card`, `tip card`, `checklist card` or `spindown` as whole words (regexes in `_NON_PLAYABLE_PATTERNS`) in `card_name` or `edition`. Applied in the aggregator after the cache, so `include_non_playable` is not part of the cache key. Default on (`SearchQuery.include_non_playable = False`).
+- `is_non_playable(offer)` / `filter_playable(offers)`: display-only products. A case-insensitive match of `art series`, `art card`, `oversized`, `helper card`, `tip card`, `checklist card` or `spindown` as whole words (regexes in `_NON_PLAYABLE_PATTERNS`) in `card_name` or `edition`. Applied in the aggregator after the cache read, and ALSO inside `search()` of 13 adapters (`arcanainn`, `axionnow`, `bazaargames`, `faraos`, `jkentertainment`, `magiccorporation`, `magicmadhouse`, `magicstore`, `manaleak`, `mtgspot`, `playin`, `threeforone`, `traderonline`). Because those adapters return an already filtered list, `include_non_playable` is part of the cache key (`Aggregator._cache_key`); without it a result cached for `False` would be served to a `True` request. Default off (`SearchQuery.include_non_playable = False`, so non-playable products are hidden).
 - `is_tournament_illegal(offer)`: World Championship Decks, (International) Collectors' Edition, 30th Anniversary Edition, Pro Tour Collector Set, by edition text, by the set codes in `_ILLEGAL_SET_CODES` (`CED`, `CEI`, `30A`, `PTC`, `WC97` to `WC04`, `WCD`), or a card name containing `(world championship deck)`. Only the optimizer uses it; single-card search still lists these. The whole-string anchor on the Collectors' Edition pattern keeps `Commander: ...: Collector's Edition` (TRC, MSC) legal.
 - There is no condition filter in single-card search; the minimum-condition filter (`min_condition`, `_CONDITION_RANK`) belongs to the optimizer.
 
@@ -212,7 +214,7 @@ Adapters convert foreign prices to CZK themselves; the result is `Offer.price_cz
 
 `rate_to_czk_nolive(...)` is the same without network: override, env, the in-memory rates if any, the disk cache file (any age), static default. Adapters call it in `__init__` to precompute a rate for fixture/parser paths and constructor overrides. In `search`, the adapters checked (`magiccorporation`, `arcanainn`, `magicstore`) use the precomputed value only if a constructor override was given, else `await fx.rate_to_czk(...)`. `cardmarket` additionally honours `MKM_EUR_TO_CZK` first (`fx.rate_from_env`).
 
-Live source: `_fetch_cnb` downloads the CNB daily sheet (`CNB_URL`) through the shared client within `REQUEST_TIMEOUT_SECONDS` (5.0), and `parse_cnb` computes `rate / amount` per currency code (the sheet has an amount column). The sheet is accepted only if it contains every currency in `STATIC_DEFAULTS`. `_cached_live_rates`: memory if fresh (`CACHE_TTL_SECONDS` = 24 h), else under a per-event-loop `asyncio.Lock` re-check, then the disk file (`rates.json` in `CZ_MTG_FX_CACHE` or `~/.cache/cz-mtg-compare/fx`) if younger than 24 h, else fetch and write; if the fetch fails the stale disk rates (possibly none) are remembered in memory as if fresh, so CNB is not retried for 24 h. Tests: `tests/test_fx.py`.
+Live source: `_fetch_cnb` downloads the CNB daily sheet (`CNB_URL`) through the shared client within `REQUEST_TIMEOUT_SECONDS` (5.0), and `parse_cnb` computes `rate / amount` per currency code (the sheet has an amount column). The sheet is accepted only if it contains every currency in `STATIC_DEFAULTS`. `_cached_live_rates`: memory if fresh (`CACHE_TTL_SECONDS` = 24 h), else under a per-event-loop `asyncio.Lock` re-check, then the disk file (`rates.json` in `CZ_MTG_FX_CACHE` or `~/.cache/cz-mtg-compare/fx`) if younger than 24 h, else fetch and write; if the fetch fails the stale disk rates (possibly none) are remembered in memory for `FAILURE_RETRY_SECONDS` = 1 h only (stored as if they were `CACHE_TTL_SECONDS` - `FAILURE_RETRY_SECONDS` old), so CNB is retried after an hour. Tests: `tests/test_fx.py`.
 
 ## 10. Merging, sorting, response
 
@@ -222,11 +224,12 @@ Live source: `_fetch_cnb` downloads the CNB daily sheet (`CNB_URL`) through the 
 
 ```json
 {
-  "query": {"name": "Lightning Bolt", "edition": null, "in_stock_only": true, "include_non_playable": false},
+  "query": {"name": "lightning bolt", "edition": null, "in_stock_only": true, "include_non_playable": false},
   "requested_name": "lightning bolt",
   "status": "partial",
   "offers": [ { "shop": "tolarie", "card_name": "Lightning Bolt", "price_czk": 35.0, "currency": "CZK", "...": "..." } ],
   "shops": [
+    {"shop": "tolarie", "status": "success", "offer_count": 1, "duration_ms": 41, "error": null},
     {"shop": "najada", "status": "success", "offer_count": 12, "duration_ms": 18, "error": null},
     {"shop": "blacklotus", "status": "error", "offer_count": 0, "duration_ms": 20001,
      "error": {"code": "timeout", "message": "Shop request timed out"}}
@@ -235,7 +238,7 @@ Live source: `_fetch_cnb` downloads the CNB daily sheet (`CNB_URL`) through the 
 }
 ```
 
-(Shape from `docs/web-search-contract.md` and `models.py`; `requested_name` is added by `compare_card`.) `GET /v1/cards/compare` returns `CompareResponse` (`web/schemas.py`), which is `SearchResult` plus `quota` (`null` when quota is disabled). `GET /v1/cards/search` and the MCP `search_card` return only the offers list, so they cannot show shop failures.
+(Shape from `docs/web-search-contract.md` and `models.py`; `requested_name` is added by `compare_card`. A name that differs from the card's canonical name only by case keeps the typed text in `query.name`: `compare_card` replaces it by the shop-listed name only when the accent-folded, casefolded forms differ.) `GET /v1/cards/compare` returns `CompareResponse` (`web/schemas.py`), which is `SearchResult` plus `quota` (`null` when quota is disabled). `GET /v1/cards/search` and the MCP `search_card` return only the offers list, so they cannot show shop failures.
 
 ## 11. Diagnostics
 
@@ -244,25 +247,25 @@ Per-shop status and timings are built from each task's own result, never from sh
 - `ShopSearchResult.duration_ms`: `elapsed_ms` from the start of `_search_one_with_status` (cache lookup included), so a cache hit is a few milliseconds; for several sub-queries the maximum; `0` for a shop skipped by the breaker.
 - `SearchResult.duration_ms`: the aggregator call only.
 - `ShopSearchResult.error`: only the three safe `SearchError` codes (architecture doc). The tests assert that secrets and URLs inside exception texts never reach `model_dump()`.
-- `/v1/shops` and MCP `list_shops` return `Aggregator.status()`: the last known `ShopStatus` per shop (`ok`, `last_error` as the exception class name or `Timeout: ...` / `Unavailable: ...`, `last_offer_count` raw). That is a shared snapshot; per-request truth is in `shops[]`.
-- `/v1/shops/catalog` (`web/catalog.py` `shop_catalog`): one static entry per `ALL_SHOPS` id with `enabled` true when the shop's adapter is configured at startup. It is not a health signal.
+- `/v1/shops` and MCP `list_shops` return `Aggregator.status()`: the last known `ShopStatus` per shop (`ok`; `last_error` is the exception class name, `Timeout: Shop request timed out` or `Unavailable: Shop temporarily unavailable`; `last_offer_count` is the count after sanitizing, before the playable filter). That is a shared snapshot; per-request truth is in `shops[]`.
+- `/v1/shops/catalog` (`web/catalog.py` `shop_catalog`): one static entry per `ALL_SHOPS` id with `enabled` true when the shop's adapter is configured at startup, and `notice`: `"long_term_unavailable"` for the ids in `LONG_TERM_UNAVAILABLE` (currently `bazaarofmagic`) while they are not enabled, else `null`. The web shows such shops greyed out with a tooltip; other disabled shops stay hidden. It is not a health signal.
 
 ## 12. Shop opt-out and Cardmarket gating
 
 - Per call: `shops` (allow-list) and `exclude_shops` (deny-list, applied after the allow-list so an explicit deny wins), on the MCP tools, the HTTP routes and the optimizer. `tests/test_shop_optout.py`.
-- Server-wide: `CZ_MTG_DISABLED_SHOPS` (`adapters/__init__.py` `DISABLED_SHOPS_ENV`): comma-separated, case-insensitive, whitespace-tolerant; read in `build_default_adapters` when the `Aggregator` is constructed; matching adapters are never instantiated; unknown names are ignored silently; an info log `disabled adapters via CZ_MTG_DISABLED_SHOPS: ...` lists what was dropped. A disabled shop id passed in `shops=` simply matches no adapter (so a request naming only disabled shops gets `no_shops`); `CardCompareService._require_adapter` (account features) raises `ValueError` mentioning the variable.
-- Shops off by default regardless of the variable: `magicmadhouse` and `jkentertainment` (commented out of `candidates` in `build_default_adapters`; `tests/test_shop_optout.py` `test_dead_shops_not_in_default_set`).
+- Server-wide: `CZ_MTG_DISABLED_SHOPS` (`adapters/__init__.py` `DISABLED_SHOPS_ENV`): comma-separated, case-insensitive, whitespace-tolerant; read in `build_default_adapters` when the `Aggregator` is constructed; matching adapters are never instantiated; unknown names are ignored silently; an info log `disabled adapters via CZ_MTG_DISABLED_SHOPS: ...` lists what was dropped. A disabled (or never configured) shop id passed in `shops=` is accepted and ignored: it simply matches no adapter, so a request naming only such shops gets `no_shops`; `CardCompareService._require_adapter` (account features) raises `ValueError` mentioning the variable.
+- Shops off by default regardless of the variable (commented out of `candidates` in `build_default_adapters`, adapter code kept): `magicmadhouse`, `jkentertainment`, `bazaarofmagic`, `spellenwinkel` (`tests/test_shop_optout.py` `test_dead_shops_not_in_default_set`). That leaves 16 enabled shops by default; Cardmarket is a 17th only with credentials; `ALL_SHOPS` has 21 ids.
 - Cardmarket: `adapters/__init__.py` appends `CardmarketAdapter(credentials=creds)` only if `MkmCredentials.from_env()` is not `None`, which requires all four of `MKM_APP_TOKEN`, `MKM_APP_SECRET`, `MKM_ACCESS_TOKEN`, `MKM_ACCESS_TOKEN_SECRET` to be non-empty (`MKM_API_BASE` optional). Without them Cardmarket is silently absent ("to avoid useless 401s"); `/v1/shops/catalog` then reports it as `enabled: false`. `web/startup_guard.py` `check_production_config` refuses to start in production with any `MKM_*` credential set, so Cardmarket is a local/MCP feature.
-- `credentials.py` is separate: per-shop LOGIN credentials for cart features (`CZ_MTG_<SHOP>_USER`, `CZ_MTG_<SHOP>_PASS`, optional `op://` 1Password references resolved through the `op` CLI and cached in `_resolved_secrets`). `credentials_for` raises `CredentialError` for a half-configured pair; `has_credentials` only checks that both variables are non-empty and is what `shop_account_capabilities()` reports as `credentials_configured`. Search does not need these credentials, with one exception: the `rishada` adapter logs in during `search` when `has_credentials("rishada")` is true, so that the cart form and `shop_ref` appear in the HTML (comment in `adapters/rishada.py`).
+- `credentials.py` is separate: per-shop LOGIN credentials for cart features (`CZ_MTG_<SHOP>_USER`, `CZ_MTG_<SHOP>_PASS`, optional `op://` 1Password references resolved through the `op` CLI and cached in `_resolved_secrets`). `credentials_for` raises `CredentialError` for a half-configured pair; `has_credentials` only checks that both variables are non-empty and is what `shop_account_capabilities()` reports as `credentials_configured`. Search does not need these credentials, with one exception: the `rishada` adapter logs in during `search` when `has_credentials("rishada")` is true, so that the cart form and `shop_ref` appear in the HTML (comment in `adapters/rishada.py`). A failed login is not retried for `LOGIN_RETRY_AFTER_S` = 600 s (the search runs anonymously meanwhile), and `credentials_for` runs through `asyncio.to_thread` in every adapter that uses it.
 
 ## 13. Bulk resolution used by the decklist path (for orientation)
 
 `CardCompareService._resolve_decklist_names(names)` is passed to the optimizer as `resolve_names`:
 
-- names longer than `MAX_CARD_NAME_LENGTH` (120) are never sent to Scryfall;
+- names longer than `MAX_CARD_NAME_LENGTH` (120) are never sent to Scryfall (the parser already rejects them as `line N: name too long`, so this is a second line of defence);
 - while backing off: only cached cards (`scryfall.exact_cached`) resolve;
 - otherwise one `exact_many` collection call (batches of 75), then a per-name `_exact_game_card` for the first `DECKLIST_RESOLVE_FALLBACK_BUDGET` (25) misses, then `_shorthand_names` for names still unresolved (legend shorthand only, at most `BULK_SHORTHAND_BUDGET` = 40 Scryfall requests in total and only for the first 25 names), all under `DECKLIST_RESOLVE_TIMEOUT_S` (45.0 s);
-- never fuzzy; any failure sets the 45 s backoff and unresolved names are searched as typed;
+- never fuzzy; a failure of the collection call sets the 45 s backoff and unresolved names are searched as typed; when the 45 s timeout hits, the backoff starts too and the names resolved up to then are kept (`cards` and `resolved` are filled as results arrive), the rest are searched as typed;
 - each resolved card yields a `ResolvedName(search_name, targets, extra_names, more_targets)`; the printed names are fetched lazily per card (`_printed_names`) while that card's shop search runs.
 
 The web name check `POST /v1/decklists/check` (`web/app.py` `check_decklist`) has its own budgets: `CHECK_TIMEOUT_S` 45, `CHECK_FALLBACK_BUDGET` 25 (per-name exact lookups), `CHECK_SUGGESTION_BUDGET` 20 (Scryfall requests for suggestions), `CHECK_CONFIDENT_RATIO` 0.85, and in `service.py` `AUTOCOMPLETE_CANDIDATES` 20 and `SUGGESTION_RESOLVE_TRIES` 3.
@@ -271,8 +274,7 @@ The web name check `POST /v1/decklists/check` (`web/app.py` `check_decklist`) ha
 
 | Value | Symbol | Where |
 |---|---|---|
-| 120 | `SearchQuery` `name`/`edition` max length; `MAX_NAME_LENGTH`; `MAX_CARD_NAME_LENGTH` | `models.py`, `web/app.py`, `service.py` |
-| 200 | `name` max length of `/v1/cards/search`, `/v1/cards/lookup`, `/v1/cards/prints` | `web/app.py` |
+| 120 | `SearchQuery` `name`/`edition` max length; `models.MAX_NAME_LENGTH` (imported by `web/app.py` and `decklist.py`); `MAX_CARD_NAME_LENGTH` | `models.py`, `web/app.py`, `decklist.py`, `service.py` |
 | 20.0 s | `PER_SHOP_TIMEOUT_S` | `aggregator.py` |
 | 10.0 s | `SOFT_DEADLINE_S` | `adapters/base.py` |
 | 600 s / 60 s / 5000 | `CACHE_TTL_S` / `PARTIAL_CACHE_TTL_S` / `CACHE_MAX_ENTRIES` | `aggregator.py` |
@@ -289,29 +291,33 @@ The web name check `POST /v1/decklists/check` (`web/app.py` `check_decklist`) ha
 | 3 pages, 8.0 s | `PRINTED_NAMES_MAX_PAGES`, `PRINTED_NAMES_TIMEOUT_S` | `scryfall.py` |
 | 3 pages, 8.0 s, 7 days | `PRINTS_MAX_PAGES`, `PRINTS_TIMEOUT_S`, `PRINTS_CACHE_TTL_S` | `scryfall.py` |
 | 5000 / 3600 s | `MISS_CACHE_MAX` / `MISS_CACHE_TTL_S` | `scryfall.py` |
+| 5000 / 3600 s | `ALIAS_CACHE_MAX` / `ALIAS_CACHE_TTL_S` | `scryfall.py` |
+| 300 s | `FAILURE_MEMORY_TTL_S` (failed printed-names lookup) | `scryfall.py` |
+| 6.0 s | `SCRYFALL_TIMEOUT_S` (Magic Store's own name lookup) | `adapters/magicstore.py` |
 | 8.0 s | `POPULAR_TIMEOUT_S` | `scryfall.py` |
-| 24 h / 5.0 s | `CACHE_TTL_SECONDS` / `REQUEST_TIMEOUT_SECONDS` | `fx.py` |
+| 24 h / 5.0 s / 1 h | `CACHE_TTL_SECONDS` / `REQUEST_TIMEOUT_SECONDS` / `FAILURE_RETRY_SECONDS` | `fx.py` |
 | 2 chars min, 10 results | `AUTOCOMPLETE_MIN_LENGTH`, `AUTOCOMPLETE_LIMIT` | `web/app.py` |
 
 ## Gotchas
 
-- Edition text of whitespace only: `compare_card` tests `if edition:`; a string of spaces is truthy on the service path (the HTTP route does not strip it), `edition_tokens` of it is empty, `edition_matches` returns `False` for every offer, and the result is `no_results`. `SearchQuery.trim_edition` would have turned it into `None`, but the service passes `edition=None` to it. Verified by calling `edition_matches("Revised", "", " ")` (returns `False`); the HTTP behaviour is not covered by a test.
 - Resolution happens once per request but in two places: with quota enabled the web route resolves first and passes `card=`; without quota `compare_card` resolves. Keep both paths in sync when changing resolution (`tests/test_compare_name_resolution.py`).
-- `resolve_card` caches nothing itself: speed comes from the Scryfall disk cache (`exact-` and `fuzzy-` files). A fuzzy hit for a typo is cached under the typo's file name.
-- `_name_targets` is awaited after the shop search, so a cold printed-names lookup delays the response by up to 8 s even when all shops answered.
+- `resolve_card` caches nothing itself: speed comes from the Scryfall disk cache (`exact-` files) and, for typos, the in-memory alias map in `ScryfallClient`. A fuzzy hit is stored on disk only under the canonical name, so a restart forgets typo to canonical mappings (the next typo costs one fuzzy request) but the directory does not grow with misspellings.
+- `_name_targets` is awaited after the shop search, so a cold printed-names lookup delays the response by up to 8 s even when all shops answered (not during a Scryfall backoff, and not for 5 minutes after a failed lookup of that card).
 - Results returned from the aggregator share `Offer` objects with the cache (see architecture doc); the filters create new lists but not new offers.
 - `ShopSearchResult.offer_count` is post-filter, `ShopStatus.last_offer_count` is pre-playable-filter and pre-name-filter.
-- A failed shop in a multi-name search (DFC full and front name) is invisible if the other name succeeded: the user can get fewer offers without any error row.
-- `is_stock_lower_bound` in `normalize.py` tests `">"` twice (`">" in folded or ">" in folded`); the second test looks like a leftover of a different character and is redundant.
+- A failed shop in a multi-name search (DFC full and front name) is invisible if the other name succeeded WITH offers: the user can get fewer offers without any error row. When the other name found nothing, the shop is reported as `error`.
+- The offer filter by link host means a shop whose `base_url` differs from the host it really links to (a new domain, a CDN-hosted product page) shows no offers at all after the move; fix `base_url` in the adapter. `bazaargames`, `blacklotus` and `magicstore` also apply `is_same_site` to hrefs before fetching them.
+- Not changed on purpose: names of 121 or more characters never reach this pipeline from the web (422), and a decklist item with such a name is a parse error, not a failure of the whole list (see the decklist doc).
 - Edition `Offer.edition` normalization (`normalize_edition`) runs on every `Offer` construction, so adapter code should not pre-normalize in a different way.
 
 ## Changing this safely
 
-- Change how a typed name is resolved or which names are accepted: `service.py` (`resolve_card`, `_card_names`, `_name_targets`, `shop_listed_name`, `NON_GAME_LAYOUTS`, `FRONT_FACE_LAYOUTS`) and `name_match.py`. Tests: `tests/test_compare_name_resolution.py`, `tests/test_name_filter_service.py`, `tests/test_multiface_search.py`, `tests/test_name_match.py`, `tests/test_service.py`, `tests/test_web_compare.py`. A change to `FRONT_FACE_LAYOUTS` or the matching rules must also be reflected in `docs/web-search-contract.md` and the README.
+- Change how a typed name is resolved or which names are accepted: `service.py` (`resolve_card`, `_card_names`, `_name_targets`, `shop_listed_name`, `NON_GAME_LAYOUTS`, `FRONT_FACE_LAYOUTS`) and `name_match.py`. Tests: `tests/test_review_core.py` (alias map, backoff, blank edition, resolution timeout), `tests/test_compare_name_resolution.py`, `tests/test_name_filter_service.py`, `tests/test_multiface_search.py`, `tests/test_name_match.py`, `tests/test_service.py`, `tests/test_web_compare.py`. A change to `FRONT_FACE_LAYOUTS` or the matching rules must also be reflected in `docs/web-search-contract.md` and the README.
 - Change edition matching: `editions.py` (`_ORDINALS`, `_DROPPED`, `edition_matches`) and `service.py` `_edition_codes`. Tests: `tests/test_editions.py`, `tests/test_service_edition_filter.py`.
+- Change which offers are dropped centrally (price, link host): `aggregator.py` `_sanitize_offers`, `http_client.py` `is_same_site`; tests `tests/test_review_core.py` (`test_non_positive_prices_are_dropped`, `test_offer_with_foreign_link_is_dropped_and_logged`, `test_is_same_site`).
 - Change what counts as a non-playable or illegal product: `filters.py`; tests `tests/test_filters.py`, `tests/test_aggregator_filter.py`, `tests/test_optimizer*.py`.
 - Add a parser rule used by adapters (condition word, language, price format): `normalize.py` maps; tests `tests/test_normalize.py`, plus the affected adapter test with its fixture.
 - Add a currency: `fx.py` `STATIC_DEFAULTS` and `ENV_VARS` (the CNB sheet must then contain it, because `_fetch_cnb` requires every `STATIC_DEFAULTS` currency), the README configuration table, `tests/test_fx.py`.
-- Change the Scryfall client (endpoints, cache, throttling): `scryfall.py`; tests `tests/test_scryfall.py`, `tests/test_scryfall_hardening.py`. The suite replaces the real client in `tests/conftest.py` (`_OfflineScryfall`), so a new Scryfall method used by the service must be added there too.
+- Change the Scryfall client (endpoints, cache, throttling): `scryfall.py`; tests `tests/test_scryfall.py`, `tests/test_scryfall_hardening.py`. The suite replaces `cz_mtg_compare.service.ScryfallClient` in `tests/conftest.py` with `_OfflineScryfall` (which now has `resolve`, `exact_many`, `exact_cached`, `printed_names`, `autocomplete`, `prints`, `popular_containing`), so a new Scryfall method used by the service must be added there too. The stub only affects services constructed inside a test: `default_service` (built at import) and the `ScryfallClient` that `magicstore` creates itself are real clients.
 - Add a field to `Offer`: `models.py` `Offer`; `tests/_factories.py` `make_offer`; check `optimizer.py` (it reads offers with `getattr` for `stock_exact`), the web response models and the dedupe key in `aggregator.py` `_merge_responses`.
 - Change response status semantics: `aggregator.py` `search_with_status`, `service.py` `_filter_offers`, `docs/web-search-contract.md`, the private web client. Tests: `tests/test_search_diagnostics.py`, `tests/test_aggregator.py`, `tests/test_name_filter_service.py`.

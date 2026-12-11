@@ -4,16 +4,18 @@ Layout and conventions of the test suite, the shared fixtures and helpers, how w
 
 Source files: `tests/conftest.py`, `tests/_factories.py`, `tests/_web_env.py`, `tests/fixtures/`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[project.optional-dependencies]`), `scripts/dev_web.py`, `docs/local-web.md`, `.github/workflows/publish.yml`.
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
 ## 1. Size and layout
 
-`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q` reports `1408/1418 tests collected (10 deselected)`: 1418 tests in total, 1408 selected by default, the 10 deselected ones are the `live` tests in `tests/test_live_smoke.py`. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
+`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q | tail -1` reports `1513/1523 tests collected (10 deselected)`: 1523 tests in total, 1513 selected by default. The 10 deselected ones are the `live` tests: 7 in `tests/test_live_smoke.py`, 1 in `tests/test_optimizer.py` (`test_optimizer_handles_full_commander_deck_live`) and 2 in `tests/test_scryfall.py`. All ten send real requests (shops or Scryfall). In a git worktree the main checkout's virtualenv imports the main checkout's installed package unless `PYTHONPATH=src` is set from the worktree; without it the collection of the newer test files fails on imports. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
 
 | Area | Files (pattern) |
 |---|---|
 | Shop adapters (parsing and HTTP behaviour) | `test_<shop>_adapter.py`, `test_adapters_http.py`, `test_adapter_robustness.py`, `test_account_features*.py`, `test_cardmarket_adapter.py` |
 | Aggregator, service, optimizer | `test_aggregator*.py`, `test_service*.py`, `test_optimizer*.py`, `test_shop_circuit_breaker.py`, `test_soft_deadline.py`, `test_shop_optout.py`, `test_server_capability_gate.py` |
+| Review fixes (2026-12-11, one file per area) | `test_review_core.py` (39 tests: cache key, sanitizing, `is_same_site`, Scryfall alias map and failure memory, FX retry, multi-name errors, blank edition, backoff, decklist resolution timeout), `test_review_adapters.py` (13: Black Lotus cap, Faraos partial pages, Magic Store lookup bound, Rishada login retry, credentials off the event loop), `test_review_web.py` (24: name length on all card routes, decklist caps and check fail-open, lookup 502, lifespan shutdown, stream slot release, mail cap order, 500 with headers, no-store prefixes), `test_review_auth.py` (11: expired sessions, Google identity and ID token claims, pinned Argon2 parameters, rate-limit buckets) |
+| User-Agent guard | `test_honest_user_agent.py` (5 tests: no adapter module contains `Mozilla/`, requests carry `CardTutor/...`) |
 | Matching, parsing, normalisation | `test_name_match.py`, `test_normalize.py`, `test_editions.py`, `test_filters.py`, `test_decklist_parser.py`, `test_decklist_names_security.py`, `test_multiface_search.py`, `test_name_filter_service.py`, `test_compare_name_resolution.py` |
 | Infrastructure | `test_http_pacing.py`, `test_cache.py`, `test_fx.py`, `test_credentials.py`, `test_scryfall*.py`, `test_search_diagnostics.py` |
 | Web API (FastAPI) | `test_web_api.py`, `test_web_compare.py`, `test_web_autocomplete.py`, `test_web_prints.py`, `test_web_decklist_check.py`, `test_web_decklist_stream.py` |
@@ -22,7 +24,7 @@ Verified against commit bb5b68a on 2026-12-11.
 | Database and scripts | `test_db.py`, `test_beta_stats.py` |
 | Live (opt-in) | `test_live_smoke.py` |
 
-`tests/fixtures/` holds 76 files: saved shop responses (HTML and JSON, named `<shop>_<query>[_<variant>].<ext>`), sample decklists (`krenko_commander_100.txt`) and an exchange-rate sample (`cnb_denni_kurz.txt`). Adapter tests load them with the `load_fixture` fixture (reads UTF-8 text) or `fixtures_dir`. To refresh a fixture, save the real response by hand; the files are static and the parser tests are the contract for them. Fixture names with a date (for example `blacklotus_lightning_bolt_2026-11-26.html`) are snapshots of a shop layout at that date.
+`tests/fixtures/` holds 77 files: saved shop responses (HTML and JSON, named `<shop>_<query>[_<variant>].<ext>`), sample decklists (`krenko_commander_100.txt`) and an exchange-rate sample (`cnb_denni_kurz.txt`). Adapter tests load them with the `load_fixture` fixture (reads UTF-8 text) or `fixtures_dir`. To refresh a fixture, save the real response by hand; the files are static and the parser tests are the contract for them. Fixture names with a date (for example `blacklotus_lightning_bolt_2026-11-26.html`) are snapshots of a shop layout at that date.
 
 Architecture-level tests for the auth and quota code are mapped to the security findings in `auth-and-security.md` section 12.
 
@@ -66,7 +68,7 @@ Consequence: tests that need a particular environment variable must `monkeypatch
 
 ## 5. How web tests build the app and the database
 
-`create_app(...)` takes every collaborator as an optional argument (`service`, `db_settings`, `auth_settings`, `mailer`, `google_oauth_settings`, `google_oauth_client`, `rate_limit_settings`, `quota_settings`, `billing_provider`, `clock`), which is the test seam: inject fakes instead of patching. Injecting `db_settings` or `auth_settings` also skips the production guard and the "base URL is required" check.
+`create_app(...)` takes every collaborator as an optional argument (`service`, `db_settings`, `auth_settings`, `mailer`, `google_oauth_settings`, `google_oauth_client`, `rate_limit_settings`, `quota_settings`, `billing_provider`, `clock`), which is the test seam: inject fakes instead of patching. Injecting `db_settings` OR `auth_settings` skips the "base URL is required" check in `create_app`. Each injected object skips only its own item of the production guard (`db_settings` the database item, `auth_settings` the cookie-secure item, `mailer`, `quota_settings` likewise; see `configuration.md`); the guard itself still runs when `CZ_MTG_PUBLIC_BASE_URL` is non-loopback.
 
 Two styles are used.
 
@@ -74,7 +76,7 @@ Two styles are used.
 
 1. A file SQLite database in `tmp_path` (an in-memory database would give each connection its own empty database, so the schema built up front would be invisible to the app).
 2. `Base.metadata.create_all(sqlalchemy.create_engine("sqlite:///.../x.sqlite"))` creates the tables synchronously.
-3. `create_app(db_settings=DatabaseSettings(url="sqlite+aiosqlite:///..."), auth_settings=AuthCookieSettings(secure=False, samesite="lax", session_ttl=timedelta(hours=1)), mailer=<recording fake>, rate_limit_settings=RateLimitSettings(auth_per_minute=1000))`.
+3. `create_app(db_settings=DatabaseSettings(url="sqlite+aiosqlite:///..."), auth_settings=AuthCookieSettings(secure=False, samesite="lax", session_ttl=timedelta(hours=1)), mailer=<recording fake>, rate_limit_settings=RateLimitSettings(auth_per_minute=1000))`. The rate-limit argument differs per file (several raise only `auth_per_minute`; `test_web_feedback.py` takes it from a parameter); only `Env` raises the search and optimize limits too.
 4. `with TestClient(app) as c:` (the `with` runs the lifespan; without it there is no `session_factory` and every request is anonymous, see `auth-and-security.md` Gotchas).
 5. The sync engine is used to insert, read and assert rows directly.
 
@@ -144,23 +146,25 @@ PYTHONPATH=src .venv/bin/python -m pytest -m live -q          # live tests, real
 - No linter, formatter or type checker is configured: no `ruff`, `mypy`, `flake8` or `black` section in `pyproject.toml`, no pre-commit file, none in the dev extra. Code carries `# noqa` comments (`BLE001`, `SLF001`, `F401`) that suggest ruff-style rules were used at some point, but nothing enforces them. A change is "clean" when the test suite passes.
 - The only workflow in the repository is `.github/workflows/publish.yml` (tag `v*` or manual): builds the sdist and wheel and smoke-tests that the wheel installs and the MCP entry point loads. It does not run `pytest`. Not verified: whether tests run in some other CI (none is in the repository).
 - `README.md` must be updated in the same change for user-facing behaviour (`CLAUDE.md` rule).
-- The exploratory QA scripts used for the security review live outside the repository.
+- The exploratory QA scripts and notes (`EXPLORATORY-TESTING*.md`, `qa-round3/`) live outside the repository, in the project folder above it.
 
 ## Gotchas
 
 - A test that creates the module-level state (`web/app.py` builds `app = create_app()` at import and hashes a dummy password) needs `CZ_MTG_PUBLIC_BASE_URL` set before collection; `conftest.py` does that with `setdefault`.
-- `create_all` is not the migrations: a test passing on `Env` does not prove the production schema (`data-model.md` section 5).
+- `create_all` is not the migrations: a test passing on `Env` does not prove the production schema (`data-model.md` section 5). The migrations ARE exercised, in subprocesses, by `tests/test_db.py`: `test_alembic_migration_matches_orm_metadata` (columns), `test_alembic_schema_has_no_drift_from_orm_models` (indexes and unique constraints through alembic's `compare_metadata`, so a model edit without a migration, or the reverse, fails), `test_alembic_refuses_unset_or_in_memory_database_url` and `test_alembic_downgrade_clean`.
 - The default conftest turns quota off. A web test that exercises quota, tiers or attempts must build `QuotaSettings(enabled=True, hash_secret=...)` explicitly; with the env default the gate is skipped and the test may pass for the wrong reason.
 - `TestClient` without `with` skips the lifespan; sessions silently never load.
 - Cookie names in tests are plain because `AuthCookieSettings` is constructed directly with `secure=False`; the `__Host-` names only come from `from_env()` (`test_host_prefixed_cookie_names_only_for_secure_cookies`).
-- Rate limits: `Env` and the Style A fixtures raise the auth, search and optimize limits to 1000 per minute. A test that checks limiting passes its own small `RateLimitSettings`.
+- Rate limits: `Env` raises the auth, search and optimize limits to 1000 per minute; the Style A fixtures raise at most `auth_per_minute` and keep the default search (60) and optimize (3) limits. A test that checks limiting passes its own small `RateLimitSettings`.
 - The in-memory counters (`DailyCounter`, `AddressMailCap`, `MailBudget`, rate buckets) are per `create_app` / per middleware instance, except the password semaphore, which is module-level.
-- Live tests need network and can break without a code change.
+- Live tests need network and can break without a code change; the 10 of them (see section 1) are not only in `test_live_smoke.py`: one optimizer test and two Scryfall tests carry the marker too.
+- `tests/conftest.py` `_OfflineScryfall` replaces `cz_mtg_compare.service.ScryfallClient` only for services constructed inside a test. `default_service` (built at import) and the Scryfall client that `adapters/magicstore.py` creates for itself are real clients; a test touching them must inject its own or mock the HTTP with `respx`. The stub has `resolve`, `exact_many`, `exact_cached`, `printed_names`, `autocomplete`, `prints` and `popular_containing`.
+- `tests/test_honest_user_agent.py` scans every `adapters/*.py` for the text `Mozilla/` and sends one request through `TraderOnlineAdapter`, `MagicMadhouseAdapter` and `BazaarGamesAdapter` to check the `User-Agent` header (`USER_AGENT`, `CardTutor/...`). A new adapter containing `Mozilla/` fails it; one that sets another agent string is caught only if you add it to the parametrized list.
 - Subprocess migration tests are slower than the rest (they start Python and alembic).
 
 ## Changing this safely
 
-- New adapter: fixture files in `tests/fixtures/<shop>_*`, `tests/test_<shop>_adapter.py` with `load_fixture` and `adapter.parse`; add the shop to `test_live_smoke.py` only if it should be smoke-tested live.
+- New adapter: fixture files in `tests/fixtures/<shop>_*`, `tests/test_<shop>_adapter.py` with `load_fixture` and `adapter.parse`; add the shop to `test_live_smoke.py` only if it should be smoke-tested live; if it is enabled by default add its id to `UNCONDITIONAL_SHOPS` in `tests/test_shop_optout.py`, if it is not, check `test_dead_shops_not_in_default_set` there. Offers must pass the aggregator's central checks (price above zero, `https` link on the adapter's `base_url` host) or they vanish in tests that go through `Aggregator`.
 - New web route: use Style A for simple request/response tests, `Env` when quota, sessions, several clients or a mutable clock are involved; remember the rate-limit and CSRF expectations (`auth-and-security.md`).
 - New env var: test the parsing (valid, invalid, default) like `test_settings_from_env_validation` in `tests/test_web_quota.py`, using `monkeypatch.setenv`.
 - New DB column or table: update `tests/test_db.py` drift expectations and any helper that inserts rows with explicit columns (`Env.set_subscription`).

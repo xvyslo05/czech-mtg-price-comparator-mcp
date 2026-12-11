@@ -10,16 +10,16 @@ Source files:
 - `src/cz_mtg_compare/web/schemas.py`, `web/auth_schemas.py`, `models.py`
 - `src/cz_mtg_compare/web/middleware.py` (`SessionLoaderMiddleware`, `CSRFMiddleware`)
 - `src/cz_mtg_compare/web/rate_limit.py` (`RateLimitMiddleware`, `RateLimitSettings`)
-- `src/cz_mtg_compare/web/hardening.py` (`BodySizeLimitMiddleware`, `SecurityHeadersMiddleware`, `validation_error_handler`)
+- `src/cz_mtg_compare/web/hardening.py` (`BodySizeLimitMiddleware`, `UnhandledErrorMiddleware`, `SecurityHeadersMiddleware`, `validation_error_handler`)
 - `src/cz_mtg_compare/web/client_ip.py`, `web/main.py`, `web/sessions.py`, `web/plans.py`, `web/catalog.py`
 
-Verified against commit bb5b68a on 2026-12-11.
+Verified against commit b164c43 on 2026-12-11.
 
 ## Process model
 
 - `cz-mtg-compare-web` (`web/main.py` `main`) starts uvicorn on `cz_mtg_compare.web.app:app` (host default `127.0.0.1`, port `8080`). `web/app.py` builds the module-level `app = create_app()` at import time, so importing the module reads the environment, opens no connection and runs the startup guard (see [configuration.md](configuration.md)).
 - `create_app(service, db_settings, auth_settings, mailer, google_oauth_settings, google_oauth_client, rate_limit_settings, quota_settings, billing_provider, clock)` takes every collaborator as an optional argument; tests inject them (`tests/_web_env.py` `Env`). Injected settings objects are never checked by the production guard.
-- The DB engine and session factory are created in the lifespan (`app.state.db_engine`, `app.state.session_factory`), not in `create_app`. A maintenance pass runs at startup and then every 24 hours (`web/maintenance.py` `run_maintenance`).
+- The DB engine and session factory are created in the lifespan (`app.state.db_engine`, `app.state.session_factory`), not in `create_app`. A maintenance pass runs at startup and then every 24 hours (`web/maintenance.py` `run_maintenance`). On shutdown the lifespan cancels the maintenance loop, disposes the engine and calls `http_client.close_client()` (the shared outbound HTTP client).
 - The HTTP API shares `CardCompareService` (`service.py`) with the MCP server; see [mcp-server.md](mcp-server.md) for the differences.
 - Responses are JSON unless stated otherwise. All paths are under `/v1`. There is no CORS middleware: the web client and `/v1` are served from one origin (see `docs/production.md`, Reverse proxy).
 - OpenAPI: `/docs`, `/redoc`, `/openapi.json` are served in development and disabled (`docs_url=None, redoc_url=None, openapi_url=None`, so they answer the 404 of an unknown path) when `startup_guard.is_production()` is true at `create_app` time, i.e. `CZ_MTG_PUBLIC_BASE_URL` names a non-loopback host. `FastAPI(version="0.7.0")` is hard-coded in `create_app` and matches `pyproject.toml` `version` at this commit.
@@ -30,22 +30,24 @@ Registered in `create_app` with `app.add_middleware`; Starlette makes the **last
 
 | # | Middleware | Module | What it does |
 |---|-----------|--------|--------------|
-| 1 | `SecurityHeadersMiddleware` | `web/hardening.py` | Adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` (`SECURITY_HEADERS`) to **every** response, including 413/429/403 produced by inner middleware. Adds `Cache-Control: no-store` when the path is in `NO_STORE_EXACT` or starts with one of `NO_STORE_PREFIXES` and the response did not set `Cache-Control` itself. |
-| 2 | `BodySizeLimitMiddleware` | `web/hardening.py` | `413 {"detail": "request too large"}` when the body exceeds `max_bytes` (env `CZ_MTG_MAX_BODY_BYTES`, default `DEFAULT_MAX_BODY_BYTES` = 524288). Checks the `Content-Length` header first (answered before anything reads the body; an unparsable header counts as 0), and counts bytes of chunked bodies while they stream (`_BodyTooLarge`, an `HTTPException` subclass so FastAPI re-raises it as 413 instead of turning it into 400). Only while no response has started: after `http.response.start` the exception propagates. Response bodies are never capped. |
-| 3 | `RateLimitMiddleware` | `web/rate_limit.py` | Per-process sliding window per `(bucket, client address)`; see [Rate limiting](#rate-limiting). Runs before the session is loaded, so a rejected request costs no DB read. |
-| 4 | `SessionLoaderMiddleware` | `web/middleware.py` | Reads the session cookie, loads the session row (`sessions.load_session`), sets `scope["state"]["session"]` (a detached `Session` or `None`) and `["user_id"]`. Bumps `last_seen_at` at most once per `LAST_SEEN_INTERVAL` (60 s). A failure to persist that touch is logged and swallowed (the row is re-read by its hash). Expired rows are deleted on read. |
-| 5 | `CSRFMiddleware` | `web/middleware.py` | Double-submit CSRF check; see [CSRF](#csrf). |
+| 1 | `SecurityHeadersMiddleware` | `web/hardening.py` | Adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` (`SECURITY_HEADERS`) to **every** response, including 413/429/403 produced by inner middleware and the 500 of `UnhandledErrorMiddleware`. Adds `Cache-Control: no-store` when the path is in `NO_STORE_EXACT` or starts with one of `NO_STORE_PREFIXES` and the response did not set `Cache-Control` itself. |
+| 2 | `UnhandledErrorMiddleware` | `web/hardening.py` | Catches an exception no handler took and answers `500 {"detail": "internal error"}`; the response then passes through `SecurityHeadersMiddleware`, so it carries the security headers. Logs only the exception type (`unhandled exception: <Type>`). Re-raises when the response has already started and re-raises `ClientDisconnect`. |
+| 3 | `BodySizeLimitMiddleware` | `web/hardening.py` | `413 {"detail": "request too large"}` when the body exceeds `max_bytes` (env `CZ_MTG_MAX_BODY_BYTES`, default `DEFAULT_MAX_BODY_BYTES` = 524288). Checks the `Content-Length` header first (answered before anything reads the body; an unparsable header counts as 0), and counts bytes of chunked bodies while they stream (`_BodyTooLarge`, an `HTTPException` subclass so FastAPI re-raises it as 413 instead of turning it into 400). Only while no response has started: after `http.response.start` the exception propagates. Response bodies are never capped. |
+| 4 | `RateLimitMiddleware` | `web/rate_limit.py` | Per-process sliding window per `(bucket, client address)`; see [Rate limiting](#rate-limiting). Runs before the session is loaded, so a rejected request costs no DB read. |
+| 5 | `SessionLoaderMiddleware` | `web/middleware.py` | Reads the session cookie, loads the session row (`sessions.load_session`), sets `scope["state"]["session"]` (a detached `Session` or `None`) and `["user_id"]`. Bumps `last_seen_at` at most once per `LAST_SEEN_INTERVAL` (60 s). A failure to persist that touch is logged and swallowed (the row is re-read by its hash). An expired row is deleted and the delete committed inside `sessions.load_session`, and the request is anonymous. |
+| 6 | `CSRFMiddleware` | `web/middleware.py` | Double-submit CSRF check; see [CSRF](#csrf). |
 | - | `ExceptionMiddleware` / routes | Starlette/FastAPI | Handlers registered in `create_app` (see [Error format](#error-format)). |
 
 Order consequences:
-- An oversized body is refused before it can consume rate-limit budget; a rate-limited request is refused before any session DB read; CSRF can read `request.state.session` because the loader is outside it.
-- The comment above the `add_middleware` calls in `create_app` ("CSRF is added AFTER SessionLoader") describes the request order, not the call order; the calls are in the order CSRF, SessionLoader, RateLimit, BodySizeLimit, SecurityHeaders, which is what makes the stack above.
-- `SessionLoaderMiddleware`, `CSRFMiddleware`, `BodySizeLimitMiddleware` and `SecurityHeadersMiddleware` are pure ASGI classes, not `BaseHTTPMiddleware`: the latter swallows `http.disconnect`, which `request.is_disconnected()` in the quota gate and the NDJSON stream need, and would buffer streams.
+- A body whose `Content-Length` declares an oversized size is refused before it can consume rate-limit budget (a chunked body is counted while the app reads it, after `RateLimitMiddleware` recorded the hit); a rate-limited request is refused before any session DB read; CSRF can read `request.state.session` because the loader is outside it.
+- The calls in `create_app` are in the order CSRF, SessionLoader, RateLimit, BodySizeLimit, UnhandledError, SecurityHeaders; the last added is the outermost, which makes the stack above (the comment above them says the same).
+- `UnhandledErrorMiddleware` exists because Starlette's own handler for a bare `Exception` (`ServerErrorMiddleware`) sits outside all user middleware, so its plain-text 500 would carry no security headers.
+- `SessionLoaderMiddleware`, `CSRFMiddleware`, `BodySizeLimitMiddleware`, `UnhandledErrorMiddleware` and `SecurityHeadersMiddleware` are pure ASGI classes, not `BaseHTTPMiddleware`: the latter swallows `http.disconnect`, which `request.is_disconnected()` in the quota gate and the NDJSON stream need, and would buffer streams.
 - HSTS, Content-Security-Policy and `Permissions-Policy` are **not** set by the app; the reverse proxy sets them (Caddyfile in `docs/production.md`). uvicorn runs with `server_header=False`.
 
 ### No-store routes
 
-`SecurityHeadersMiddleware` (`hardening.py` `NO_STORE_EXACT`, `NO_STORE_PREFIXES`): `Cache-Control: no-store` is added on `/v1/cards/compare`, `/v1/cards/search`, `/v1/quota`, and on every path under `/v1/auth/`, `/v1/account/`, `/v1/decklists/` (also on their error responses, e.g. a 422 or 404 below those prefixes). Paths are compared after stripping a trailing `/`. A route that sets its own `Cache-Control` keeps it. These routes set `no-store` themselves as well: `/v1/quota`, `/v1/account/searches`, `/v1/auth/me` (also its 401), `/v1/billing/subscription` and `/v1/billing/checkout/confirm` (all their responses), and the stream response (`Cache-Control: no-store`, `X-Accel-Buffering: no`). No route sends `ETag`, `Last-Modified` or a positive `max-age`: public reads (`/v1/config`, `/v1/shops*`, `/v1/cards/lookup`, `/v1/cards/autocomplete`, `/v1/cards/prints`, `/v1/billing/plans`, `/v1/health`) carry no cache header, so caching of them is left to the proxy/browser heuristics.
+`SecurityHeadersMiddleware` (`hardening.py` `NO_STORE_EXACT`, `NO_STORE_PREFIXES`): `Cache-Control: no-store` is added on `/v1/cards/compare`, `/v1/cards/search`, `/v1/quota`, and on every path that starts with `/v1/auth/`, `/v1/account/`, `/v1/decklists/`, `/v1/billing/`, `/v1/feedback` or `/v1/config` (also on their error responses, e.g. a 422, a 404 below those prefixes or the `503 billing not configured`). Paths are compared after stripping a trailing `/`. A route that sets its own `Cache-Control` keeps it. These routes set `no-store` themselves as well: `/v1/quota`, `/v1/account/searches`, `/v1/auth/me` (also its 401), `/v1/billing/subscription` and `/v1/billing/checkout/confirm` (all their responses), and the stream response (`Cache-Control: no-store`, `X-Accel-Buffering: no`). No route sends `ETag`, `Last-Modified` or a positive `max-age`: public reads (`/v1/shops*`, `/v1/cards/lookup`, `/v1/cards/autocomplete`, `/v1/cards/prints`, `/v1/health`) carry no cache header, so caching of them is left to the proxy/browser heuristics. (`/v1/config`, `/v1/billing/plans` and the other billing routes are `no-store` through the prefixes above.)
 
 ### Client address
 
@@ -63,9 +65,9 @@ A rejected request answers `429 {"detail": "Too many requests"}` with `Retry-Aft
 | `check` | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, 3 | `POST /v1/decklists/check` (own bucket, the optimize limit) |
 | `optimize` | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, 3 | `POST /v1/decklists/optimize` and `POST /v1/decklists/optimize/stream` (one shared bucket) |
 | `csrf` | `CZ_MTG_RATE_SEARCH_PER_MINUTE`, 60 | `GET /v1/auth/csrf` (own bucket: the web client fetches a token before every write) |
-| `auth` | `CZ_MTG_RATE_AUTH_PER_MINUTE`, 10 | `GET /v1/auth/oauth/google/start`; `POST` of `/v1/auth/login`, `/v1/auth/signup`, `/v1/auth/verify/request`, `/v1/auth/verify/confirm`, `/v1/auth/password/forgot`, `/v1/auth/password/reset`, `/v1/auth/password/change`, `/v1/auth/account/delete`, `/v1/billing/checkout`, `/v1/billing/checkout/confirm`, `/v1/billing/portal`, `/v1/feedback` |
-| `meta` | `CZ_MTG_RATE_META_PER_MINUTE`, 120 | `GET` of `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities` (`META_PATHS`) |
-| none | - | `/v1/health`, `GET /v1/billing/plans`, `GET /v1/billing/subscription`, `POST /v1/billing/webhook`, `POST /v1/billing/dev/cancel`, `POST /v1/auth/logout`, `GET /v1/auth/oauth/google/callback` |
+| `auth` | `CZ_MTG_RATE_AUTH_PER_MINUTE`, 10 | `GET /v1/auth/oauth/google/start` and `/v1/auth/oauth/google/callback`; `POST` of `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/auth/verify/request`, `/v1/auth/verify/confirm`, `/v1/auth/password/forgot`, `/v1/auth/password/reset`, `/v1/auth/password/change`, `/v1/auth/account/delete`, `/v1/billing/checkout`, `/v1/billing/checkout/confirm`, `/v1/billing/portal`, `/v1/feedback` |
+| `meta` | `CZ_MTG_RATE_META_PER_MINUTE`, 120 | `GET` of `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription` (`META_PATHS`) |
+| none | - | `/v1/health`, `POST /v1/billing/webhook` (Stripe signs it and retries; a 429 would only delay the retries), `POST /v1/billing/dev/cancel`, and any unlisted path or method |
 
 All limits must be positive integers; `RateLimitSettings.__post_init__` and `from_env` raise `ValueError` otherwise (fails startup). Tests: `tests/test_web_rate_limit.py`, `tests/test_web_security_hardening.py` (`test_meta_bucket_*`), `tests/test_web_beta_hardening.py` (`test_google_start_is_in_the_auth_bucket`, `test_csrf_has_its_own_bucket_with_the_search_limit`).
 
@@ -111,12 +113,12 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 | GET | `/v1/cards/autocomplete` | any | n/a | search | no |
 | GET | `/v1/cards/prints` | any | n/a | search | no |
 | POST | `/v1/decklists/check` | login, bulk plan | required | check | never charges, no attempt |
-| POST | `/v1/decklists/optimize` | login, bulk plan | required | optimize | 1 unit per distinct list, attempt counted |
+| POST | `/v1/decklists/optimize` | login, bulk plan | required | optimize | 1 unit per distinct list (every successful run, even with no offers), attempt counted |
 | POST | `/v1/decklists/optimize/stream` | login, bulk plan | required | optimize | same as optimize |
 | GET | `/v1/quota` | any | n/a | meta | no |
 | GET | `/v1/account/searches` | login | n/a | meta | no |
-| GET | `/v1/billing/plans` | any | n/a | none | no |
-| GET | `/v1/billing/subscription` | login | n/a | none | no |
+| GET | `/v1/billing/plans` | any | n/a | meta | no |
+| GET | `/v1/billing/subscription` | login | n/a | meta | no |
 | POST | `/v1/billing/checkout` | login, verified | required | auth | no |
 | POST | `/v1/billing/checkout/confirm` | login | required | auth | no |
 | POST | `/v1/billing/portal` | login | required | auth | no |
@@ -128,7 +130,7 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 | GET | `/v1/auth/me` | login | n/a | meta | no |
 | POST | `/v1/auth/signup` | any | required | auth | no |
 | POST | `/v1/auth/login` | any | required | auth | no |
-| POST | `/v1/auth/logout` | any | required | none | no |
+| POST | `/v1/auth/logout` | any | required | auth | no |
 | POST | `/v1/auth/verify/request` | login | required | auth | no |
 | POST | `/v1/auth/verify/confirm` | token in body | exempt | auth | no |
 | POST | `/v1/auth/password/forgot` | any | required | auth | no |
@@ -136,7 +138,7 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 | POST | `/v1/auth/password/change` | login | required | auth | no |
 | POST | `/v1/auth/account/delete` | login | required | auth | no |
 | GET | `/v1/auth/oauth/google/start` | any | n/a | auth | no |
-| GET | `/v1/auth/oauth/google/callback` | `state` in session | exempt | none | no |
+| GET | `/v1/auth/oauth/google/callback` | `state` in session | exempt | auth | no |
 
 Statuses every route can additionally return: `403` (CSRF, POST only), `413` (body too large), `422` (request validation), `429` (rate limit, plus the route-specific `429`s), `400` (see the `ValueError` handler below). They are not repeated per route.
 
@@ -147,9 +149,9 @@ Statuses every route can additionally return: `403` (CSRF, POST only), `413` (bo
 | Almost every error | `{"detail": "<message>"}` | Machine-readable ones add `code`. |
 | `RequestValidationError` (`422`) | `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` | `hardening.validation_error_handler`: only `loc`, `msg` and `type`. FastAPI's default `input` (the submitted value, e.g. a password), `ctx` and `url` are dropped on purpose; never echo input in an error. Tested by `tests/test_web_security_hardening.py` `test_422_does_not_echo_password`. |
 | Any `ValueError` raised in a handler (`400`) | `{"detail": "<message>"}` | `create_app` `_value_error_handler`: the message is passed through only when the exception is a `DecklistError` (`decklist.py`; message is caller-safe, e.g. `decklist has 1200 cards, exceeds the 1000-card limit`); every other `ValueError`, including pydantic `ValidationError` (a `ValueError` subclass), becomes `{"detail": "invalid request"}`. |
-| `AccountFeatureNotSupported` | `409 {"detail": "...", "shop": "<id>", "feature": "<name>"}` | Handler `_capability_handler` exists, but no HTTP route calls the account features today (login/cart are MCP-only), so it is currently unreachable from the API. |
+| `AccountFeatureNotSupported` | `409 {"detail": "...", "shop": "<id>", "feature": "<name>"}` | Handler `_capability_handler` exists, but no HTTP route calls the account features (login/cart are reachable only through the MCP tools), so it is never triggered over HTTP. Kept deliberately; not dead-code-deleted. |
 | Unknown path / wrong method | `404 {"detail": "Not Found"}` / `405 {"detail": "Method Not Allowed"}` | Starlette defaults. |
-| Unhandled exception | `500` | Not caught anywhere in `create_app`; Starlette's `ServerErrorMiddleware` answers with its plain-text `Internal Server Error`. Notably `GET /v1/cards/lookup` does not catch `httpx` errors from Scryfall (see Gotchas). |
+| Unhandled exception | `500 {"detail": "internal error"}` | `hardening.UnhandledErrorMiddleware` (inside `SecurityHeadersMiddleware`, so the security headers are present); only the exception type is logged. After the response has started the exception propagates instead. |
 
 Status code summary across the API:
 
@@ -162,10 +164,10 @@ Status code summary across the API:
 | `404` | Unknown path |
 | `409` | `email already registered`, `password not set`, `subscription already active` (`already_subscribed`), `no billing account` (`no_customer`) |
 | `413` | `request too large` |
-| `422` | Request validation (shape above) |
+| `422` | Request validation (shape above), including a card name or `q` over 120 characters on every card route |
 | `429` | Rate limit (`Too many requests`), `too many signups`, `too many searches today` (`attempts_exceeded`), `a list search is already running` (`optimize_running`), `too many feedback messages today`, `feedback temporarily unavailable`; all carry `Retry-After` except `feedback temporarily unavailable` |
-| `500` | Webhook processing failure (`webhook processing failed`, Stripe retries) and unhandled exceptions |
-| `502` | Upstream failure with a generic body: `Autocomplete unavailable`, `Prints unavailable`, `Name check unavailable`, `billing provider error`, `could not cancel subscription` |
+| `500` | Webhook processing failure (`webhook processing failed`, Stripe retries); `internal error` for an unhandled exception |
+| `502` | Upstream failure with a generic body: `Autocomplete unavailable`, `Prints unavailable`, `Lookup unavailable`, `billing provider error`, `could not cancel subscription` (`/v1/decklists/check` never answers 502) |
 | `503` | `search temporarily unavailable` (quota store down), `billing not configured`, `google oauth not configured`, `signup temporarily unavailable` (mail budget spent) |
 
 ## Public and meta routes
@@ -192,10 +194,10 @@ Public feature flags, never secrets (`app.py` `public_config`):
 List of `ShopCatalogEntry` (`web/catalog.py`): one per id in `ALL_SHOPS` (21 ids), whether or not the adapter is enabled:
 
 ```json
-{"shop": "cernyrytir", "label": "Černý rytíř", "country": "CZ", "currency": "CZK", "home_url": "https://cernyrytir.cz", "enabled": true}
+{"shop": "cernyrytir", "label": "Černý rytíř", "country": "CZ", "currency": "CZK", "home_url": "https://cernyrytir.cz", "enabled": true, "notice": null}
 ```
 
-`enabled` = the shop id is in `svc.aggregator.shop_ids` (adapter instantiated; false for shops removed by `CZ_MTG_DISABLED_SHOPS`, for Cardmarket without credentials and for the two adapters that are not in the default list). A shop id with no row in `_SHOP_METADATA` is listed with `label = id`, `country = "EU"`, `currency = "EUR"`, `home_url = ""`. Static metadata, not a health signal.
+`enabled` = the shop id is in `svc.aggregator.shop_ids` (adapter instantiated; false for shops removed by `CZ_MTG_DISABLED_SHOPS`, for Cardmarket without credentials and for the shops that are not in the default adapter list). `notice` is `"long_term_unavailable"` for a shop in `catalog.LONG_TERM_UNAVAILABLE` (currently `bazaarofmagic`) while it is not enabled, else `null`; the web shows such a shop greyed out with a tooltip, other disabled shops stay hidden. Enabling the shop (operator) removes the notice. A shop id with no row in `_SHOP_METADATA` is listed with `label = id`, `country = "EU"`, `currency = "EUR"`, `home_url = ""`. Static metadata, not a health signal.
 
 ### `GET /v1/shops`
 `list[ShopStatus]` from `svc.list_shops()` = `Aggregator.status()`, only for enabled adapters, in adapter order:
@@ -217,12 +219,14 @@ No HTTP route performs login or cart actions; this is informational. Test: `test
 
 ## Card routes
 
-Shared query parameters of `/v1/cards/search` and `/v1/cards/compare`: `name` (required), `edition` (optional), `in_stock_only` (bool, default `true`), `include_non_playable` (bool, default `false`), `shops` and `exclude_shops` (repeated query parameter, values are `ShopId`; an unknown id is `422`). `ShopId` is the `Literal` in `models.py`; the effective set of 21 ids is `ALL_SHOPS`.
+Shared query parameters of `/v1/cards/search` and `/v1/cards/compare`: `name` (required), `edition` (optional), `in_stock_only` (bool, default `true`), `include_non_playable` (bool, default `false`), `shops` and `exclude_shops` (repeated query parameter, values are `ShopId`; an unknown id is `422`). `ShopId` is the `Literal` in `models.py`; the effective set of 21 ids is `ALL_SHOPS`. A shop id that names a disabled (not enabled) shop is accepted and ignored; when nothing is left the result status is `no_shops`.
+
+`models.MAX_NAME_LENGTH` (120) is the single source of the name limit: `/v1/cards/search`, `/compare`, `/lookup`, `/prints` (parameter `name`) and `/autocomplete` (parameter `q`) all use it, and anything longer is `422`.
 
 | Route | `name` | `edition` | Response |
 |-------|--------|-----------|----------|
-| `GET /v1/cards/search` | 1-200 chars (`Query(min_length=1, max_length=200)`) | no length limit in the route | `list[Offer]` |
-| `GET /v1/cards/compare` | 1-120 chars (`MAX_NAME_LENGTH`) | max 120 | `CompareResponse` |
+| `GET /v1/cards/search` | 1-120 chars (`Query(min_length=1, max_length=MAX_NAME_LENGTH)`) | no length limit in the route | `list[Offer]` |
+| `GET /v1/cards/compare` | 1-120 chars | max 120 | `CompareResponse` |
 
 Both pass through `CardCompareService.compare_card` (`service.py`); `search` returns only `result.offers` and treats `shops=[]` as "all shops" (`shops or None`), `compare` distinguishes. The query string cannot express an empty list (`?shops=` is a `422`), so the explicit-empty case matters to library callers only.
 
@@ -236,7 +240,7 @@ Legacy flat list, sorted by price by the aggregator:
   "fetched_at": "2026-12-11T10:00:00Z"}]
 ```
 
-(`Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `422`; `400 {"detail": "invalid request"}` for a name of 121-200 characters, because the route allows 200 but `SearchQuery.name` allows 120 and the resulting pydantic `ValidationError` is mapped by the `ValueError` handler (verified by running the app: `422` above 200, `400` for 121-200); `402`/`429`/`503` from the quota gate (below).
+(`Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `422` (also for a name over 120 characters); `402`/`429`/`503` from the quota gate (below).
 
 ### `GET /v1/cards/compare`
 `CompareResponse` = `SearchResult` + `quota`:
@@ -257,13 +261,13 @@ Legacy flat list, sorted by price by the aggregator:
 `status` is `success|partial|no_results|failed|no_shops`; per-shop `error.code` is `timeout|adapter_error|unavailable` (`models.py` `SearchError`; `unavailable` = circuit breaker). `query.name` is the name sent to shops (the Scryfall-confirmed one when the typed name resolved), `requested_name` the typed one; `query.edition` is always `null` because edition filtering happens after the shop search (`service.compare_card`). `quota` is `null` when the quota is disabled. Full semantics: [`../web-search-contract.md`](../web-search-contract.md).
 
 ### `GET /v1/cards/lookup`
-Query `name` (1-200), `exact` (bool, default `false`). Returns `CardInfo` (`scryfall.py`: `name`, `oracle_id`, `set_code`, `set_name`, `collector_number`, `rarity`, `mana_cost`, `type_line`, `oracle_text`, `image_url`, `scryfall_uri`, `layout`, `printed_names`) or JSON `null` when Scryfall has no match (404 from Scryfall). Not quota-charged. A Scryfall transport/5xx error is **not** handled: it surfaces as an unhandled `500`.
+Query `name` (1-120, `MAX_NAME_LENGTH`), `exact` (bool, default `false`). Returns `CardInfo` (`scryfall.py`: `name`, `oracle_id`, `set_code`, `set_name`, `collector_number`, `rarity`, `mana_cost`, `type_line`, `oracle_text`, `image_url`, `scryfall_uri`, `layout`, `printed_names`) or JSON `null` when Scryfall has no match (404 from Scryfall). Not quota-charged. While the service is in its Scryfall back-off (`svc.scryfall_backing_off()`) the route answers `502 {"detail": "Lookup unavailable"}` without calling Scryfall; an `httpx.HTTPError`, `ValueError` or `TimeoutError` from the lookup also gives `502 {"detail": "Lookup unavailable"}` and starts the back-off (`svc.start_scryfall_backoff()`, `SCRYFALL_BACKOFF_S` 45 s).
 
 ### `GET /v1/cards/autocomplete`
 Query `q`, 2-120 chars (`AUTOCOMPLETE_MIN_LENGTH`, `MAX_NAME_LENGTH`; otherwise `422`). The route strips `q`; if fewer than 2 characters remain it answers `{"suggestions": []}` without calling Scryfall. `200 {"suggestions": ["Lightning Bolt", ...]}` with at most `AUTOCOMPLETE_LIMIT` (10) names; any `httpx.HTTPError` or `ValueError` from Scryfall gives `502 {"detail": "Autocomplete unavailable"}`. Not cached server-side (`ScryfallClient.autocomplete`).
 
 ### `GET /v1/cards/prints`
-Query `name` (1-200). Strips the name; blank gives `{"prints": []}` without a Scryfall call. `200 {"prints": [CardPrint, ...]}` (`set_code`, `set_name`, `collector_number`, `released_at`, `image_url`, `thumb_url`; newest first, one per set). `httpx.HTTPError`, `ValueError` or `TimeoutError` gives `502 {"detail": "Prints unavailable"}`. Results are cached on disk for `PRINTS_CACHE_TTL_S` (7 days) by `ScryfallClient`.
+Query `name` (1-120). Strips the name; blank gives `{"prints": []}` without a Scryfall call. `200 {"prints": [CardPrint, ...]}` (`set_code`, `set_name`, `collector_number`, `released_at`, `image_url`, `thumb_url`; newest first, one per set). `httpx.HTTPError`, `ValueError` or `TimeoutError` gives `502 {"detail": "Prints unavailable"}`. A non-empty result is cached on disk for `PRINTS_CACHE_TTL_S` (7 days) by `ScryfallClient`; an empty result (unknown card) is remembered in memory only, never on disk.
 
 ## Quota and plans
 
@@ -322,25 +326,25 @@ Request body (`web/schemas.py`): `OptimizeDecklistRequest` for optimize and stre
 | `strategy` | `"cheapest"` or `"fewest_shops"` | `"cheapest"` | |
 | `min_condition` | `NM|EX|GD|LP|PL|HP` or null | null | worse and unknown conditions are ignored |
 
-Parser limits (`decklist.py`): total cards `MAX_TOTAL_CARDS` 1000 (`DecklistError "decklist has N cards, exceeds the 1000-card limit"`), lines longer than `MAX_LINE_LENGTH` 300 after whitespace collapse are reported as `line N: line too long`. Distinct cards: `CZ_MTG_MAX_UNIQUE_CARDS` (default 100; message `decklist has N unique cards, exceeds the M-card search limit.`) plus the plan's `bulk_max_cards`. All three bulk routes answer the list-independent denials (`401`, `402 plan_required`, `503`) via `QuotaService.bulk_precheck` **before** the list is parsed.
+Parser limits (`decklist.py`): total cards `MAX_TOTAL_CARDS` 1000 (`DecklistError "decklist has N cards, exceeds the 1000-card limit"`), lines longer than `MAX_LINE_LENGTH` 300 after whitespace collapse are reported as `line N: line too long`, and an entry whose name is longer than `MAX_NAME_LENGTH` (120) is reported as `line N: name too long`. These are parse errors of that item only (`unparsed` for check, `parser_errors` for optimize); they never fail the whole list. Distinct cards: `CZ_MTG_MAX_UNIQUE_CARDS` (default 100; message `decklist has N unique cards, exceeds the M-card search limit.`) plus the plan's `bulk_max_cards`. All three bulk routes answer the list-independent denials (`401`, `402 plan_required`, `503`) via `QuotaService.bulk_precheck` **before** the list is parsed.
 
 ### `POST /v1/decklists/check`
-Verify card names against Scryfall; never charges. Flow (`app.py` `check_decklist`): `bulk_precheck` -> `_unique_entries` (parse: `400` on `DecklistError`) -> with quota enabled `reserve(kind="decklist", key=<list key>)` (so `402 quota_exceeded` unless the same list was already searched today; no `cards=` so `bulk_too_large` is not checked; no attempt counted), with quota disabled `deny_bulk` -> name lookups under `CHECK_TIMEOUT_S` (45 s overall). Response `DecklistCheckResponse`:
+Verify card names against Scryfall; never charges. Flow (`app.py` `check_decklist`): `bulk_precheck` -> `_unique_entries` (parse and the `CZ_MTG_MAX_UNIQUE_CARDS` cap: `400` on `DecklistError`) -> with quota enabled `reserve(kind="decklist", key=<list key>)` (so `402 quota_exceeded` unless the same list was already searched today; no `cards=` so `bulk_too_large` is not checked; no attempt counted), with quota disabled `deny_bulk` -> name lookups under `CHECK_TIMEOUT_S` (45 s overall; skipped entirely while the service is in its Scryfall back-off). Response `DecklistCheckResponse`:
 
 ```json
 {"entries": [{"name": "soulring", "count": 5, "status": "suggestion", "card": "Sol Ring", "confident": true}],
  "unparsed": ["line 3: could not parse '(not a card)'"]}
 ```
 
-`status` is `ok|suggestion|unknown`; `confident` is `null` unless `status` is `suggestion`. Limits in `app.py`: `MAX_NAME_LENGTH` 120 (longer names are `unknown` without a lookup), `CHECK_FALLBACK_BUDGET` 25 per-name Scryfall lookups (further misses pass as `ok` with `card` = typed name, unverified), `CHECK_SUGGESTION_BUDGET` 20 Scryfall requests for suggestions, `CHECK_CONFIDENT_RATIO` 0.85 (`_is_confident_suggestion`: legend shorthand `Name,` prefix or similarity >= 0.85). Budget exhausted or `SuggestionUnavailable` gives `ok` unverified, never `unknown`. `502 {"detail": "Name check unavailable"}` on `httpx.HTTPError`, `ValueError` or `TimeoutError` (including the 45 s timeout). Full semantics: `../web-search-contract.md`.
+`status` is `ok|suggestion|unknown`; `confident` is `null` unless `status` is `suggestion`. Limits in `app.py`: `CHECK_FALLBACK_BUDGET` 25 per-name Scryfall lookups (further misses pass as `ok` with `card` = typed name, unverified), `CHECK_SUGGESTION_BUDGET` 20 Scryfall requests for suggestions, `CHECK_CONFIDENT_RATIO` 0.85 (`_is_confident_suggestion`: legend shorthand `Name,` prefix or similarity >= 0.85). Budget exhausted or `SuggestionUnavailable` gives `ok` unverified, never `unknown`. The route never answers `502`: a Scryfall failure (`httpx.HTTPError`, `ValueError`, `TimeoutError`, including the 45 s timeout) or the back-off makes every name not yet verified `ok` with `card` = the typed name, and a failure starts the service back-off (`svc.start_scryfall_backoff()`). Over-long names are parse errors in `unparsed` (`line N: name too long`) and never reach Scryfall. Full semantics: `../web-search-contract.md`.
 
 ### `POST /v1/decklists/optimize`
-Runs the optimizer inline in the handler and returns `DecklistOptimization` (`optimizer.py`): `total_cards`, `unique_cards`, `parser_errors`, `strategy`, `picks[]` (`name`, `quantity`, `section`, `allocations[]`, `missing_quantity`, `chosen`, `chosen_total_czk`, `alternatives`, `missing`), `cheapest_split_total_czk`, `cheapest_split_missing`, `consolidated_total_czk` (null in `cheapest` mode), `shopping_plan[]` (groups with `lines[]`), `per_shop_bundles[]`, `shop_status[]`. With the quota enabled it does **not** return a `quota` object (only the stream's `result` event does). Flow: `bulk_precheck` -> (quota enabled) `_decklist_quota_key` (parse, `400` on error) -> `quota.gate(kind="decklist", chargeable=always, exclusive=True, cards=<distinct count>, empty_means_all=True)`; (quota disabled) run directly. Inside the run, `ValueError` other than `DecklistError`/`ValidationError` is converted to `DecklistError` so cap messages reach the caller. A `DecklistError` is `400 {"detail": "<message>"}`.
+Runs the optimizer inline in the handler and returns `DecklistOptimization` (`optimizer.py`): `total_cards`, `unique_cards`, `parser_errors`, `strategy`, `picks[]` (`name`, `quantity`, `section`, `allocations[]`, `missing_quantity`, `chosen`, `chosen_total_czk`, `alternatives`, `missing`), `cheapest_split_total_czk`, `cheapest_split_missing`, `consolidated_total_czk` (null in `cheapest` mode), `shopping_plan[]` (groups with `lines[]`), `per_shop_bundles[]`, `shop_status[]`. With the quota enabled it does **not** return a `quota` object (only the stream's `result` event does). Flow: `bulk_precheck` -> `_unique_entries` (parse and unique-card cap, `400` on `DecklistError`; before the quota gate, so a refusal spends no attempt and takes no run slot, like check and stream) -> (quota enabled) `_decklist_quota_key` -> `quota.gate(kind="decklist", chargeable=always, exclusive=True, cards=<distinct count>, empty_means_all=True)`; (quota disabled) run directly. Inside the run, `ValueError` other than `DecklistError`/`ValidationError` is converted to `DecklistError` so cap messages reach the caller. A `DecklistError` is `400 {"detail": "<message>"}`.
 
 Not charged when the run raises. The charge happens after the run; the quota row label is `_decklist_label`.
 
 ### `POST /v1/decklists/optimize/stream`
-Same body, auth, buckets and quota rules, answered as `application/x-ndjson` (`Cache-Control: no-store`, `X-Accel-Buffering: no`). Pre-run denials are ordinary JSON responses with the usual status (`400`, `401`, `402`, `422`, `429`, `503`) because they are decided before the `StreamingResponse` is built. Order differs slightly from the non-stream route: `bulk_precheck` -> `_unique_entries` (parse **and** `CZ_MTG_MAX_UNIQUE_CARDS` cap, `400`) -> `reserve(..., attempt=True, cards=unique)` (`402`/`429 attempts_exceeded`) -> `acquire_run` (`429 optimize_running`) -> stream. So in the stream route the unique-cards `400` wins over `402 bulk_too_large`; in the non-stream route the `402` wins.
+Same body, auth, buckets and quota rules, answered as `application/x-ndjson` (`Cache-Control: no-store`, `X-Accel-Buffering: no`). Pre-run denials are ordinary JSON responses with the usual status (`400`, `401`, `402`, `422`, `429`, `503`) because they are decided before the `StreamingResponse` is built. The pre-run order is the same as on the non-stream route: `bulk_precheck` -> `_unique_entries` (parse **and** `CZ_MTG_MAX_UNIQUE_CARDS` cap, `400`) -> `reserve(..., attempt=True, cards=unique)` (`402`/`429 attempts_exceeded`) -> `acquire_run` (`429 optimize_running`) -> stream. In both routes the unique-cards `400` wins over `402 bulk_too_large`.
 
 Events, one JSON object per line (compact separators, `ensure_ascii=False`):
 
@@ -350,7 +354,7 @@ Events, one JSON object per line (compact separators, `ensure_ascii=False`):
 {"event":"result","data":{"...DecklistOptimization..."},"quota":{"...CompareQuota..."},"charged":true}
 ```
 
-or, instead of `result`, `{"event":"error","detail":"search failed"}` (optimizer failed; nothing charged), `{"event":"error","code":"quota_exceeded","quota":{...}}` (charge denied with 402 by a parallel request), `{"event":"error","detail":"search temporarily unavailable"}` (quota store failure). `quota` is `null` and `charged` `false` when the quota is disabled. Charging happens just before `result` inside `anyio.CancelScope(shield=True)`; if the client is gone by then the usage row is refunded and nothing is sent; any exception/cancel after the charge refunds it as well. In `finally` the run slot is released and the in-flight search task is cancelled when the client disconnects. `card` events arrive in completion order. See the contract file for details; tests: `tests/test_web_decklist_stream.py`.
+or, instead of `result`, `{"event":"error","detail":"search failed"}` (optimizer failed; nothing charged), `{"event":"error","code":"quota_exceeded","quota":{...}}` (charge denied with 402 by a parallel request), `{"event":"error","detail":"search temporarily unavailable"}` (quota store failure). `quota` is `null` and `charged` `false` when the quota is disabled. Charging happens just before `result` inside `anyio.CancelScope(shield=True)`; if the client is gone by then the usage row is refunded and nothing is sent; any exception/cancel after the charge refunds it as well. In `finally` the run slot is released and the in-flight search task is cancelled when the client disconnects. The response class is `_SlotReleasingStreamingResponse` (`app.py`): it also releases the run slot when the ASGI call ends without `events()` ever starting (client gone before the first byte), where that `finally` would never run; before this fix such a slot stayed held for `RUN_SLOT_MAX_AGE_S` (900 s). `card` events arrive in completion order. See the contract file for details; tests: `tests/test_web_decklist_stream.py`.
 
 ## Billing routes
 
@@ -380,7 +384,7 @@ Code: `web/billing.py` `register_billing_routes`; provider protocol `web/billing
 
 Webhook handling (`billing.resolve_event`, `apply_action`, `sync_subscription`): the payload only identifies the subscription; the state is re-fetched from the provider, so duplicates and reordering converge. Events handled: `checkout.session.completed`, `customer.subscription.created|updated|deleted`, `invoice.paid`, `invoice.payment_failed`, `customer.deleted`; any other type or one without a subscription id is `ignored`. Idempotency: `billing_events` row per Stripe event id (`type` truncated to 80 chars); a unique-violation on commit is a `duplicate`. A subscription whose user no longer exists is cancelled at the provider only when it carries our `metadata.user_id` and one of our plans (see `docs/billing.md`). The endpoint is CSRF-exempt and not rate limited; the signature (provider `parse_webhook`, 5 minute tolerance per `docs/billing.md`) is the proof, so the route must read the **raw** bytes (`request.body()`).
 
-Checkout return URLs: `{public_base_url()}/account.html?billing=success&session_id={CHECKOUT_SESSION_ID}` and `{public_base_url()}/pricing.html?billing=cancelled`; portal return `{public_base_url()}/account.html`. `public_base_url()` is `email_verification.public_base_url` (`CZ_MTG_PUBLIC_BASE_URL`, default `http://localhost:8080`, trailing `/` stripped). Tests: `tests/test_web_billing.py`, `tests/test_stripe_client.py`.
+Checkout return URLs: `{public_base_url()}/account.html?billing=success&session_id={CHECKOUT_SESSION_ID}` and `{public_base_url()}/pricing.html?billing=cancelled`; portal return `{public_base_url()}/account.html`. `public_base_url()` is `email_verification.public_base_url` (`CZ_MTG_PUBLIC_BASE_URL`, trailing `/` stripped; `create_app` refuses to start when the variable is unset unless `db_settings` or `auth_settings` are injected, so the `http://localhost:8080` fallback in the helper is reachable only in tests). Tests: `tests/test_web_billing.py`, `tests/test_stripe_client.py`.
 
 ## Feedback route
 
@@ -407,7 +411,7 @@ Schemas: `web/auth_schemas.py`. Constants: `PASSWORD_MIN_LENGTH` 8, `PASSWORD_MA
 | `GET /v1/auth/me` | - | `AccountProfile` (`no-store`): `user_id`, `email`, `email_verified`, `has_password`, `google_linked`, `created_at` | `401` (also with `no-store`) |
 | `POST /v1/auth/signup` | `{email, password}` | `201 AuthenticatedUser {user_id, email, email_verified}` + cookies; verification mail sent after commit | `409 email already registered`; `429 too many signups` (+`Retry-After` to UTC midnight); `503 signup temporarily unavailable` (mail budget spent); `422` |
 | `POST /v1/auth/login` | `{email, password(1..1024)}` | `200 AuthenticatedUser` + fresh cookies | `401 invalid email or password` (same for unknown e-mail, wrong password and a password-less (Google-only) account) |
-| `POST /v1/auth/logout` | - | `204`, cookies cleared | never fails on a missing session |
+| `POST /v1/auth/logout` | - | `204`, cookies cleared | never fails on a missing session; bucket `auth` |
 | `POST /v1/auth/verify/request` | - | `202 {"sent": true}`; `202 {"sent": false}` when already verified | `401` |
 | `POST /v1/auth/verify/confirm` | `{token(1..512)}` | `200 AuthenticatedUser` | `400 invalid or expired token` (one message for unknown, used and expired tokens) |
 | `POST /v1/auth/password/forgot` | `{email}` | `202 {"sent": true}` always | `422` |
@@ -415,26 +419,26 @@ Schemas: `web/auth_schemas.py`. Constants: `PASSWORD_MIN_LENGTH` 8, `PASSWORD_MA
 | `POST /v1/auth/password/change` | `{current_password, new_password(8..1024)}` | `204` | `401`; `409 password not set`; `400 invalid current password` |
 | `POST /v1/auth/account/delete` | `{password}` (optional) | `204`, cookies cleared | `401`; `400 invalid current password` (password account with missing/wrong password); `502 could not cancel subscription` |
 | `GET /v1/auth/oauth/google/start` | - | `302` to Google; sets cookies | `503 google oauth not configured` |
-| `GET /v1/auth/oauth/google/callback` | query `code`, `state`, `error` | `302` to `<origin of the redirect URI>/`; cookies set | `400 invalid oauth callback` (every failure); `503 google oauth not configured` |
+| `GET /v1/auth/oauth/google/callback` | query `code`, `state`, `error` | `302` to `<origin of the redirect URI>/`; cookies set | `400 invalid oauth callback` (every failure); `503 google oauth not configured`; bucket `auth` |
 
 Behaviour details worth knowing before changing these routes:
 
-- **Signup**: the order is mail-budget check (`503`), per-address signup counter hit (`CZ_MTG_SIGNUP_PER_IP_PER_DAY`, default 5 per UTC day, counted **before** the duplicate check so a refused `409` also counts), duplicate check (`409`), user insert, session rotation, token issue, commit, then mail (best effort: a mailer exception is logged by class name, the signup still succeeds). The mail is skipped without error when the per-address `AddressMailCap` (5 per rolling 24 h, in memory) or the process `MailBudget` (`CZ_MTG_MAIL_DAILY_BUDGET`) refuses. The session has full privileges before verification; verification only changes the quota plan (verified -> `free`) and unlocks checkout.
+- **Signup**: the order is mail-budget check (`503`), per-IP signup counter hit (`CZ_MTG_SIGNUP_PER_IP_PER_DAY`, default 5 per UTC day, counted **before** the duplicate check so a refused `409` also counts), duplicate check (`409`), user insert, session rotation, token issue, commit, then mail (best effort: a mailer exception is logged by class name, the signup still succeeds). The mail is skipped without error when `AddressMailCap.allow(address)` (5 per rolling 24 h, in memory; no resend cooldown on this path) or `MailBudget.spend()` (`CZ_MTG_MAIL_DAILY_BUDGET`) refuses. The session has full privileges before verification; verification only changes the quota plan (verified -> `free`) and unlocks checkout.
 - **Login**: an unknown e-mail or a password-less account still performs one Argon2 verify against `_DUMMY_PASSWORD_HASH` so timing does not reveal registration. A successful login re-hashes when `passwords.needs_rehash`, deletes the caller's old session row and creates a new one in the same transaction.
-- **`verify/request`**: throttled calls are indistinguishable from successful ones (`{"sent": true}`, no token, no mail): per user `may_send_verification` (one token per `RESEND_COOLDOWN` 120 s, max `MAX_PER_DAY` 5 per rolling 24 h), per address `AddressMailCap` (resend cooldown 120 s, 5 per 24 h), and the daily mail budget.
+- **`verify/request`**: throttled calls are indistinguishable from successful ones (`{"sent": true}`, no token, no mail): per user `may_send_verification` (one token per `RESEND_COOLDOWN` 120 s, max `MAX_PER_DAY` 5 per rolling 24 h), the daily mail budget (`MailBudget.available()`, checked **before** the address slot so a refusal never consumes one), and per address `AddressMailCap` (resend cooldown 120 s, 5 per 24 h).
 - **`verify/confirm`**: no session needed (the token is the credential); token lifetime `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS` (default 86400), stored as SHA-256 hash only.
-- **`password/forgot`**: the user lookup happens inline but the mail is a Starlette `BackgroundTask` (`_send_reset_email_quietly`, which swallows every error and never logs the URL), so the response time does not reveal whether the address exists. A user with a live token younger than `password_reset.RESEND_COOLDOWN` (120 s) or with `MAX_PER_DAY` (5) tokens in 24 h, or an exhausted mail budget, gets the same `202`. Link: `build_reset_url` (`{CZ_MTG_PUBLIC_BASE_URL}/reset?token=...`). Token lifetime `CZ_MTG_PASSWORD_RESET_TTL_SECONDS` (default 3600).
+- **`password/forgot`**: the handler only schedules a Starlette `BackgroundTask` (`_reset_password_mail_quietly`) and answers `202`; the user lookup, the token checks (`has_recent_token`, `reset_limit_reached`), the mail budget spend, the token issue and commit, and the mail all run after the response, so neither the work nor the response time reveals whether the address exists. The task swallows every error and never logs the address or URL. A user with a live token younger than `password_reset.RESEND_COOLDOWN` (120 s) or with `MAX_PER_DAY` (5) tokens in 24 h, or an exhausted mail budget, gets the same `202` and no mail. Link: `build_reset_url` (`{CZ_MTG_PUBLIC_BASE_URL}/reset?token=...`). Token lifetime `CZ_MTG_PASSWORD_RESET_TTL_SECONDS` (default 3600).
 - **`password/reset`**: also marks the e-mail verified, invalidates the user's other reset tokens and deletes **all** their sessions.
 - **`password/change`**: deletes all sessions of the user except the current one and invalidates their reset tokens.
-- **`account/delete`**: Google-only accounts (no password) need no password. Cancels the live Stripe subscription first (`billing.cancel_before_account_deletion`; a provider failure leaves the account intact with `502`), then `account.delete_user_account` (deletes sessions, tokens, OAuth identities, search usage, subscription and the user; feedback rows are kept with `user_id` and `email` cleared). SQLite runs with foreign keys off, so every dependent table is deleted explicitly; add new user-referencing tables to that list.
+- **`account/delete`**: Google-only accounts (no password) need no password. Cancels the live Stripe subscription first (`billing.cancel_before_account_deletion`; a provider failure, or billing not configured while a non-terminal subscription row exists, leaves the account intact with `502`), then `account.delete_user_account` (deletes sessions, tokens, OAuth identities, search usage, subscription and the user; feedback rows are kept with `user_id` and `email` cleared). SQLite runs with foreign keys off, so every dependent table is deleted explicitly; add new user-referencing tables to that list.
 - **OAuth start**: reuses the caller's session or creates an anonymous one, stores a random `state` (`secrets.token_urlsafe(32)`) in `sessions.oauth_state`, extends a reused anonymous session to at least `anon_session_ttl`, and redirects to `google_client.authorization_url`. The browser must come back with the same session cookie.
-- **OAuth callback**: refuses (generic `400 invalid oauth callback`) on `error` param, missing `code`/`state`, a session without `oauth_state`, a state mismatch (`hmac.compare_digest`), a failed code exchange (`OAuthExchangeError`) and a Google profile with `email_verified` false. The stored `state` is cleared **before** it is compared, so a failed attempt burns it. Then: linked identity -> log that user in; else e-mail match: a user with a password (verified or not) or an unverified e-mail is treated as possibly squatted: `email_verified` set, password removed, all sessions, reset and verification tokens and existing OAuth identities of that user deleted, then the Google identity is linked; a verified password-less user just gets the identity; no match -> new verified user without password. The old session row is deleted and a new user session is created; redirect target is `urlsplit(google_settings.redirect_uri)` with the path removed (so it follows `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` when that is set, not necessarily `CZ_MTG_PUBLIC_BASE_URL`). Tests: `tests/test_web_oauth_google.py`.
-- **Sessions TTL**: `AuthCookieSettings.session_ttl` (default 30 days) for user sessions, `anon_session_ttl` (default 2 h) for anonymous ones; expired rows are deleted on read and by maintenance.
+- **OAuth callback**: refuses (generic `400 invalid oauth callback`) on `error` param, missing `code`/`state`, a session without `oauth_state`, a state mismatch (`hmac.compare_digest`), a failed code exchange (`OAuthExchangeError`; an ID token without `exp` or `iat` is one), a Google profile with `email_verified` false (never creates, links or logs in), and a verified password-less account that already has a Google identity (a second Google subject is refused, `oauth_google.has_provider_identity`). The stored `state` is cleared **before** it is compared, so a failed attempt burns it. Then: linked identity -> log that user in; else e-mail match: a user with a password (verified or not) or an unverified e-mail is treated as possibly squatted: `email_verified` set, password removed, all sessions, reset and verification tokens and existing OAuth identities of that user deleted, then the Google identity is linked; a verified password-less user just gets the identity; no match -> new verified user without password. The old session row is deleted and a new user session is created; redirect target is `urlsplit(google_settings.redirect_uri)` with the path removed (so it follows `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` when that is set, not necessarily `CZ_MTG_PUBLIC_BASE_URL`). Tests: `tests/test_web_oauth_google.py`.
+- **Sessions TTL**: `AuthCookieSettings.session_ttl` (default 30 days) for user sessions, `anon_session_ttl` (default 2 h) for anonymous ones; an expired row is deleted (and committed) when presented and by maintenance.
 
 ## Gotchas
 
-- `GET /v1/cards/search` accepts names up to 200 characters but the core model allows 120: 121-200 gives `400 invalid request`, not `422`. `/v1/cards/compare` rejects above 120 with `422`.
-- `GET /v1/cards/lookup` has no error handling for Scryfall failures (`ScryfallClient.resolve` calls `raise_for_status`): an upstream error is a `500`. `autocomplete`, `prints` and `check` map the same failures to `502` with a fixed `detail`.
+- Every card route takes names up to `MAX_NAME_LENGTH` (120) and answers `422` above it; keep new routes on that constant.
+- Scryfall failures: `lookup`, `autocomplete` and `prints` answer `502` with a fixed `detail`; `/v1/decklists/check` fails open (never `502`). A lookup or check failure starts the service-wide Scryfall back-off (45 s), after which `lookup` answers `502` immediately.
 - A `422` on any route never contains the submitted value; keep it that way when adding validators (do not put user input in a `ValueError` message either: it is replaced by `invalid request` anyway except for `DecklistError`).
 - Any new `ValueError` that should reach the client as a message must be a `DecklistError` (or be handled explicitly); otherwise it becomes `400 invalid request`.
 - CSRF only fires when a session cookie is present. A new unauthenticated POST route needs no special handling for anonymous curl-like clients, but a browser that has a session cookie must send the header. A new server-to-server or token-bearing POST route must be added to `CSRF_EXEMPT_PATHS` in `web/middleware.py` (and given its own proof).
@@ -444,8 +448,12 @@ Behaviour details worth knowing before changing these routes:
 - `X-Forwarded-For` is trusted only through uvicorn's `forwarded_allow_ips` (`CZ_MTG_TRUSTED_PROXIES`). If the proxy's address is not in that list every visitor shares one IP: one rate-limit bucket and one anonymous quota subject.
 - `GET /v1/cards/search` and `/compare` call `svc.resolve_card` (Scryfall) before the quota gate, so denied callers still cost a lookup.
 - `last_error` of `/v1/shops` and `ShopStatus` is process-global state, not per request.
-- `/v1/auth/oauth/google/callback` is not rate limited and is CSRF-exempt; its protection is the single-use `state`.
-- `app.py`'s module docstring is stale: it lists only a subset of the routes and says cart/login endpoints are absent "until the vault lands". The route list in this document is the one verified against `app.routes`.
+- `/v1/auth/oauth/google/callback` is CSRF-exempt (it is in the `auth` rate bucket); its protection is the single-use `state`.
+- The unused `AccountFeatureNotSupported` -> `409` handler is never reached over HTTP (account features are MCP-only); do not rely on it as API behaviour.
+- The frontend matches some English `detail` strings of this API (error classification, auth error copy, the feedback daily-cap message). Changing a `detail` text needs a change in the web repository too; add a `code` instead where possible.
+- `account_delete` answers `502` when a non-terminal subscription row exists and billing is not configured (for example after payments were switched off).
+- Signup counts the per-IP attempt before the duplicate-address check (see Auth routes), which limits address probing but also spends an attempt on a typo.
+- Bulk lists are charged on every successful run, even when the run found no offers; only single-card searches need at least one offer.
 
 ## Changing this safely
 
