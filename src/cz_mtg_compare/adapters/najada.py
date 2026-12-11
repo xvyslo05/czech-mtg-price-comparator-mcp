@@ -195,7 +195,8 @@ class NajadaAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("najada")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "najada")
         if creds is None:
             raise CredentialError(
                 "najada credentials not configured "

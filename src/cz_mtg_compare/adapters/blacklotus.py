@@ -18,7 +18,7 @@ from ..normalize import (
     normalize_edition,
     parse_stock_qty,
 )
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
 BASE = "https://www.blacklotus.cz"
 _HOST = "www.blacklotus.cz"
@@ -26,6 +26,11 @@ LOGIN_URL = f"{BASE}/action/Customer/Login/"
 CART_ADD_URL = f"{BASE}/action/Cart/addCartItem/"
 CART_CONTENT_URL = f"{BASE}/action/Cart/GetCartContent/"
 CART_DELETE_URL = f"{BASE}/action/Cart/deleteCartItem/"
+
+# At most this many listing offers get a detail-page follow-up per search; the
+# rest keep their listing data. Bounds the requests (paced per host) so a search
+# with many incomplete listings stays well inside the aggregator's per-shop timeout.
+MAX_DETAIL_FETCHES = 8
 
 _ALT_RE = re.compile(
     r"\(\s*Foil\s+(ANO|NE)\s*,\s*Stav\s+([^)]+?)\s*\)", re.IGNORECASE
@@ -78,6 +83,7 @@ class BlackLotusAdapter(ShopAdapter):
         return f"{BASE}/vyhledavani/?{urllib.parse.urlencode(params)}"
 
     async def search(self, query: SearchQuery) -> list[Offer]:
+        deadline = Deadline()
         url = self._search_url(query)
         client = await get_client()
         async with host_slot("blacklotus.cz"):
@@ -87,7 +93,7 @@ class BlackLotusAdapter(ShopAdapter):
         offers = [o for o, _ in flagged]
         unverified = [o for o, check in flagged if check]
         if self._enrich_detail:
-            await self._enrich_offers(offers, unverified)
+            await self._enrich_offers(offers, unverified, deadline)
         else:
             offers = [o for o in offers if not any(o is u for u in unverified)]
         return offers
@@ -96,7 +102,10 @@ class BlackLotusAdapter(ShopAdapter):
         return self._parse(html, query)
 
     async def _enrich_offers(
-        self, offers: list[Offer], unverified: list[Offer] | None = None
+        self,
+        offers: list[Offer],
+        unverified: list[Offer] | None = None,
+        deadline: Deadline | None = None,
     ) -> None:
         """Follow detail URLs for offers where the listing didn't expose condition.
 
@@ -104,7 +113,11 @@ class BlackLotusAdapter(ShopAdapter):
         ("Foil: ANO/NE, Stav: <cond>") plus the edition in the meta description.
         Offers in `unverified` (no game in the listing, SKU not MTG-like) are kept
         only when the detail page confirms an MTG `item_category`.
+
+        At most ``MAX_DETAIL_FETCHES`` pages are fetched, and none is started once
+        the shared ``deadline`` has passed; offers already enriched are kept.
         """
+        deadline = deadline or Deadline()
         unverified = unverified or []
         targets = [
             o for o in offers
@@ -112,6 +125,11 @@ class BlackLotusAdapter(ShopAdapter):
             or o.edition is None
             or any(o is u for u in unverified)
         ]
+        # Unverified offers are dropped unless their detail page confirms MTG,
+        # so they get the capped fetches first; the others only miss condition
+        # or edition and keep their listing data.
+        targets.sort(key=lambda o: not any(o is u for u in unverified))
+        targets = targets[:MAX_DETAIL_FETCHES]
         if not targets:
             return
         client = await get_client()
@@ -124,6 +142,8 @@ class BlackLotusAdapter(ShopAdapter):
                 if not is_same_site(offer.url, _HOST):
                     return
                 async with host_slot("blacklotus.cz"):
+                    if deadline.passed():
+                        return
                     # No redirects: a redirect must not lead off the shop.
                     resp = await client.get(offer.url, follow_redirects=False)
                 resp.raise_for_status()
@@ -134,7 +154,7 @@ class BlackLotusAdapter(ShopAdapter):
             except Exception:  # noqa: BLE001 — enrichment is best-effort
                 return
 
-        await asyncio.gather(*(fetch_one(o) for o in targets))
+        await deadline.gather([fetch_one(o) for o in targets])
         # Unverified items that failed to fetch or lack an MTG category look non-MTG by SKU.
         non_mtg.extend(
             u for u in unverified if not any(u is c for c in confirmed)
@@ -307,7 +327,8 @@ class BlackLotusAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("blacklotus")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "blacklotus")
         if creds is None:
             raise CredentialError(
                 "blacklotus credentials not configured "
