@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+import time
 import urllib.parse
 from html import unescape
 from typing import Any
@@ -24,6 +26,11 @@ BASE = "https://www.rishada.cz"
 LOGIN_URL = f"{BASE}/"
 CART_URL = f"{BASE}/nakupni-kosik"
 PAGE_SIZE = 100
+# After a failed login, searches run anonymously for this long before the next
+# login attempt (each attempt costs a POST + GET and possibly an ``op read``).
+LOGIN_RETRY_AFTER_S = 600.0
+
+log = logging.getLogger(__name__)
 
 # Server-side action codes posted alongside cardid / itemid. Reverse-engineered
 # from the logged-in result row form (``act=20005`` on the per-row sellform)
@@ -51,6 +58,7 @@ class RishadaAdapter(ShopAdapter):
     def __init__(self) -> None:
         self._authenticated = False
         self._auth_lock = asyncio.Lock()
+        self._login_retry_at = 0.0  # time.monotonic() before which search skips login
 
     def _search_url(self, query: SearchQuery) -> str:
         params = {
@@ -66,8 +74,16 @@ class RishadaAdapter(ShopAdapter):
         # included in the rendered HTML. Anonymous search still works, it just
         # can't surface shop_refs because rishada hides the form behind a
         # ``notLogged()`` stub for unauthenticated visitors.
-        if has_credentials("rishada"):
-            await self._ensure_auth()
+        if has_credentials("rishada") and time.monotonic() >= self._login_retry_at:
+            try:
+                await self._ensure_auth()
+            except Exception as exc:  # noqa: BLE001 — a failed login must not fail the search
+                self._login_retry_at = time.monotonic() + LOGIN_RETRY_AFTER_S
+                log.warning(
+                    "rishada: login failed, searching anonymously for %.0fs: %s",
+                    LOGIN_RETRY_AFTER_S,
+                    exc,
+                )
         url = self._search_url(query)
         client = await get_client()
         async with host_slot("rishada.cz"):
@@ -201,7 +217,8 @@ class RishadaAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("rishada")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "rishada")
         if creds is None:
             raise CredentialError(
                 "rishada credentials not configured "

@@ -61,7 +61,12 @@ class CernyRytirAdapter(ShopAdapter):
             resp.raise_for_status()
             if not resp.content:
                 break
-            payload = resp.json()
+            try:
+                payload = resp.json()
+            except ValueError as exc:  # JSONDecodeError / UnicodeDecodeError
+                raise ValueError("cernyrytir: response is not JSON") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("cernyrytir: response is not a JSON object")
             payloads.append(payload)
             cards = payload.get("list") or []
             pagination = payload.get("pagination") or {}

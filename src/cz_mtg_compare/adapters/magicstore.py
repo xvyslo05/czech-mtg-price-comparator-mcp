@@ -47,6 +47,9 @@ DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 MAX_SEARCH_PAGES = 3
 MAX_VARIATION_PAGES = 3
 MAX_PARENTS = 50  # printings whose variations are fetched in one request
+# Upper bound for the Scryfall name lookup (resolve + printed names); on timeout
+# the search falls back to the literal query name.
+SCRYFALL_TIMEOUT_S = 6.0
 VARIATIONS_PER_PAGE = 100
 
 # Both categories mark a Magic single: "Carte Singole" (all games) and
@@ -139,17 +142,32 @@ class MagicStoreAdapter(ShopAdapter):
         """
         keys = {_norm_name(query.name)}
         canonical = query.name
-        try:
+
+        async def lookup() -> tuple[str, set[str]] | None:
             client = self._scryfall_client()
             info = await client.resolve(query.name)
             if info is None or not info.name:
-                return keys, canonical
-            canonical = info.name
-            names = {canonical, *info.printed_names.values()}
-            names.update(await client.printed_names(canonical))
-        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                return None
+            found = {info.name, *info.printed_names.values()}
+            found.update(await client.printed_names(info.name))
+            return info.name, found
+
+        try:
+            # Own client without the service's backoff: a Scryfall slowdown must
+            # not eat the shop's time budget before the shop is even asked.
+            result = await asyncio.wait_for(lookup(), SCRYFALL_TIMEOUT_S)
+        except TimeoutError:
+            log.warning(
+                "magicstore: scryfall name lookup exceeded %.0fs, using the literal name",
+                SCRYFALL_TIMEOUT_S,
+            )
+            return keys, canonical
+        except (httpx.HTTPError, ValueError) as exc:
             log.warning("magicstore: scryfall name lookup failed: %r", exc)
             return keys, canonical
+        if result is None:
+            return keys, canonical
+        canonical, names = result
         for name in names:
             keys.add(_norm_name(name))
             if "//" in name:

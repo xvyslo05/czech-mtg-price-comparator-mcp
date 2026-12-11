@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import re
@@ -15,7 +14,7 @@ from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import normalize_condition
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
 BASE = "https://magicmadhouse.co.uk"
 SEARCH_URL = f"{BASE}/search.php"
@@ -67,6 +66,7 @@ class MagicMadhouseAdapter(ShopAdapter):
         return f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
 
     async def search(self, query: SearchQuery) -> list[Offer]:
+        deadline = Deadline()
         gbp_to_czk = (
             self._gbp_to_czk
             if self._gbp_to_czk_override is not None
@@ -88,7 +88,7 @@ class MagicMadhouseAdapter(ShopAdapter):
 
         offers = [offer for offer, _ in pairs]
         if self._enrich_variants:
-            offers = await self._enrich_offers(pairs, gbp_to_czk)
+            offers = await self._enrich_offers(pairs, gbp_to_czk, deadline)
         offers = self._apply_filters(offers, query)
         return offers if query.include_non_playable else filter_playable(offers)
 
@@ -211,7 +211,11 @@ class MagicMadhouseAdapter(ShopAdapter):
         self,
         pairs: list[tuple[Offer, dict[str, Any]]],
         gbp_to_czk: float,
+        deadline: Deadline | None = None,
     ) -> list[Offer]:
+        """Replace listing offers with their per-condition variants. Products
+        not finished within the shared ``deadline`` keep their listing offer."""
+        deadline = deadline or Deadline()
         targets = [
             (offer, product)
             for offer, product in pairs
@@ -220,15 +224,13 @@ class MagicMadhouseAdapter(ShopAdapter):
         if not targets:
             return [offer for offer, _ in pairs]
 
-        results = await asyncio.gather(
-            *(
-                self._enrich_product(offer, gbp_to_czk)
-                for offer, _ in targets
-            )
+        results = await deadline.gather(
+            [self._enrich_product(offer, gbp_to_czk) for offer, _ in targets]
         )
         enriched = {
             id(offer): variants
             for (offer, _), variants in zip(targets, results, strict=True)
+            if not isinstance(variants, BaseException)
         }
         output: list[Offer] = []
         for offer, _ in pairs:

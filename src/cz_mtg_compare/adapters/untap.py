@@ -255,7 +255,8 @@ class UntapAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("untap")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "untap")
         if creds is None:
             raise CredentialError(
                 "untap credentials not configured "

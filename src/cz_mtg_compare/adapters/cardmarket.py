@@ -175,10 +175,14 @@ class CardmarketAdapter(ShopAdapter):
         wanted = query.name.lower()
         edition_filter = (query.edition or "").lower().strip() or None
 
-        for product in products[: self._max_results]:
+        # Filter by name first: non-matching products must not use up the slots.
+        matching = []
+        for product in products:
             name = (product.get("enName") or product.get("name") or "").strip()
-            if not name or wanted not in name.lower():
-                continue
+            if name and wanted in name.lower():
+                matching.append((product, name))
+
+        for product, name in matching[: self._max_results]:
             expansion = (
                 product.get("expansionName")
                 or (product.get("expansion") or {}).get("enName")
