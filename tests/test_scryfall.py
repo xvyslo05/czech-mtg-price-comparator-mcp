@@ -214,7 +214,6 @@ async def test_printed_names_404_is_empty_and_errors_not_cached(tmp_path: Path):
         respx.get(SEARCH).mock(return_value=httpx.Response(500, json={}))
         with pytest.raises(httpx.HTTPStatusError):
             await client.printed_names("Broken")
-        respx.get(SEARCH).mock(
-            return_value=httpx.Response(200, json={"data": [{"printed_name": "Ok"}]})
-        )
-        assert await client.printed_names("Broken") == {"Ok"}
+        # The failure is remembered in memory only (no retry for a while, no file).
+        assert await client.printed_names("Broken") == set()
+    assert list(tmp_path.iterdir()) == []

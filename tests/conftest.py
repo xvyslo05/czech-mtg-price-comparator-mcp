@@ -54,6 +54,12 @@ class _OfflineScryfall:
     async def autocomplete(self, query, *, limit=10):
         return []
 
+    async def prints(self, name):
+        return []
+
+    async def popular_containing(self, text):
+        return []
+
 
 @pytest.fixture(autouse=True)
 def _offline_default_scryfall(monkeypatch):

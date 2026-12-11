@@ -5,6 +5,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -14,7 +15,7 @@ from .adapters import ShopAdapter, build_default_adapters
 from .adapters.base import PartialMarker, partial_marker
 from .cache import TTLCache
 from .filters import filter_playable
-from .http_client import pause_recorded
+from .http_client import is_same_site, pause_recorded
 from .models import (
     Offer,
     SearchError,
@@ -183,7 +184,9 @@ class Aggregator:
         front face) queried alongside ``query.name``. Each name is a separate,
         independently cached sub-query per shop; a shop's offers are merged and
         de-duplicated and it still yields exactly one status row. A shop is
-        ``error`` only if every one of its sub-queries failed. ``query`` (and
+        ``error`` if every one of its sub-queries failed, or if some failed and
+        the merged result is empty (a failed part is not shown as "no hits");
+        with offers from the other parts it is ``success``. ``query`` (and
         so the echoed name) is left untouched.
         """
         started = perf_counter()
@@ -320,8 +323,13 @@ class Aggregator:
             if is_trial:
                 self._breakers[adapter.shop_id].trial_in_flight = False
             raise
+        merged = _merge_responses(list(parts))
         fetched = [o for o in outcomes if o != "cached"]
-        if "success" in fetched:
+        if merged[1].status == "error":
+            # What is reported (every sub-query failed, or one failed and the
+            # rest found nothing) is what the breaker records.
+            outcome = "fault" if "fault" in fetched else "neutral"
+        elif "success" in fetched:
             outcome = "success"
         elif "fault" in fetched:
             outcome = "fault"
@@ -329,7 +337,7 @@ class Aggregator:
             outcome = "neutral"
         if fetched or is_trial:
             self._record(adapter.shop_id, outcome, is_trial)
-        return _merge_responses(list(parts))
+        return merged
 
     async def _search_one_with_status(
         self, adapter: ShopAdapter, query: SearchQuery, outcomes: list[str] | None = None
@@ -368,6 +376,7 @@ class Aggregator:
             if outcomes is not None:
                 outcomes.append(outcome)
 
+        raw_offers = _sanitize_offers(adapter, raw_offers)
         raw_count = len(raw_offers)
         visible_offers = raw_offers if query.include_non_playable else filter_playable(raw_offers)
         status = ShopSearchResult(
@@ -380,7 +389,7 @@ class Aggregator:
 
     @staticmethod
     def _cache_key(adapter: ShopAdapter, query: SearchQuery) -> str:
-        return f"{adapter.shop_id}|{query.name.lower().strip()}|{(query.edition or '').lower().strip()}|{int(query.in_stock_only)}"
+        return f"{adapter.shop_id}|{query.name.lower().strip()}|{(query.edition or '').lower().strip()}|{int(query.in_stock_only)}|{int(query.include_non_playable)}"
 
     async def _run_one(self, adapter: ShopAdapter, query: SearchQuery) -> tuple[list[Offer], bool]:
         """Return the shop's offers and whether they came from the cache."""
@@ -407,6 +416,30 @@ class Aggregator:
         return [self._last_status[a.shop_id] for a in self._adapters]
 
 
+def _sanitize_offers(adapter: ShopAdapter, offers: list[Offer]) -> list[Offer]:
+    """Drop offers no result should show: a price of zero or less, or a link
+    that is not on the shop's own site (``adapter.base_url`` host or a
+    subdomain; ``https`` only). Applied after every adapter call (cached or
+    not), so search, compare and the optimizer are all covered."""
+    allowed = urlsplit(getattr(adapter, "base_url", "") or "").hostname or ""
+    kept: list[Offer] = []
+    no_price = off_site = 0
+    for offer in offers:
+        if offer.price_czk <= 0:
+            no_price += 1
+        elif not is_same_site(offer.url, allowed):
+            off_site += 1
+        else:
+            kept.append(offer)
+    if no_price:
+        log.debug("adapter %s: dropped %d offers with a price of zero or less", adapter.shop_id, no_price)
+    if off_site:
+        # A warning, not debug: a shop that starts linking elsewhere (or over
+        # plain http) would otherwise lose all its offers without a trace.
+        log.warning("adapter %s: dropped %d offers linking off-site (not https on %s)", adapter.shop_id, off_site, allowed)
+    return kept
+
+
 def elapsed_ms(started: float) -> int:
     return max(0, round((perf_counter() - started) * 1000))
 
@@ -419,11 +452,14 @@ def _merge_responses(
         return parts[0]
     adapter = parts[0][0]
     ok = [p for p in parts if p[1].status == "success"]
-    if not ok:
-        first = parts[0]
-        return first[0], first[1].model_copy(
-            update={"duration_ms": max(p[1].duration_ms for p in parts)}
-        ), [], 0, first[4]
+    failed = [p for p in parts if p[1].status != "success"]
+    duration_ms = max(p[1].duration_ms for p in parts)
+    offer_total = sum(len(p[2]) for p in ok)
+    if not ok or (failed and not offer_total):
+        # Every sub-query failed, or some failed and the others found nothing:
+        # the empty result would hide the failure, so report the shop as error.
+        first = failed[0]
+        return first[0], first[1].model_copy(update={"duration_ms": duration_ms}), [], 0, first[4]
     seen: set[tuple] = set()
     offers: list[Offer] = []
     for _, _, part_offers, _, _ in ok:
@@ -439,6 +475,6 @@ def _merge_responses(
         shop=adapter.shop_id,
         status="success",
         offer_count=len(offers),
-        duration_ms=max(p[1].duration_ms for p in parts),
+        duration_ms=duration_ms,
     )
     return adapter, status, offers, sum(p[3] for p in ok), None
