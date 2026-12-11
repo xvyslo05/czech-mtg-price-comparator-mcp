@@ -30,6 +30,12 @@ PRINTS_CACHE_TTL_S = 7 * 24 * 3600
 # anonymous clients grow the cache directory without bound.
 MISS_CACHE_MAX = 5000
 MISS_CACHE_TTL_S = 3600
+# A failed printed-names lookup (up to PRINTED_NAMES_TIMEOUT_S long) is not
+# retried on every search for this long.
+FAILURE_MEMORY_TTL_S = 300
+# Typed (misspelled) name -> canonical name of its fuzzy hit; memory only.
+ALIAS_CACHE_MAX = 5000
+ALIAS_CACHE_TTL_S = 3600
 POPULAR_TIMEOUT_S = 8.0
 
 
@@ -135,15 +141,25 @@ class ScryfallClient:
 
     Cache entries do not expire (except printings, see ``PRINTS_CACHE_TTL_S``): Scryfall card data rarely changes retroactively
     and the user can wipe the directory at `CZ_MTG_SCRYFALL_CACHE` (defaults to
-    `~/.cache/cz-mtg-compare/scryfall/`) to force re-fetch.
+    `~/.cache/cz-mtg-compare/scryfall/`) to force re-fetch. If the directory
+    cannot be created the client works without a disk cache. An unreadable or
+    invalid cache file counts as a miss.
     """
 
     def __init__(self, cache_dir: Path | None = None) -> None:
         self._cache_dir = cache_dir or _default_cache_dir()
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        self._disk = True
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._disk = False
+            log.warning("scryfall cache directory unusable, disk cache disabled: %r", e)
         self._last_request_at: float = 0.0
         self._lock = asyncio.Lock()
         self._misses: dict[tuple[str, str], float] = {}  # (mode, name) -> expiry (monotonic)
+        # typed name -> (expiry, canonical name) of a fuzzy hit; the card itself
+        # is on disk under its canonical name only.
+        self._aliases: dict[str, tuple[float, str]] = {}
 
     def _is_miss(self, mode: str, name: str) -> bool:
         key = (mode, name.lower().strip())
@@ -155,26 +171,62 @@ class ScryfallClient:
             return False
         return True
 
-    def _remember_miss(self, mode: str, name: str) -> None:
+    def _remember_miss(self, mode: str, name: str, ttl: float = MISS_CACHE_TTL_S) -> None:
         now = time.monotonic()
         if len(self._misses) >= MISS_CACHE_MAX:
             self._misses = {k: v for k, v in self._misses.items() if v > now}
             while len(self._misses) >= MISS_CACHE_MAX:
                 del self._misses[next(iter(self._misses))]  # oldest insertion
-        self._misses[(mode, name.lower().strip())] = now + MISS_CACHE_TTL_S
+        self._misses[(mode, name.lower().strip())] = now + ttl
+
+    def _alias_for(self, name: str) -> str | None:
+        key = name.lower().strip()
+        entry = self._aliases.get(key)
+        if entry is None:
+            return None
+        if entry[0] <= time.monotonic():
+            del self._aliases[key]
+            return None
+        return entry[1]
+
+    def _remember_alias(self, name: str, canonical: str) -> None:
+        now = time.monotonic()
+        if len(self._aliases) >= ALIAS_CACHE_MAX:
+            self._aliases = {k: v for k, v in self._aliases.items() if v[0] > now}
+            while len(self._aliases) >= ALIAS_CACHE_MAX:
+                del self._aliases[next(iter(self._aliases))]  # oldest insertion
+        self._aliases[name.lower().strip()] = (now + ALIAS_CACHE_TTL_S, canonical)
 
     def _cache_path(self, mode: str, name: str) -> Path:
         return self._cache_dir / f"{mode}-{_key(name)}.json"
 
     def _read_cache(self, path: Path) -> dict[str, Any] | None:
-        if not path.exists():
+        """The cached JSON object, or ``None`` (a miss) when disk caching is
+        off or the file is missing, unreadable or not a JSON object."""
+        if not self._disk:
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # includes JSONDecodeError and bad UTF-8
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _read_card(self, path: Path) -> CardInfo | None:
+        """The cached card at ``path``; ``None`` for a miss or an invalid entry."""
+        return self._card_from(self._read_cache(path))
+
+    @staticmethod
+    def _card_from(cached: dict[str, Any] | None) -> CardInfo | None:
+        if cached is None or cached.get("__not_found__"):  # not found: legacy entry
+            return None
+        try:
+            return _to_card_info(cached)
+        except Exception:
             return None
 
     def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
+        if not self._disk:
+            return
         try:
             path.write_text(json.dumps(payload), encoding="utf-8")
         except OSError as e:
@@ -191,10 +243,13 @@ class ScryfallClient:
         mode = "exact" if exact else "fuzzy"
         cache_path = self._cache_path(mode, name)
         cached = self._read_cache(cache_path)
-        if cached is not None:
-            if cached.get("__not_found__"):  # legacy entry from older versions
-                return None
-            return _to_card_info(cached)
+        if cached is not None and cached.get("__not_found__"):  # legacy entry from older versions
+            return None
+        if (card := self._card_from(cached)) is not None:
+            return card  # a fuzzy file here is a legacy entry (written by older versions)
+        if not exact and (canonical := self._alias_for(name)):
+            if (card := self._read_card(self._cache_path("exact", canonical))) is not None:
+                return card
         if self._is_miss(mode, name):
             return None
 
@@ -212,18 +267,30 @@ class ScryfallClient:
             return None
         resp.raise_for_status()
         payload = resp.json()
-        self._write_cache(cache_path, payload)
+        if exact:
+            self._write_cache(cache_path, payload)
+        elif isinstance(payload.get("name"), str) and payload["name"]:
+            # Never a file per typed text (anonymous misspellings would grow the
+            # directory): the card goes under its canonical name, the typo is
+            # only remembered in memory.
+            self._write_cache(self._cache_path("exact", payload["name"]), payload)
+            self._remember_alias(name, payload["name"])
         return _to_card_info(payload)
 
     def _read_exact_cache(self, names: list[str]) -> tuple[dict[str, CardInfo], list[str]]:
         found: dict[str, CardInfo] = {}
         todo: list[str] = []
         for name in names:
-            cached = self._read_cache(self._cache_path("exact", name))
+            path = self._cache_path("exact", name)
+            cached = self._read_cache(path)
             if cached is None:
                 todo.append(name)
             elif not cached.get("__not_found__"):
-                found[name.lower()] = _to_card_info(cached)
+                card = self._read_card(path)
+                if card is None:
+                    todo.append(name)  # invalid entry: ask Scryfall again
+                else:
+                    found[name.lower()] = card
         return found, todo
 
     def exact_cached(self, names: list[str]) -> dict[str, CardInfo]:
@@ -276,17 +343,30 @@ class ScryfallClient:
         printed name. Cached on disk and throttled like :meth:`resolve`; reads
         at most ``PRINTED_NAMES_MAX_PAGES`` result pages within
         ``PRINTED_NAMES_TIMEOUT_S`` seconds. Raises ``httpx.HTTPError`` or
-        ``TimeoutError`` on failure; failures are never cached.
+        ``TimeoutError`` on failure. Neither a failure nor a 404 is written to
+        disk: both are remembered in memory only (failure
+        ``FAILURE_MEMORY_TTL_S``, 404 ``MISS_CACHE_TTL_S``) and meanwhile the
+        lookup answers with an empty set without a request.
         """
         path = self._cache_path("printed-names", name)
         cached = self._read_cache(path)
-        if cached is not None:
-            return {n for n in cached.get("names", []) if isinstance(n, str)}
-        names = await asyncio.wait_for(self._fetch_printed_names(name), PRINTED_NAMES_TIMEOUT_S)
+        if cached is not None and isinstance(cached.get("names"), list):
+            return {n for n in cached["names"] if isinstance(n, str)}
+        if self._is_miss("printed-names", name) or self._is_miss("printed-names-failed", name):
+            return set()
+        try:
+            names = await asyncio.wait_for(self._fetch_printed_names(name), PRINTED_NAMES_TIMEOUT_S)
+        except Exception:
+            self._remember_miss("printed-names-failed", name, FAILURE_MEMORY_TTL_S)
+            raise
+        if names is None:  # 404
+            self._remember_miss("printed-names", name)
+            return set()
         self._write_cache(path, {"names": sorted(names)})
         return names
 
-    async def _fetch_printed_names(self, name: str) -> set[str]:
+    async def _fetch_printed_names(self, name: str) -> set[str] | None:
+        """The printed names, or ``None`` when Scryfall answers 404 (unknown card)."""
         names: set[str] = set()
         client = await get_client()
         url: str | None = f"{API_BASE}/cards/search"
@@ -296,6 +376,8 @@ class ScryfallClient:
             async with host_slot("api.scryfall.com"):
                 resp = await client.get(url, params=params, headers={"Accept": "application/json"})
             if resp.status_code == 404:
+                if url == f"{API_BASE}/cards/search" and params is not None:
+                    return None
                 break
             resp.raise_for_status()
             body = resp.json()
@@ -336,8 +418,11 @@ class ScryfallClient:
         except OSError:
             fresh = False
         cached = self._read_cache(path) if fresh else None
-        if cached is not None:
-            return [CardPrint(**p) for p in cached.get("prints", []) if isinstance(p, dict)]
+        if cached is not None and isinstance(cached.get("prints"), list):
+            try:
+                return [CardPrint(**p) for p in cached["prints"] if isinstance(p, dict)]
+            except Exception:
+                pass  # invalid entry: fetch again
         if self._is_miss("prints", name):
             return []
         if '"' in name:

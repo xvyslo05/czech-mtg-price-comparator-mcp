@@ -27,6 +27,9 @@ CNB_URL = (
     "kurzy-devizoveho-trhu/kurzy-devizoveho-trhu/denni_kurz.txt"
 )
 CACHE_TTL_SECONDS = 24 * 60 * 60
+# After a failed CNB fetch the stale/static rates are served for this long
+# before CNB is tried again (not a whole CACHE_TTL_SECONDS).
+FAILURE_RETRY_SECONDS = 60 * 60
 REQUEST_TIMEOUT_SECONDS = 5.0
 
 _CACHE_FILENAME = "rates.json"
@@ -194,8 +197,10 @@ async def _cached_live_rates() -> dict[str, float]:
             return _remember(fetched_rates)
 
         # A stale real rate remains preferable to a static estimate. Remember
-        # failures too, so every adapter search does not retry CNB immediately.
-        return _remember(disk_rates)
+        # failures too, so every adapter search does not retry CNB immediately,
+        # but only for FAILURE_RETRY_SECONDS: a day-long outage memory would
+        # keep stale rates long after CNB is back.
+        return _remember(disk_rates, age_seconds=CACHE_TTL_SECONDS - FAILURE_RETRY_SECONDS)
 
 
 async def rate_to_czk(

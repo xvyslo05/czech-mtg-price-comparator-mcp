@@ -74,7 +74,7 @@ def is_stock_lower_bound(text: str | None) -> bool:
     if not text:
         return False
     folded = text.casefold()
-    return ">" in folded or ">" in folded or "+" in folded or "více než" in folded
+    return ">" in folded or "+" in folded or "více než" in folded
 
 
 def parse_stock_qty(text: str) -> int:
