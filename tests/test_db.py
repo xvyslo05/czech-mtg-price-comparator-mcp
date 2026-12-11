@@ -303,6 +303,48 @@ def test_alembic_migration_matches_orm_metadata(tmp_path):
     }
 
 
+def test_alembic_schema_has_no_drift_from_orm_models(tmp_path):
+    """Indexes and unique constraints (not just columns) of ``alembic upgrade
+    head`` must equal what ``Base.metadata`` declares."""
+    import os
+
+    import sqlalchemy as sa
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    db_path = tmp_path / "drift.sqlite"
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "CZ_MTG_DATABASE_URL": f"sqlite+aiosqlite:///{db_path}"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    engine = sa.create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as conn:
+            diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+    finally:
+        engine.dispose()
+    assert diff == []
+
+
+def test_alembic_refuses_unset_or_in_memory_database_url(tmp_path):
+    import os
+
+    for url in (None, "sqlite+aiosqlite:///:memory:", "sqlite+aiosqlite://"):
+        env = {k: v for k, v in os.environ.items() if k != "CZ_MTG_DATABASE_URL"}
+        if url is not None:
+            env["CZ_MTG_DATABASE_URL"] = url
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            cwd=REPO_ROOT, env=env, capture_output=True, text=True,
+        )
+        assert result.returncode != 0, url
+        assert "CZ_MTG_DATABASE_URL" in result.stderr
+
+
 def test_alembic_downgrade_clean(tmp_path):
     """Upgrade then downgrade to base — the users table must disappear.
     Catches the common mistake of writing upgrade() but botching

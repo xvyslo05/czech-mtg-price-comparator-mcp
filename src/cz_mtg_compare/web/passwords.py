@@ -1,8 +1,10 @@
 """Password hashing wrapper.
 
-Argon2id with library defaults — time_cost=2, memory_cost=64 MiB,
-parallelism=1, hash_len=32, salt_len=16. Suitable for an interactive
+Argon2id with explicitly pinned parameters — time_cost=3, memory_cost=64 MiB,
+parallelism=4, hash_len=32, salt_len=16 (the argon2-cffi 25.1.0 defaults, pinned
+so a library upgrade cannot change them silently). Suitable for an interactive
 login endpoint on a modest server; revisit if/when CPU budgets change.
+Changing a constant makes ``needs_rehash`` true for older hashes.
 
 Wrapped behind a thin function pair so the rest of the codebase never
 imports argon2 directly — that keeps the algorithm choice swappable
@@ -14,7 +16,19 @@ from __future__ import annotations
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
-_hasher = PasswordHasher()
+TIME_COST = 3
+MEMORY_COST_KIB = 65536
+PARALLELISM = 4
+HASH_LEN = 32
+SALT_LEN = 16
+
+_hasher = PasswordHasher(
+    time_cost=TIME_COST,
+    memory_cost=MEMORY_COST_KIB,
+    parallelism=PARALLELISM,
+    hash_len=HASH_LEN,
+    salt_len=SALT_LEN,
+)
 
 
 def hash_password(plaintext: str) -> str:

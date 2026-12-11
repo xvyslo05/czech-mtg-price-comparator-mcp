@@ -3,7 +3,8 @@
 Kept deliberately portable: no postgres-only types in this PR. The
 migration layer (alembic) decides what the canonical schema is per
 backend; the model definitions stay backend-agnostic so the same code
-runs on SQLite (tests) and Postgres (prod).
+runs on SQLite (tests and the production VPS); Postgres is supported but not
+verified.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
-    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
     email_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("0"), nullable=False
     )
@@ -66,6 +67,9 @@ class User(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+    # Mirrors migration 0001: a named unique constraint plus a plain index.
+    __table_args__ = (UniqueConstraint("email", name="uq_users_email"),)
 
     def __repr__(self) -> str:
         return f"User(id={self.id!r}, email={self.email!r}, verified={self.email_verified})"
@@ -123,6 +127,7 @@ class EmailVerificationToken(Base):
     """
 
     __tablename__ = "email_verification_tokens"
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_email_verification_token_hash"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
     user_id: Mapped[str] = mapped_column(
@@ -131,7 +136,7 @@ class EmailVerificationToken(Base):
         nullable=False,
         index=True,
     )
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
@@ -157,6 +162,7 @@ class PasswordResetToken(Base):
     """
 
     __tablename__ = "password_reset_tokens"
+    __table_args__ = (UniqueConstraint("token_hash", name="uq_password_reset_token_hash"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
     user_id: Mapped[str] = mapped_column(
@@ -165,7 +171,7 @@ class PasswordResetToken(Base):
         nullable=False,
         index=True,
     )
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
@@ -192,6 +198,7 @@ class Session(Base):
     """
 
     __tablename__ = "sessions"
+    __table_args__ = (Index("ix_sessions_expires_at", "expires_at"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_new_session_id)
     user_id: Mapped[str | None] = mapped_column(
@@ -285,14 +292,9 @@ class Subscription(Base):
         String(36),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
     )
-    stripe_customer_id: Mapped[str | None] = mapped_column(
-        String(64), unique=True, nullable=True
-    )
-    stripe_subscription_id: Mapped[str | None] = mapped_column(
-        String(64), unique=True, nullable=True
-    )
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stripe_subscription_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     plan: Mapped[str | None] = mapped_column(String(32), nullable=True)
     status: Mapped[str] = mapped_column(
         String(32), default="none", server_default=text("'none'"), nullable=False
@@ -308,6 +310,14 @@ class Subscription(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_subscriptions_user_id"),
+        UniqueConstraint("stripe_customer_id", name="uq_subscriptions_customer_id"),
+        UniqueConstraint(
+            "stripe_subscription_id", name="uq_subscriptions_subscription_id"
+        ),
     )
 
 

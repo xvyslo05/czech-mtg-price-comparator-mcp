@@ -59,14 +59,15 @@ async def load_session(
 ) -> Session | None:
     """Return a non-expired session by id, refreshing ``last_seen_at``.
     Returns None if the row is missing or expired; expired rows are deleted
-    eagerly so they don't accumulate."""
+    eagerly so they don't accumulate (committed here: the caller's
+    transaction would otherwise roll the delete back when it exits)."""
     row = await db.get(Session, hash_session_id(session_id))
     if row is None:
         return None
     now = datetime.now(timezone.utc)
     if row.is_expired(now=now):
         await db.delete(row)
-        await db.flush()
+        await db.commit()
         return None
     # Writing on every request would commit a row per call; once a minute is enough.
     last_seen = row.last_seen_at
