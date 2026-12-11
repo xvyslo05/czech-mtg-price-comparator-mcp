@@ -1,12 +1,13 @@
 """Request-body cap, security response headers and a validation-error handler
 that never echoes the submitted input.
 
-Both middlewares are pure ASGI (not ``BaseHTTPMiddleware``) so streaming
+All three middlewares are pure ASGI (not ``BaseHTTPMiddleware``) so streaming
 responses (the NDJSON optimize stream) are passed through chunk by chunk.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 
 from fastapi import Request
@@ -14,7 +15,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES_ENV = "CZ_MTG_MAX_BODY_BYTES"
 DEFAULT_MAX_BODY_BYTES = 524288
@@ -23,7 +27,14 @@ DEFAULT_MAX_BODY_BYTES = 524288
 NO_STORE_EXACT: frozenset[str] = frozenset(
     {"/v1/cards/compare", "/v1/cards/search", "/v1/quota"}
 )
-NO_STORE_PREFIXES: tuple[str, ...] = ("/v1/auth/", "/v1/account/", "/v1/decklists/")
+NO_STORE_PREFIXES: tuple[str, ...] = (
+    "/v1/auth/",
+    "/v1/account/",
+    "/v1/decklists/",
+    "/v1/billing/",
+    "/v1/feedback",
+    "/v1/config",
+)
 
 SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
     ("X-Content-Type-Options", "nosniff"),
@@ -106,6 +117,41 @@ class BodySizeLimitMiddleware:
     async def _reject(scope: Scope, receive: Receive, send: Send) -> None:
         response = JSONResponse({"detail": "request too large"}, status_code=413)
         await response(scope, receive, send)
+
+
+class UnhandledErrorMiddleware:
+    """500 ``{"detail": "internal error"}`` for an exception no handler took.
+
+    Starlette's own handler for ``Exception`` sits outside the user middleware,
+    so its response would miss the security headers; this one is added inside
+    ``SecurityHeadersMiddleware``. Only the exception type is logged, never its
+    message. Once the response has started the exception is re-raised."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except ClientDisconnect:
+            raise
+        except Exception as exc:  # noqa: BLE001 — last line of defence
+            log.error("unhandled exception: %s", type(exc).__name__)
+            if started:
+                raise
+            response = JSONResponse({"detail": "internal error"}, status_code=500)
+            await response(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:

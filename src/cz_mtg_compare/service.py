@@ -145,6 +145,14 @@ class CardCompareService:
         self.scryfall = scryfall or ScryfallClient()
         self._scryfall_down_until = 0.0
 
+    def scryfall_backing_off(self) -> bool:
+        """True while Scryfall lookups are skipped after a recent failure."""
+        return time.monotonic() < self._scryfall_down_until
+
+    def start_scryfall_backoff(self) -> None:
+        """Skip Scryfall lookups for ``SCRYFALL_BACKOFF_S`` seconds."""
+        self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+
     async def search_card(
         self,
         name: str,

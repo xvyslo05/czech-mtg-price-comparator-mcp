@@ -65,8 +65,12 @@ class Condition(str, Enum):
     UNKNOWN = "?"
 
 
+# Longest card name a search accepts; the decklist parser and the web routes use it too.
+MAX_NAME_LENGTH = 120
+
+
 class SearchQuery(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
     edition: str | None = Field(default=None, max_length=120)
     in_stock_only: bool = True
     # Display-only products (Art Series, oversized, helper cards) are filtered
