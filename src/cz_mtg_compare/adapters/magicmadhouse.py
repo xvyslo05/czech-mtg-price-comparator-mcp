@@ -24,11 +24,6 @@ DEFAULT_GBP_TO_CZK = fx.STATIC_DEFAULTS["GBP"]
 DEFAULT_MAX_PAGES = 1
 MAX_SEARCH_PAGES = 4
 MAX_ENRICH_PRODUCTS = 5
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
 
 _BODL_RE = re.compile(
     r'var\s+BODL\s*=\s*JSON\.parse\(\s*("(?:\\.|[^"\\])*")\s*\);',
@@ -84,7 +79,6 @@ class MagicMadhouseAdapter(ShopAdapter):
             async with host_slot("magicmadhouse.co.uk"):
                 response = await client.get(
                     self._search_url(query, page),
-                    headers={"User-Agent": BROWSER_USER_AGENT},
                 )
             response.raise_for_status()
             products = self._decode_bodl(response.text)
@@ -252,7 +246,6 @@ class MagicMadhouseAdapter(ShopAdapter):
             async with host_slot("magicmadhouse.co.uk"):
                 response = await client.get(
                     fallback.url,
-                    headers={"User-Agent": BROWSER_USER_AGENT},
                 )
             response.raise_for_status()
             options = self._parse_condition_options(response.text)
@@ -275,7 +268,6 @@ class MagicMadhouseAdapter(ShopAdapter):
                                 f"attribute[{option_id}]": value_id,
                             },
                             headers={
-                                "User-Agent": BROWSER_USER_AGENT,
                                 "X-Requested-With": "XMLHttpRequest",
                                 "Accept": "application/json",
                                 "Referer": fallback.url,

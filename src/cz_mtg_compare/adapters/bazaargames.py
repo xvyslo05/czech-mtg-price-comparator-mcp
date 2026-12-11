@@ -17,11 +17,6 @@ from ..models import Condition, Offer, SearchQuery, ShopId
 from .base import ShopAdapter
 
 DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
 
 _TITLE_PREFIX = "More information about "
 _FOIL_RE = re.compile(r"\s*\(foil\)\s*$", re.IGNORECASE)
@@ -67,7 +62,6 @@ class BazaarGamesAdapter(ShopAdapter):
         async with host_slot(self._host):
             response = await client.get(
                 self._search_url(query),
-                headers={"User-Agent": BROWSER_USER_AGENT},
             )
         response.raise_for_status()
         offers = self._parse(response.text, query, eur_to_czk)
@@ -185,7 +179,6 @@ class BazaarGamesAdapter(ShopAdapter):
                 async with host_slot(self._host):
                     response = await client.get(
                         offer.url,
-                        headers={"User-Agent": BROWSER_USER_AGENT},
                         follow_redirects=False,  # a redirect must not lead off the shop
                     )
                 response.raise_for_status()

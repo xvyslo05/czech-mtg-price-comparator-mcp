@@ -12,8 +12,6 @@ NEW_SHOPS = {
     "axionnow",
     "mtgspot",
     "magiccorporation",
-    "bazaarofmagic",
-    "spellenwinkel",
     "traderonline",
     "magicstore",
     "arcanainn",

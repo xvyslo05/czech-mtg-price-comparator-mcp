@@ -75,6 +75,12 @@ def build_default_adapters() -> list[ShopAdapter]:
     # the line back): MagicMadhouseAdapter() - Cloudflare blocks the client's
     # TLS fingerprint, every search errors; JkEntertainmentAdapter() - the shop
     # dropped MTG singles.
+    # Disabled by default since 2026-12-11 (adapters kept, same way):
+    # - BazaarGamesAdapter() for bazaarofmagic - with the honest User-Agent the
+    #   first request is 200 and every next one 429 (Cloudflare rate-limits
+    #   non-browser agents); we ask the shop to allow us.
+    # - BazaarGamesAdapter() for spellenwinkel - the shop has no Magic singles
+    #   catalog, it always returns 0 offers (same 429 finding as above).
     candidates: list[ShopAdapter] = [
         TolarieAdapter(),
         NajadaAdapter(),
@@ -92,14 +98,6 @@ def build_default_adapters() -> list[ShopAdapter]:
         FaraosAdapter(),
         ManaleakAdapter(),
         PlayinAdapter(),
-        BazaarGamesAdapter(
-            shop_id="bazaarofmagic",
-            base_url="https://www.bazaarofmagic.eu",
-        ),
-        BazaarGamesAdapter(
-            shop_id="spellenwinkel",
-            base_url="https://www.spellenwinkel.nl",
-        ),
     ]
     creds = MkmCredentials.from_env()
     if creds is not None:

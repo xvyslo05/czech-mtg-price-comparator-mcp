@@ -19,12 +19,11 @@ from cz_mtg_compare.server import (
 )
 from cz_mtg_compare.service import default_service, require_capability
 
+# Only shops in the default adapter set (paused ones are not registered).
 NEW_READ_ONLY_SHOPS = [
     "axionnow",
     "mtgspot",
     "magiccorporation",
-    "bazaarofmagic",
-    "spellenwinkel",
     "traderonline",
     "magicstore",
     "arcanainn",

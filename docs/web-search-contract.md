@@ -69,12 +69,19 @@ exception detail, credentials, tracebacks, or upstream URLs.
   edition is treated as omitted. Over-long `name` or `edition` is rejected
   with 422 by the HTTP layer before any shop request.
 - Unknown shop ids in `shops` are rejected with 422; clients should only send
-  ids from the catalog.
+  ids from the catalog. A known id whose adapter is not enabled (for example
+  from an old shared link) is accepted and ignored: when no enabled shop is
+  left the compare status is `no_shops`.
 
 ## Static shop catalog
 
 `GET /v1/shops/catalog` returns one entry per supported shop id with
-`shop`, `label`, ISO `country`, ISO `currency`, `home_url`, and `enabled`.
+`shop`, `label`, ISO `country`, ISO `currency`, `home_url`, `enabled`, and `notice`.
+`notice` is `"long_term_unavailable"` for a shop that is paused for a long time
+(currently `bazaarofmagic`) while it is not enabled, otherwise
+`null`; an operator who enables the shop gets `null`. Clients may show such a
+shop greyed out instead of hiding it. Disabled shops without a notice (for
+example `spellenwinkel`, which has no Magic singles) can be hidden.
 Shops added in code before their catalog metadata appear with `label` set to
 the shop id, `country` `EU`, `currency` `EUR` and an empty `home_url`;
 clients must tolerate unknown ISO country codes.

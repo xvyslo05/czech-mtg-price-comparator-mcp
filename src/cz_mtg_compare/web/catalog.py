@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 from ..models import ALL_SHOPS, ShopId
@@ -14,7 +16,15 @@ class ShopCatalogEntry(BaseModel):
     currency: str
     home_url: str
     enabled: bool
+    notice: Literal["long_term_unavailable"] | None = None
 
+
+# Shops that are paused for a long time (not just a failing request). The web
+# shows them greyed out with a tooltip instead of hiding them, so people know
+# why a familiar shop is missing. An operator who enables one gets no notice.
+# spellenwinkel is deliberately absent: it has no Magic singles at all, so the
+# web hides it like any other disabled shop.
+LONG_TERM_UNAVAILABLE: frozenset[ShopId] = frozenset({"bazaarofmagic"})
 
 # Metadata is intentionally static. Runtime health belongs to per-request
 # search results and is not inferred from this catalog.
@@ -83,6 +93,11 @@ def shop_catalog(enabled_shop_ids: list[ShopId] | set[ShopId]) -> list[ShopCatal
                 currency=currency,
                 home_url=home_url,
                 enabled=shop in enabled,
+                notice=(
+                    "long_term_unavailable"
+                    if shop in LONG_TERM_UNAVAILABLE and shop not in enabled
+                    else None
+                ),
             )
         )
     return entries

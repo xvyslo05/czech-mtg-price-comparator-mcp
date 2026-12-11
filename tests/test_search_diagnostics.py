@@ -108,3 +108,24 @@ def test_query_text_is_trimmed_and_bounded():
         SearchQuery(name="   ")
     with pytest.raises(ValueError):
         SearchQuery(name="x" * 121)
+
+
+def test_shop_catalog_notice_only_for_paused_shops_that_are_not_enabled():
+    entries = {entry.shop: entry for entry in shop_catalog(["tolarie"])}
+    assert entries["bazaarofmagic"].notice == "long_term_unavailable"
+    # magicstore is back (rewritten for the shop's new site): no notice.
+    assert entries["magicstore"].notice is None
+    # spellenwinkel has no Magic singles at all: hidden by the web, no notice.
+    assert entries["spellenwinkel"].notice is None
+    assert entries["tolarie"].notice is None
+    # Disabled for other reasons (not in the notice set): no notice.
+    assert entries["magicmadhouse"].notice is None
+
+
+def test_shop_catalog_no_notice_when_operator_enables_the_shop():
+    entries = {
+        entry.shop: entry for entry in shop_catalog(["magicstore", "bazaarofmagic"])
+    }
+    assert entries["magicstore"].enabled is True
+    assert entries["magicstore"].notice is None
+    assert entries["bazaarofmagic"].notice is None

@@ -5,10 +5,10 @@ import pytest
 import respx
 
 from cz_mtg_compare.adapters.magicmadhouse import (
-    BROWSER_USER_AGENT,
     DEFAULT_GBP_TO_CZK,
     MagicMadhouseAdapter,
 )
+from cz_mtg_compare.http_client import USER_AGENT
 from cz_mtg_compare.models import Condition, SearchQuery
 
 
@@ -159,18 +159,18 @@ async def test_enriched_search_uses_browser_headers_and_falls_back(
     )
     foil_url = f"{nonfoil_url}-foil"
 
-    def assert_browser_get(request: httpx.Request) -> httpx.Response:
-        assert request.headers["user-agent"] == BROWSER_USER_AGENT
+    def assert_search_get(request: httpx.Request) -> httpx.Response:
+        assert request.headers["user-agent"] == USER_AGENT
         return httpx.Response(200, text=search_html)
 
     def assert_variant_post(request: httpx.Request) -> httpx.Response:
         assert request.headers["x-requested-with"] == "XMLHttpRequest"
-        assert request.headers["user-agent"] == BROWSER_USER_AGENT
+        assert request.headers["user-agent"] == USER_AGENT
         return httpx.Response(200, text=attributes_json)
 
     async with respx.mock(assert_all_called=True) as mock:
         mock.get(adapter._search_url(query)).mock(  # noqa: SLF001
-            side_effect=assert_browser_get
+            side_effect=assert_search_get
         )
         mock.get(nonfoil_url).mock(
             return_value=httpx.Response(200, text=product_html)

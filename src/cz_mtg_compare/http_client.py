@@ -80,6 +80,8 @@ def _load_host_intervals() -> dict[str, float]:
         "shop.threeforonetrading.com": 0.5,
         "gateway.mtgspot.pl": 0.25,
         "untap.cz": 0.25,
+        # ~1 MB search pages: keep the request rate low.
+        "magicstore.it": 0.5,
     }
     return {**defaults, **_parse_host_intervals(os.environ.get(HOST_MIN_INTERVAL_ENV, ""))}
 

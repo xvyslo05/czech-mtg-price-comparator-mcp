@@ -1,6 +1,6 @@
 # cz-mtg-compare-mcp
 
-A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and twelve additional European shop ids (18 enabled by default), plus one opt-in id (Cardmarket) and two ids disabled by default (Magic Madhouse and JK Entertainment; 21 shop ids total). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
+A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and fourteen other European shop ids, plus the opt-in Cardmarket (21 shop ids total). 16 are enabled by default; four are disabled by default (Magic Madhouse, JK Entertainment, Bazaar of Magic and Spellenwinkel). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
 
 ```
 You:    Find me the cheapest in-stock Lightning Bolt across the Czech shops.
@@ -39,7 +39,7 @@ Claude: (calls search_card)
 
 This is an MCP server. MCP is the protocol Claude Desktop (and other clients) use to call external tools. Once configured, Claude can:
 
-- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, the Netherlands, Italy, Romania, Austria, and Denmark.
+- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, Italy, Romania, Austria, and Denmark.
 - **Optimize a Commander/Standard/Modern decklist** — paste the list in chat, get back either the cheapest cross-shop split (default) or a plan that consolidates into the fewest distinct shops (`strategy="fewest_shops"`, within a 10% price tolerance), plus each shop's solo total.
 - **Resolve card names** through Scryfall (canonical name, set/collector#, oracle text, multilingual printed names).
 - **Fall back to Cardmarket** for European pricing when CZ shops don't carry a card (optional, requires API credentials).
@@ -63,11 +63,11 @@ It does **not** place orders or send notifications — cart contents must still 
 | `mtgspot.pl`         | JSON API (`gateway.mtgspot.pl`)        | name, edition, condition, language, foil, stock count, price (PLN→CZK) |
 | `boutique.magiccorporation.com` | HTML scrape (Laravel variant forms) | name, edition, NM condition, language (VO/VF), foil, stock count, price (EUR→CZK) |
 | `jk-entertainment.de` | HTML scrape (Shopware GA4 dataLayer + aligned product DOM) — **disabled by default** (shop dropped MTG singles) | name, edition, condition, language, foil, stock count, price (EUR→CZK); default variant per listing |
-| `bazaarofmagic.eu`   | HTML scrape (Bazaar Games singles tiles) + optional JSON-LD detail | name, edition, NM condition, foil, binary stock, price (EUR→CZK) |
-| `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; currently no MTG singles catalog, so searches legitimately return no offers |
+| `bazaarofmagic.eu`   | HTML scrape (Bazaar Games singles tiles) + optional JSON-LD detail | name, edition, NM condition, foil, binary stock, price (EUR→CZK). **Disabled by default** since 2026-12-11 (Cloudflare answers 429 to our honest `User-Agent` after the first request) |
+| `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; no MTG singles catalog, so searches legitimately return no offers. **Disabled by default** since 2026-12-11 (same 429 finding) |
 | `trader-online.de`   | HTML scrape (OXID single-card tiles)    | name, edition, set code, NM-default condition, language, foil, binary stock, price (EUR→CZK); buylist rows excluded |
 | `magicmadhouse.co.uk` | BigCommerce BODL JSON island + optional variant enrichment — **disabled by default** (Cloudflare blocks the client's TLS fingerprint, every search errors) | name, edition, set code, condition when enriched, language, foil, stock, price (GBP→CZK). See [Limitations](#limitations) |
-| `magicstore.it`      | HTML scrape (custom-PHP result rows)    | Italian name and edition, NM-default condition, foil, stock count, price (EUR→CZK) |
+| `magicstore.it`      | WooCommerce: HTML site search (matches the English name) + Store API variations | English and Italian name, edition, condition, language, foil, stock count, price (EUR→CZK); rewritten 2026-12-11 for the shop's new site |
 | `arcanainn.ro`       | Shopify JSON (`suggest.json`)          | name, edition, foil, binary stock, price (RON→CZK); NM assumed |
 | `shop.threeforonetrading.com` | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, condition, foil, boolean stock, price (EUR→CZK); the shop rate-limits product fetches (HTTP 429) |
 | `faraos.dk`          | JSON API (`shopws.faraos.dk`)          | name, edition, condition, foil, stock, price (DKK→CZK) |
@@ -512,7 +512,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT` | How much extra (in %) the `fewest_shops` strategy may pay vs. the cheapest-split total in exchange for consolidating into fewer shops. Integer percent; invalid / non-positive values are ignored | `10` |
 | `CZ_MTG_SHOP_FAILURE_THRESHOLD` | Consecutive shop-fault searches (transport errors, HTTP 5xx/429) after which a shop's circuit breaker opens and the shop is skipped. Positive integer; an invalid value fails startup | `3` |
 | `CZ_MTG_SHOP_COOLDOWN_S` | Seconds an open shop stays skipped before one trial request probes it again. Positive number; an invalid value fails startup | `900` |
-| `CZ_MTG_HOST_MIN_INTERVAL` | Minimum seconds between two request starts per shop host, as `host=seconds,host=seconds` (e.g. `axionnow.com=1,untap.cz=0`); a leading `www.` is ignored and `0` turns pacing off for a host. Overrides the defaults: `0.5` s for `axionnow.com` and `shop.threeforonetrading.com`, `0.25` s for `gateway.mtgspot.pl` and `untap.cz`, none elsewhere. An invalid value fails startup | see description |
+| `CZ_MTG_HOST_MIN_INTERVAL` | Minimum seconds between two request starts per shop host, as `host=seconds,host=seconds` (e.g. `axionnow.com=1,untap.cz=0`); a leading `www.` is ignored and `0` turns pacing off for a host. Overrides the defaults: `0.5` s for `axionnow.com`, `shop.threeforonetrading.com` and `magicstore.it`, `0.25` s for `gateway.mtgspot.pl` and `untap.cz`, none elsewhere. An invalid value fails startup | see description |
 | `CZ_MTG_NAJADA_USER` / `CZ_MTG_NAJADA_PASS`         | Najada (`wizardshop.cz`) account credentials for login + cart. Literal or `op://...` 1Password reference. See [Account features](#optional-account-features-login--cart) | unset (login disabled for najada) |
 | `CZ_MTG_BLACKLOTUS_USER` / `CZ_MTG_BLACKLOTUS_PASS` | Blacklotus account credentials for login + cart | unset (login disabled for blacklotus) |
 | `CZ_MTG_UNTAP_USER` / `CZ_MTG_UNTAP_PASS`           | Untap (Prestashop) account credentials for login + cart | unset (login disabled for untap) |
@@ -520,7 +520,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_CERNYRYTIR_USER` / `CZ_MTG_CERNYRYTIR_PASS` | Černý rytíř account credentials. Currently unused: login/cart is disabled for cernyrytir | unset |
 | `CZ_MTG_RISHADA_USER` / `CZ_MTG_RISHADA_PASS`       | Rishada account credentials for login + cart | unset (login disabled for rishada) |
 | `CZ_MTG_DATABASE_URL`         | SQLAlchemy URL for the web app's database. Production runs SQLite on one VPS, e.g. `sqlite+aiosqlite:////var/lib/cardtutor/app.db` (WAL mode, 5 s busy timeout and `synchronous=NORMAL` are set on connect). Postgres (`postgresql+asyncpg://user:pass@host/dbname`) stays supported but is unverified. The MCP server doesn't use this. **Required in production** (see the startup guard below) | `sqlite+aiosqlite:///:memory:` (dev / tests only) |
-| `CZ_MTG_CONTACT`              | URL or e-mail put into the default `User-Agent` (`CardTutor/<version> (+<contact>)`) sent to shops and Scryfall (four adapters, `traderonline`, `magicmadhouse`, `bazaargames` and `magicstore`, send a browser `User-Agent` instead). A value with control characters is ignored | project homepage from `pyproject.toml` |
+| `CZ_MTG_CONTACT`              | URL or e-mail put into the default `User-Agent` (`CardTutor/<version> (+<contact>)`) sent to every shop and Scryfall (no adapter pretends to be a browser). A value with control characters is ignored | project homepage from `pyproject.toml` |
 | `CZ_MTG_DATABASE_ECHO`        | Log all SQL emitted by the web app's engine (debug) | `false` |
 | `CZ_MTG_SESSION_COOKIE_NAME`  | Cookie name carrying the opaque session id (the database stores only its SHA-256; existing session ids are rehashed by migration `0009`, and with the switch to `__Host-` names on Secure cookies users sign in once more). An explicit value always wins | `__Host-cz_session` with Secure cookies and no `CZ_MTG_COOKIE_DOMAIN`, else `cz_session` |
 | `CZ_MTG_CSRF_COOKIE_NAME`     | Cookie name carrying the CSRF token (readable by JS by design). An explicit value always wins | `__Host-cz_csrf` with Secure cookies and no `CZ_MTG_COOKIE_DOMAIN`, else `cz_csrf` |
@@ -896,12 +896,13 @@ Caveats:
 - **Trader-Online is results-page-only.** Condition is absent from tiles and defaults to NM; stock is binary. The mixed search also contains `/card-purchase/` buylist prices, which the adapter explicitly rejects before parsing offers.
 - **Shop health as of 2026-11-26** (see `docs/adapter-plans/adapter-health-audit-2026-11-26.md`):
   - **Magic Madhouse is blocked by a Cloudflare challenge keyed on the client's TLS fingerprint.** The adapter returns an error and no bypass is implemented (`docs/adapter-plans/uk-magic-madhouse.md` §14). The aggregator isolates the failure and `list_shops` surfaces it; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `MagicMadhouseAdapter()` back to `build_default_adapters`), so `list_shops` shows it as disabled.
+  - **Paused since 2026-12-11 (adapters kept; re-enable by adding them back to `build_default_adapters`):** Bazaar of Magic and Spellenwinkel answer the first request with 200 and every next one with 429, because Cloudflare rate-limits non-browser agents and we always send the honest `User-Agent`. The web shows Bazaar of Magic greyed out as long-term unavailable (`notice` in `GET /v1/shops/catalog`). Magic Madhouse is unchanged (still off; it answers 403 whatever the `User-Agent`).
   - **JK Entertainment appears to have dropped MTG singles** and currently returns no results; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `JkEntertainmentAdapter()` back to `build_default_adapters`).
   - **Axion Now and Three for One Trading sometimes answer product fetches with HTTP 429.** Partial results are returned; when every fetch fails the shop is reported as an error.
   - **tolarie** parser updated for the shop's new markup; **untap** now follows result pagination (up to 6 pages, so common cards can cost up to 6 requests).
   - **Not added because of anti-bot walls:** Chaos Cards (UK) and Outpost (BE) — see `docs/adapter-plans/uk-chaos-cards.md` and `be-outpost.md`; wider survey in `docs/adapter-plans/europe-gap-survey-2026-11-wave2.md`.
 - **Magic Madhouse defaults to BODL “from” prices** (when reachable). The one-request default reports `condition=?` and usually binary-like stock derived from the listing/dispatch text. Construct the adapter with `enrich_variants=True` to resolve exact per-condition price and stock for at most five name-matched option products; failures gracefully retain the BODL offer. Cross-game search crowding can still make ambiguous names incomplete.
-- **Magic Store returns Italian-localized names and fuzzy server matches.** The adapter intentionally skips the English client-side name filter, so raw comparison can include fuzzy results and English decklist matching remains weak. Edition filters match the Italian storefront label, all offers default to NM, and only the single server-returned page is parsed (the captured single-card pages contained 30–78 rows).
+- **Magic Store (rewritten 2026-12-11 for the shop's WooCommerce site).** Singles carry an Italian title; the adapter matches the English name the site shows in each result row against Scryfall's English and printed names, then reads price, stock, condition, language and foil of every variation from the WooCommerce Store API (one request for all matched printings). Older sets carry Italian set names, so edition filters must match the shop's label. Altered and signed variations are skipped. A search costs 2 requests (up to 3 result pages and 3 variation pages).
 - **Account features cover five of twenty-one shop ids, with four of them fully cartable.** Full login + cart: `najada` (Djoser/DRF API), `blacklotus` (Shoptet), `tolarie` (Django + jQuery `getJSON` per-product URLs), `rishada` (custom-PHP form POST — `act=20005` against `/`). Login only: `untap` — cart works against Prestashop but doesn't persist between logins (see Known limitations). **Černý rytíř login/cart is disabled** (`supports_login = supports_cart = False`): the new site authenticates through Keycloak (browser PKCE flow), which is not ported. The remaining European shop ids and Cardmarket are read-only.
 - **No automated checkout.** The cart tools stop at "items are in the cart" — finalizing the order, shipping, and payment still happen manually on the shop's website. This is intentional.
 
@@ -1026,7 +1027,7 @@ src/cz_mtg_compare/
     bazaargames.py     (shared Bazaar of Magic / Spellenwinkel HTML adapter)
     traderonline.py    (OXID HTML tiles; buylist rows excluded)
     magicmadhouse.py   (BigCommerce BODL JSON + optional variant enrichment)
-    magicstore.py      (custom-PHP rows; Italian-localized names)
+    magicstore.py      (WooCommerce search page + Store API variations)
     arcanainn.py       (Shopify suggest JSON; RON)
     threeforone.py     (Shopify suggest + product .js; rate-limited)
     faraos.py          (Danish JSON API; DKK)
