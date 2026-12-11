@@ -7,7 +7,7 @@ and ID-token validation against Google's JWKS.
 This module deliberately doesn't reach into ``app.state`` or pull session
 helpers — it's the boundary between our app and Google. The app glue
 lives in ``web/app.py`` where it can compose this with sessions, users,
-and oauth_identities.
+and oauth_identities (``has_provider_identity`` is the one DB helper here).
 """
 
 from __future__ import annotations
@@ -25,6 +25,10 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from joserfc.jwt import JWTClaimsRegistry
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db.models import OAuthIdentity
 
 from .oauth_config import GoogleOAuthSettings
 
@@ -89,10 +93,13 @@ class AuthlibGoogleOAuthClient:
         self._clock = clock
         self._jwks: KeySet | None = None
         self._jwks_fetched_at = 0.0
-        # ``aud`` must equal our client_id; ``iss`` must come from Google.
-        # Expiry / not-before checks happen inside ``validate`` based on
-        # standard registered claims.
+        # ``aud`` must equal our client_id; ``iss`` must come from Google;
+        # ``exp`` and ``iat`` must be present (an absent claim is not checked
+        # by joserfc unless it is essential). Expiry / not-before values are
+        # validated by the registry with its default leeway of 0 seconds.
         self._claims_registry = JWTClaimsRegistry(
+            exp={"essential": True},
+            iat={"essential": True},
             aud={"essential": True, "value": settings.client_id},
             iss={"essential": True, "values": list(GOOGLE_ISSUERS)},
         )
@@ -162,6 +169,18 @@ class AuthlibGoogleOAuthClient:
             raise OAuthExchangeError("id_token validation failed") from exc
 
         return dict(token.claims)
+
+
+async def has_provider_identity(db: AsyncSession, user_id: str, provider: str) -> bool:
+    """True when the user already holds an identity of ``provider``. A user has
+    at most one per provider (``uq_oauth_identities_provider_user``), so a
+    sign-in with a different subject must be refused, not linked."""
+    row = await db.execute(
+        select(OAuthIdentity.id).where(
+            OAuthIdentity.user_id == user_id, OAuthIdentity.provider == provider
+        )
+    )
+    return row.first() is not None
 
 
 def _token_kid(id_token: str) -> str | None:

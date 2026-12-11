@@ -92,8 +92,9 @@ class BillingProvider(Protocol):
 
 
 class DevBillingProvider:
-    """In-memory fake for local development. ``create_app`` refuses to build
-    it unless ``CZ_MTG_PUBLIC_BASE_URL`` is a loopback host."""
+    """In-memory fake for local development. The refusal outside a loopback
+    ``CZ_MTG_PUBLIC_BASE_URL`` lives in ``billing.provider_from_env``; a provider
+    injected into ``create_app`` is not checked."""
 
     name = "dev"
 
