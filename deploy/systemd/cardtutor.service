@@ -1,0 +1,91 @@
+# Card Tutor backend (FastAPI behind Caddy). Installed to
+# /etc/systemd/system/cardtutor.service by deploy/provision.sh and refreshed by
+# deploy/bin/remote-install.sh on every deploy.
+#
+# EXACTLY ONE PROCESS. Never raise the number of uvicorn workers, never start a
+# second instance and never put a second copy behind the proxy: the rate
+# limiter, the shop circuit breaker, the result cache, the e-mail and signup
+# caps and the daily maintenance loop live in the memory of this one process.
+# More workers or instances multiply every limit, split the circuit breaker
+# state and run the maintenance several times. This unit starts one
+# `cz-mtg-compare-web` (one uvicorn, no --workers) and nothing here may change that.
+
+[Unit]
+Description=Card Tutor backend (single uvicorn process on 127.0.0.1:8080)
+Documentation=file:///opt/cardtutor/current/docs/production.md
+After=network-online.target
+Wants=network-online.target
+# Give up after 5 failed starts in 5 minutes instead of looping forever
+# (a failed start is almost always a configuration error the guard names in
+# the journal). Reset with: systemctl reset-failed cardtutor
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cardtutor
+Group=cardtutor
+# Secrets and configuration; root:cardtutor 0640. systemd reads this file as
+# root before it drops privileges. No "export", no trailing comments on a
+# value line, no $ expansion.
+EnvironmentFile=/etc/cardtutor/cardtutor.env
+# alembic.ini (script_location = migrations) is relative to the working
+# directory; every release carries its own copy of migrations/.
+WorkingDirectory=/opt/cardtutor/current
+# Migrate before every start, with the release venv and the same environment.
+# The service does not start when this fails. Migrations are NOT rolled back
+# when a deploy is rolled back (see docs/production.md).
+ExecStartPre=/opt/cardtutor/current/.venv/bin/alembic upgrade head
+ExecStart=/opt/cardtutor/current/.venv/bin/cz-mtg-compare-web --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=5
+# Allow in-flight searches and the NDJSON stream to finish on stop/restart.
+TimeoutStopSec=30
+LimitNOFILE=8192
+SyslogIdentifier=cardtutor
+# Owner-only files for everything the service creates (database, caches).
+UMask=0027
+
+# Sandboxing. The service only needs: read the release and the env file, write
+# the database directory and the caches, open TCP sockets (shops, Scryfall,
+# CNB, SMTP) and listen on 127.0.0.1:8080.
+NoNewPrivileges=true
+# Whole file system read-only except the ReadWritePaths below.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cardtutor /var/cache/cardtutor
+# No access to /home, /root and /run/user.
+ProtectHome=true
+# Private /tmp and /var/tmp (SQLite temp files, Python tempfile).
+PrivateTmp=true
+# No device nodes except /dev/null, /dev/zero, /dev/urandom and friends.
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# Other users' processes are invisible in /proc.
+ProtectProc=invisible
+# The app needs no capabilities (port 8080 is unprivileged): drop all of them.
+CapabilityBoundingSet=
+AmbientCapabilities=
+# IPv4/IPv6 for the network, AF_UNIX for logging to journald. No netlink, packet etc.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+# Only system calls of normal services (no mount, reboot, module loading...).
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is deliberately NOT set. CPython itself tolerates it,
+# but the native wheels in requirements.lock (cffi-based argon2-cffi-bindings
+# and cryptography, pydantic-core, uvloop, ...) were not tested with it, and a
+# library that maps writable+executable memory (libffi closures, JIT) would
+# crash only at runtime, for example on the first login. Enable it only after
+# running the full test suite and a login/signup round trip under it.
+
+[Install]
+WantedBy=multi-user.target
