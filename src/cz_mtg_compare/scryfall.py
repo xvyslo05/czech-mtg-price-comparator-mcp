@@ -74,6 +74,8 @@ def prune_cache(cache_dir: Path | None = None) -> int:
     removed = 0
     try:
         entries = list(directory.iterdir())
+    except FileNotFoundError:  # nothing cached yet
+        return 0
     except OSError as e:
         log.warning("scryfall cache prune skipped: %r", e)
         return 0

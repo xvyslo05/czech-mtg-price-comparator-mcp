@@ -173,7 +173,7 @@ Status code summary across the API:
 ## Public and meta routes
 
 ### `GET /v1/health`
-`200 {"status": "ok"}`. Unlimited, no cache header. Use it as the liveness probe.
+Runs `SELECT 1` through `app.state.session_factory` inside `asyncio.timeout(HEALTH_DB_TIMEOUT_S)` (2.0 s). `200 {"status": "ok"}` on success; any failure or timeout gives `503 {"status": "unavailable"}` with no error detail (the exception type is logged as `health check failed: <Type>`). A missing session factory (an app whose lifespan has not run, e.g. a `TestClient` used without `with`) is a failure too, so tests that expect 200 enter the client as a context manager. Unlimited, no auth, no cache header. Use it as the liveness and database probe; the deploy scripts (`deploy/bin/remote-install.sh`, `restore.sh`) call it with `curl -f`, so a 503 counts as not healthy and triggers their retry and rollback, exactly like a refused connection.
 
 ### `GET /v1/config`
 Public feature flags, never secrets (`app.py` `public_config`):

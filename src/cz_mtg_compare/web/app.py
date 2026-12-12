@@ -134,6 +134,8 @@ log = logging.getLogger(__name__)
 # clean 422 before reaching the service layer.
 AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
+# /v1/health gives the database this long to answer ``SELECT 1``.
+HEALTH_DB_TIMEOUT_S = 2.0
 # Whole name check (batched lookups plus per-name fallbacks).
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
@@ -359,8 +361,17 @@ def create_app(
         )
 
     @app.get("/v1/health", tags=["meta"])
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> JSONResponse:
+        """Liveness plus a database round trip, so uptime monitoring sees a
+        broken database. The body never carries error detail."""
+        try:
+            async with asyncio.timeout(HEALTH_DB_TIMEOUT_S):
+                async with app.state.session_factory() as db:
+                    await db.execute(text("SELECT 1"))
+        except Exception as exc:  # noqa: BLE001 - any failure means unavailable
+            log.warning("health check failed: %s", type(exc).__name__)
+            return JSONResponse(status_code=503, content={"status": "unavailable"})
+        return JSONResponse(content={"status": "ok"})
 
     @app.get("/v1/config", tags=["meta"])
     def public_config() -> dict[str, Any]:

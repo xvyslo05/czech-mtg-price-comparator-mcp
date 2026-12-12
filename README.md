@@ -746,7 +746,7 @@ Available endpoints (v1):
 
 | Method | Path                       | Notes                                                          |
 |--------|----------------------------|----------------------------------------------------------------|
-| GET    | `/v1/health`               | Liveness probe                                                 |
+| GET    | `/v1/health`               | Liveness and database probe (`503` when the database is down)  |
 | GET    | `/v1/shops`                | Configured shops + last-call status (mirrors `list_shops`)     |
 | GET    | `/v1/shops/catalog`        | Static catalog: label, country, currency, home URL, enabled, `notice` (`long_term_unavailable` for a paused shop) |
 | GET    | `/v1/config`               | Feature availability (`beta`, `auth`, `feedback`, `billing`, `search`), never secrets |

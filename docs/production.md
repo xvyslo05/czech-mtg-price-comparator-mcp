@@ -522,8 +522,9 @@ The server does not alert you by itself; set up these three things before launch
 
 1. **External uptime check** of `https://cardtutor.example/v1/health`, every
    1 to 5 minutes, alerting by e-mail or phone (UptimeRobot, Better Stack or
-   similar). `/v1/health` is a liveness probe: it answers while the process is
-   up and does not touch the database. Add a second check on
+   similar). `/v1/health` answers `200` only when the process is up and the database
+   answers a `SELECT 1` within 2 seconds; otherwise `503`, so a broken database
+   raises the alert. Add a second check on
    `https://cardtutor.example/` (expect `200` and a word from the page) so a
    broken web release or Caddy outage is also caught. Because the check comes
    from outside, it also catches an expired certificate or a closed port.

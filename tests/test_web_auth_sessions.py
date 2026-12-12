@@ -182,8 +182,8 @@ def test_unknown_session_cookie_is_ignored(client, app_and_url):
 
 
 def test_safe_method_does_not_require_csrf(client):
-    """GETs must work without any CSRF token. Health is a simple proof."""
-    r = client.get("/v1/health")
+    """GETs must work without any CSRF token. /v1/config is a simple proof."""
+    r = client.get("/v1/config")
     assert r.status_code == 200
 
 
