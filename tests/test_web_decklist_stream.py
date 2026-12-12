@@ -220,8 +220,9 @@ async def test_quota_exceeded_race_at_charge_step_emits_error_event(tmp_path):
         async def racing(*args, **kwargs):
             result = await original(*args, **kwargs)
             # Another request uses up the budget while this one is running.
-            from cz_mtg_compare.db.models import SearchUsage as Row
             import sqlalchemy
+
+            from cz_mtg_compare.db.models import SearchUsage as Row
 
             with env.engine.begin() as conn:
                 conn.execute(sqlalchemy.insert(Row.__table__).values(

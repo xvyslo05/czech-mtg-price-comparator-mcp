@@ -24,7 +24,7 @@ def test_parse_search_cards(load_fixture):
 
 def test_pick_cards_exact_first(load_fixture):
     cards = PlayinAdapter.parse_search(load_fixture("playin_search_lightning_bolt.txt"))
-    picked = PlayinAdapter._pick_cards(cards, QUERY)  # noqa: SLF001
+    picked = PlayinAdapter._pick_cards(cards, QUERY)
     assert picked[0]["_id"] == 2337
     assert all("lightning bolt" in c["englishName"].lower() for c in picked)
 
@@ -105,4 +105,4 @@ async def test_action_id_rediscovered(load_fixture, adapter: PlayinAdapter):
             )
         )
         offers = await adapter.search(QUERY)
-    assert offers and adapter._action_id == new_id  # noqa: SLF001
+    assert offers and adapter._action_id == new_id

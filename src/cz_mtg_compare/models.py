@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Literal
 
@@ -55,7 +55,7 @@ ALL_SHOPS: tuple[ShopId, ...] = (
 )
 
 
-class Condition(str, Enum):
+class Condition(str, Enum):  # noqa: UP042 - keep (str, Enum): StrEnum changes str() and format() output
     NM = "NM"
     EX = "EX"
     GD = "GD"
@@ -114,7 +114,7 @@ class Offer(BaseModel):
     # Opaque per-shop identifier used by account features (add_to_cart, watchlist).
     # Populated by adapters that capture it during search; remains None otherwise.
     shop_ref: str | None = None
-    fetched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("price_czk")
     @classmethod

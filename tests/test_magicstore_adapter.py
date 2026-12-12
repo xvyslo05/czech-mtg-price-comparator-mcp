@@ -90,9 +90,9 @@ def adapter(tmp_path, mock) -> MagicStoreAdapter:
 
 
 async def _rows(adapter, fixture: str, name: str):
-    names, _ = await adapter._known_names(SearchQuery(name=name))  # noqa: SLF001
-    rows, has_next = adapter._parse_rows(_fixture(fixture))  # noqa: SLF001
-    return [r for r in rows if adapter._row_matches(r, names)], has_next  # noqa: SLF001
+    names, _ = await adapter._known_names(SearchQuery(name=name))
+    rows, has_next = adapter._parse_rows(_fixture(fixture))
+    return [r for r in rows if adapter._row_matches(r, names)], has_next
 
 
 # --- row parsing -----------------------------------------------------------
@@ -147,7 +147,7 @@ async def test_counterspell_matches_through_english_name(adapter, mock):
 
 
 def test_non_single_rows_and_pagination(adapter):
-    rows, has_next = adapter._parse_rows(  # noqa: SLF001
+    rows, has_next = adapter._parse_rows(
         _fixture("search_forest_page1_first6rows.html")
     )
 
@@ -166,11 +166,11 @@ async def test_italian_title_matches_when_english_name_missing(
         "",
         _fixture("search_sol_ring.html"),
     )
-    rows, _ = adapter._parse_rows(html)  # noqa: SLF001
+    rows, _ = adapter._parse_rows(html)
     assert all(r.english_name is None for r in rows if r.title == "Anello Solare")
 
-    names, _ = await adapter._known_names(SearchQuery(name="Sol Ring"))  # noqa: SLF001
-    assert any(adapter._row_matches(r, names) for r in rows)  # noqa: SLF001
+    names, _ = await adapter._known_names(SearchQuery(name="Sol Ring"))
+    assert any(adapter._row_matches(r, names) for r in rows)
 
     # Scryfall unavailable: no Italian name known, the Italian rows go.
     offline = MagicStoreAdapter(
@@ -179,23 +179,23 @@ async def test_italian_title_matches_when_english_name_missing(
     mock.get(NAMED, params={"fuzzy": "Sol Ring"}).mock(
         return_value=httpx.Response(404, json={})
     )
-    names, _ = await offline._known_names(SearchQuery(name="Sol Ring"))  # noqa: SLF001
-    assert not any(offline._row_matches(r, names) for r in rows)  # noqa: SLF001
+    names, _ = await offline._known_names(SearchQuery(name="Sol Ring"))
+    assert not any(offline._row_matches(r, names) for r in rows)
 
 
 def test_search_urls(adapter):
     query = SearchQuery(name="Lightning Bolt")
-    assert adapter._search_url(query) == (  # noqa: SLF001
+    assert adapter._search_url(query) == (
         "https://www.magicstore.it/?s=Lightning+Bolt&post_type=product"
     )
-    assert adapter._search_url(query, 2) == (  # noqa: SLF001
+    assert adapter._search_url(query, 2) == (
         "https://www.magicstore.it/page/2/?s=Lightning+Bolt&post_type=product"
     )
-    assert adapter._variations_url([1, 2, 3]) == (  # noqa: SLF001
+    assert adapter._variations_url([1, 2, 3]) == (
         f"{API}?type=variation&parent=1,2,3&per_page=100"
     )
-    assert adapter._variations_url([1], 2).endswith("&page=2")  # noqa: SLF001
-    for url in (adapter._search_url(query), adapter._variations_url([1])):  # noqa: SLF001
+    assert adapter._variations_url([1], 2).endswith("&page=2")
+    for url in (adapter._search_url(query), adapter._variations_url([1])):
         assert "add-to-cart" not in url
         assert "_category" not in url and "min_price" not in url
 
@@ -367,11 +367,11 @@ async def test_follows_next_page_while_rows_match(adapter, mock):
 
 @pytest.mark.asyncio
 async def test_condition_language_and_stock_mapping(adapter, mock):
-    rows, _ = adapter._parse_rows(_fixture("search_sol_ring.html"))  # noqa: SLF001
+    rows, _ = adapter._parse_rows(_fixture("search_sol_ring.html"))
     printing = next(r for r in rows if r.product_id == 288896)
 
     def build(**kw):
-        return adapter._build_offers(  # noqa: SLF001
+        return adapter._build_offers(
             [printing],
             [_variation(**kw)],
             SearchQuery(name="Sol Ring", in_stock_only=False),
@@ -472,4 +472,4 @@ async def test_parse_contract_on_empty_and_garbage(adapter, mock):
 def test_invalid_shared_eur_env_falls_back(monkeypatch):
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "invalid")
     adapter = MagicStoreAdapter()
-    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]  # noqa: SLF001
+    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]

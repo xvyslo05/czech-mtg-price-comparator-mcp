@@ -28,24 +28,24 @@ import json
 import os
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from sqlalchemy import func, select  # noqa: E402
-from sqlalchemy.engine import URL, make_url  # noqa: E402
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
+from sqlalchemy import func, select
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from cz_mtg_compare.db.config import DATABASE_URL_ENV, DatabaseSettings  # noqa: E402
-from cz_mtg_compare.db.engine import (  # noqa: E402
+from cz_mtg_compare.db.config import DATABASE_URL_ENV, DatabaseSettings
+from cz_mtg_compare.db.engine import (
     create_engine_from_settings,
     session_factory_from_engine,
 )
-from cz_mtg_compare.web.startup_guard import is_in_memory_database  # noqa: E402
-from cz_mtg_compare.db.models import Feedback, OAuthIdentity, SearchUsage, User  # noqa: E402
+from cz_mtg_compare.db.models import Feedback, OAuthIdentity, SearchUsage, User
+from cz_mtg_compare.web.startup_guard import is_in_memory_database
 
 TOP_CARDS = 15
 GOOGLE_LINK_WINDOW = timedelta(minutes=1)
@@ -73,12 +73,12 @@ def quota_tz() -> ZoneInfo:
 
 def _local_day(value: datetime, tz: ZoneInfo) -> date:
     if value.tzinfo is None:  # SQLite drops the offset: stored values are UTC
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     return value.astimezone(tz).date()
 
 
 def _aware(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 @dataclass
@@ -105,7 +105,7 @@ async def collect_stats(
     first = today - timedelta(days=days - 1)
     day_list = [first + timedelta(days=i) for i in range(days)]
     buckets = {d: _Day() for d in day_list}
-    start_utc = datetime.combine(first, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc)
+    start_utc = datetime.combine(first, datetime.min.time(), tzinfo=tz).astimezone(UTC)
 
     users = (
         await session.execute(
@@ -270,7 +270,7 @@ async def _run(days: int, as_json: bool) -> None:
     engine = _engine_for(settings)
     try:
         async with session_factory_from_engine(engine)() as session:
-            stats = await collect_stats(session, datetime.now(timezone.utc), days)
+            stats = await collect_stats(session, datetime.now(UTC), days)
     finally:
         await engine.dispose()
     print(json.dumps(stats, indent=2, ensure_ascii=False) if as_json else render_text(stats))

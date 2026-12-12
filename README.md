@@ -926,6 +926,9 @@ pip install -e ".[dev]"
 # Fast deterministic tests (offline fixtures; no live shop requests)
 pytest
 
+# Lint (ruff, pinned in the dev extra); CI runs lint and tests on every pull request
+ruff check src scripts migrations tests
+
 # Live smoke tests against real shops + Scryfall (~40s, 10 tests)
 pytest -m live --override-ini="addopts="
 

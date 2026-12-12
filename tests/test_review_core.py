@@ -9,7 +9,8 @@ import httpx
 import pytest
 import respx
 
-from cz_mtg_compare import fx, service as service_mod
+from cz_mtg_compare import fx, scryfall
+from cz_mtg_compare import service as service_mod
 from cz_mtg_compare.adapters.base import ShopAdapter
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.filters import filter_playable
@@ -17,7 +18,6 @@ from cz_mtg_compare.http_client import is_same_site
 from cz_mtg_compare.models import Offer, SearchQuery
 from cz_mtg_compare.normalize import is_stock_lower_bound
 from cz_mtg_compare.scryfall import CardInfo, ScryfallClient
-from cz_mtg_compare import scryfall
 from cz_mtg_compare.service import CardCompareService
 
 from ._factories import FakeScryfall, StubAdapter, make_offer
@@ -140,8 +140,8 @@ async def test_alias_map_is_bounded(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(scryfall, "ALIAS_CACHE_MAX", 3)
     client = ScryfallClient(cache_dir=tmp_path)
     for i in range(10):
-        client._remember_alias(f"typo{i}", "Lightning Bolt")  # noqa: SLF001
-    assert len(client._aliases) <= 3  # noqa: SLF001
+        client._remember_alias(f"typo{i}", "Lightning Bolt")
+    assert len(client._aliases) <= 3
 
 
 async def test_printed_names_404_writes_no_file(tmp_path: Path):
@@ -172,7 +172,7 @@ async def test_unwritable_cache_dir_disables_disk_cache(tmp_path: Path, caplog):
 @pytest.mark.parametrize("content", ["[1, 2]", '"text"', "123", "null", "{not json", '{"name": 5}'])
 async def test_invalid_cache_file_is_a_miss(tmp_path: Path, content):
     client = ScryfallClient(cache_dir=tmp_path)
-    client._cache_path("exact", "Sol Ring").write_text(content, encoding="utf-8")  # noqa: SLF001
+    client._cache_path("exact", "Sol Ring").write_text(content, encoding="utf-8")
     with respx.mock() as mock:
         route = mock.get(NAMED).respond(200, json={"name": "Sol Ring"})
         assert (await client.resolve("Sol Ring", exact=True)).name == "Sol Ring"
@@ -235,7 +235,7 @@ async def test_failed_cnb_fetch_is_retried_after_an_hour(monkeypatch, load_fixtu
     assert await fx.rate_to_czk("EUR") == fx.STATIC_DEFAULTS["EUR"]
     assert client.calls == 1  # remembered for now
 
-    fx._memory_cached_at -= fx.FAILURE_RETRY_SECONDS + 1  # noqa: SLF001  the fake clock
+    fx._memory_cached_at -= fx.FAILURE_RETRY_SECONDS + 1
     assert await fx.rate_to_czk("EUR") == pytest.approx(24.185)
     assert client.calls == 2
 
@@ -304,9 +304,9 @@ def _card() -> CardInfo:
 async def test_name_targets_skip_scryfall_while_backing_off():
     fake = FakeScryfall()
     svc = CardCompareService(aggregator=Aggregator([]), scryfall=fake)
-    svc._scryfall_down_until = time.monotonic() + 60  # noqa: SLF001
+    svc._scryfall_down_until = time.monotonic() + 60
 
-    assert await svc._name_targets(_card()) == ["Lightning Bolt"]  # noqa: SLF001
+    assert await svc._name_targets(_card()) == ["Lightning Bolt"]
     assert fake.printed_calls == []
 
 
@@ -327,10 +327,10 @@ async def test_decklist_resolution_timeout_keeps_resolved_names(monkeypatch):
     monkeypatch.setattr(service_mod, "DECKLIST_RESOLVE_TIMEOUT_S", 0.2)
     svc = CardCompareService(aggregator=Aggregator([]), scryfall=_SlowScryfall())
 
-    resolved = await svc._resolve_decklist_names(["Lightning Bolt", "Unknown Card"])  # noqa: SLF001
+    resolved = await svc._resolve_decklist_names(["Lightning Bolt", "Unknown Card"])
 
     assert set(resolved) == {"lightning bolt"}
-    assert svc._scryfall_down_until > time.monotonic()  # noqa: SLF001  backoff started
+    assert svc._scryfall_down_until > time.monotonic()
 
 
 # --- C7: stock lower bound ---------------------------------------------------------------

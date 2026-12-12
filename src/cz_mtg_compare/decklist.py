@@ -81,7 +81,7 @@ def _split_items(line: str) -> list[str]:
     return [item for item in items if item.strip()]
 
 
-class DeckSection(str, Enum):
+class DeckSection(str, Enum):  # noqa: UP042 - keep (str, Enum): StrEnum changes str() and format() output
     MAIN = "main"
     SIDEBOARD = "sideboard"
     MAYBEBOARD = "maybeboard"
@@ -140,7 +140,7 @@ def parse_decklist(text: str) -> DecklistParseResult:
         line = " ".join(raw.split())
         if not line:
             continue
-        if line.startswith("//") or line.startswith("#"):
+        if line.startswith(("//", "#")):
             continue
         if len(line) > MAX_LINE_LENGTH:
             errors.append(f"line {i}: line too long")

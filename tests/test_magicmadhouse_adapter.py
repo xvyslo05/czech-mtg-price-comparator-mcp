@@ -99,18 +99,18 @@ def test_product_attributes_exact_price_stock_and_condition(
     load_fixture,
     adapter,
 ):
-    products = adapter._decode_bodl(  # noqa: SLF001
+    products = adapter._decode_bodl(
         load_fixture("magicmadhouse_search_ragavan.html")
     )
     product = next(item for item in products if item.get("id") == 557625)
-    fallback = adapter._product_to_offer(product)  # noqa: SLF001
+    fallback = adapter._product_to_offer(product)
     assert fallback is not None
-    options = adapter._parse_condition_options(  # noqa: SLF001
+    options = adapter._parse_condition_options(
         load_fixture("magicmadhouse_product_sun_spider.html")
     )
 
     assert options == [("264334", "442966", "nm", "Mint / Near Mint")]
-    enriched = adapter._offer_from_attributes(  # noqa: SLF001
+    enriched = adapter._offer_from_attributes(
         load_fixture("magicmadhouse_attributes_sun_spider.json"),
         fallback,
         sid=options[0][2],
@@ -169,7 +169,7 @@ async def test_enriched_search_uses_browser_headers_and_falls_back(
         return httpx.Response(200, text=attributes_json)
 
     async with respx.mock(assert_all_called=True) as mock:
-        mock.get(adapter._search_url(query)).mock(  # noqa: SLF001
+        mock.get(adapter._search_url(query)).mock(
             side_effect=assert_search_get
         )
         mock.get(nonfoil_url).mock(
@@ -195,11 +195,11 @@ async def test_partial_variant_failure_keeps_bodl_fallback(
     monkeypatch,
     adapter,
 ):
-    products = adapter._decode_bodl(  # noqa: SLF001
+    products = adapter._decode_bodl(
         load_fixture("magicmadhouse_search_ragavan.html")
     )
     product = next(item for item in products if item.get("id") == 557625)
-    fallback = adapter._product_to_offer(product)  # noqa: SLF001
+    fallback = adapter._product_to_offer(product)
     assert fallback is not None
     monkeypatch.setattr(
         adapter,
@@ -227,7 +227,7 @@ async def test_partial_variant_failure_keeps_bodl_fallback(
             "https://magicmadhouse.co.uk/"
             "remote/v1/product-attributes/557625"
         ).mock(side_effect=resolve_one_option)
-        offers = await adapter._enrich_product(fallback)  # noqa: SLF001
+        offers = await adapter._enrich_product(fallback)
 
     assert [offer.condition for offer in offers] == [
         Condition.NM,
@@ -239,4 +239,4 @@ async def test_partial_variant_failure_keeps_bodl_fallback(
 def test_invalid_shared_gbp_env_falls_back(monkeypatch):
     monkeypatch.setenv("CZ_MTG_GBP_TO_CZK", "invalid")
     adapter = MagicMadhouseAdapter()
-    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]  # noqa: SLF001
+    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]

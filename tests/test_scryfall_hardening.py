@@ -56,8 +56,8 @@ async def test_miss_cache_is_bounded(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(scryfall, "MISS_CACHE_MAX", 3)
     client = ScryfallClient(cache_dir=tmp_path)
     for i in range(10):
-        client._remember_miss("fuzzy", f"n{i}")  # noqa: SLF001
-    assert len(client._misses) <= 3  # noqa: SLF001
+        client._remember_miss("fuzzy", f"n{i}")
+    assert len(client._misses) <= 3
 
 
 async def test_found_card_is_still_cached_on_disk(tmp_path: Path):

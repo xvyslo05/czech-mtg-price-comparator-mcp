@@ -152,4 +152,4 @@ async def test_edition_filter_matches_set_code(
 def test_invalid_eur_env_falls_back(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "invalid")
     adapter = MagicCorporationAdapter()
-    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]  # noqa: SLF001
+    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]

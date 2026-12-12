@@ -15,7 +15,6 @@ from ..http_client import get_client, host_slot, is_same_site
 from ..models import Condition, Offer, SearchQuery, ShopId
 from .base import Deadline, ShopAdapter
 
-
 _TITLE_PREFIX = "More information about "
 _FOIL_RE = re.compile(r"\s*\(foil\)\s*$", re.IGNORECASE)
 _COLLECTOR_RE = re.compile(r"\s*\(#\d+\)\s*$", re.IGNORECASE)

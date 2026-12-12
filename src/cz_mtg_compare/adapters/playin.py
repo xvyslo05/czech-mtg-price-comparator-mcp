@@ -110,11 +110,13 @@ class PlayinAdapter(ShopAdapter):
     ) -> list[dict[str, Any]]:
         for attempt in range(2):
             resp = await self._call_search_action(client, query)
-            if resp.status_code == 400 and resp.headers.get(
-                "x-nextjs-action-not-found"
+            if (
+                resp.status_code == 400
+                and resp.headers.get("x-nextjs-action-not-found")
+                and attempt == 0
+                and await self._rediscover_action(client, query)
             ):
-                if attempt == 0 and await self._rediscover_action(client, query):
-                    continue
+                continue
             resp.raise_for_status()
             return self.parse_search(resp.text)
         return []

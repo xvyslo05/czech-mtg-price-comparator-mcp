@@ -21,7 +21,6 @@ from cz_mtg_compare.adapters.tolarie import TolarieAdapter
 from cz_mtg_compare.adapters.untap import UntapAdapter
 from cz_mtg_compare.models import SearchQuery
 
-
 # One entry per adapter: factory, fixture filename, host-matching regex, method,
 # wire encoding. `factory` returns a fresh adapter — blacklotus needs
 # `enrich_detail=False` so we don't also have to mock every detail-page URL.

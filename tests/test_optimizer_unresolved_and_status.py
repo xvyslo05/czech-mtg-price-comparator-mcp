@@ -10,7 +10,9 @@ from cz_mtg_compare.name_match import unresolved_offer_matches
 from cz_mtg_compare.optimizer import DecklistOptimizer
 from cz_mtg_compare.service import CardCompareService
 
-from ._factories import FakeScryfall as _FakeScryfall, StubAdapter, fake_card as _card, make_offer
+from ._factories import FakeScryfall as _FakeScryfall
+from ._factories import StubAdapter, make_offer
+from ._factories import fake_card as _card
 
 
 @pytest.mark.parametrize(

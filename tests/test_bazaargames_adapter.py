@@ -23,7 +23,7 @@ def _adapter(
 
 def test_bazaar_search_url_uses_singles_tab():
     adapter = _adapter()
-    url = adapter._search_url(SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    url = adapter._search_url(SearchQuery(name="Lightning Bolt"))
 
     assert url == (
         "https://www.bazaarofmagic.eu/en-WW/query?"
@@ -104,7 +104,7 @@ async def test_bazaar_edition_filter(load_fixture):
 
 def test_bazaar_detail_json_ld(load_fixture):
     adapter = _adapter()
-    offer = adapter._parse_detail(  # noqa: SLF001
+    offer = adapter._parse_detail(
         load_fixture(
             "bazaarofmagic_detail_lightning-bolt-magic-2011.html"
         )
@@ -120,7 +120,7 @@ def test_bazaar_detail_json_ld(load_fixture):
 
 def test_bazaar_detail_missing_availability_keeps_listing_stock():
     adapter = _adapter()
-    offer = adapter._parse_detail(  # noqa: SLF001
+    offer = adapter._parse_detail(
         """
         <script type="application/ld+json">
         {
@@ -157,7 +157,7 @@ async def test_bazaar_reapplies_stock_filter_after_enrichment(
 
     monkeypatch.setattr(adapter, "_enrich_offers", mark_out_of_stock)
     async with respx.mock:
-        respx.get(adapter._search_url(query)).mock(  # noqa: SLF001
+        respx.get(adapter._search_url(query)).mock(
             return_value=httpx.Response(
                 200,
                 text=load_fixture(

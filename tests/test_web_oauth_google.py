@@ -22,7 +22,7 @@ What's pinned:
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import sqlalchemy
@@ -118,10 +118,10 @@ def app_factory(tmp_path):
 def _insert_user(sync_url: str, *, email: str, email_verified: bool = False) -> str:
     """Insert an existing email/password user. Returns user_id."""
     import secrets
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     user_id = secrets.token_urlsafe(16)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     eng = sqlalchemy.create_engine(sync_url)
     with eng.begin() as conn:
         conn.execute(
@@ -139,9 +139,9 @@ def _insert_oauth_identity(
     sync_url: str, *, user_id: str, provider_user_id: str, email: str
 ) -> None:
     import secrets
-    from datetime import datetime, timezone
+    from datetime import datetime
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     eng = sqlalchemy.create_engine(sync_url)
     with eng.begin() as conn:
         conn.execute(
@@ -177,7 +177,7 @@ def _row_count(sync_url: str, table: str) -> int:
 
 def test_start_redirects_to_google_with_state(app_factory):
     client_stub = _RecordingGoogleOAuthClient()
-    app, sync_url, auth, settings = app_factory(oauth_client=client_stub)
+    app, sync_url, _auth, _settings = app_factory(oauth_client=client_stub)
 
     with TestClient(app, follow_redirects=False) as client:
         r = client.get("/v1/auth/oauth/google/start")
@@ -226,12 +226,12 @@ def test_start_sets_session_and_csrf_cookies(app_factory):
 
 
 def test_start_extends_a_reused_anonymous_session(app_factory):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     app, sync_url, auth, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
-        soon = datetime.now(timezone.utc) + timedelta(seconds=30)
+        soon = datetime.now(UTC) + timedelta(seconds=30)
         eng = sqlalchemy.create_engine(sync_url)
         try:
             with eng.begin() as conn:
@@ -249,8 +249,8 @@ def test_start_extends_a_reused_anonymous_session(app_factory):
             raw = conn.execute(sqlalchemy.text("SELECT expires_at FROM sessions")).scalar_one()
     finally:
         eng.dispose()
-    expires = datetime.fromisoformat(str(raw)).replace(tzinfo=timezone.utc)
-    assert expires > datetime.now(timezone.utc) + auth.anon_session_ttl - timedelta(minutes=1)
+    expires = datetime.fromisoformat(str(raw)).replace(tzinfo=UTC)
+    assert expires > datetime.now(UTC) + auth.anon_session_ttl - timedelta(minutes=1)
 
 
 # --- /callback failure modes -------------------------------------------
@@ -526,8 +526,8 @@ def test_callback_link_invalidates_outstanding_tokens(app_factory):
                     "id": table,
                     "uid": user_id,
                     "h": table,
-                    "now": datetime.now(timezone.utc),
-                    "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+                    "now": datetime.now(UTC),
+                    "exp": datetime.now(UTC) + timedelta(hours=1),
                 },
             )
 
@@ -613,7 +613,7 @@ def test_takeover_removes_foreign_google_identity_and_sessions(app_factory):
     )
     eng = sqlalchemy.create_engine(sync_url)
     with eng.begin() as conn:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         conn.execute(
             sqlalchemy.text(
                 "INSERT INTO sessions (id, user_id, csrf_token, created_at, last_seen_at, expires_at) "
@@ -655,7 +655,7 @@ def test_linking_a_verified_account_clears_password_and_sessions(app_factory):
             conn.execute(sqlalchemy.text("UPDATE users SET email_verified = 1"))
         eng.dispose()
 
-        client, r = _google_signin(app, stub)
+        _client, r = _google_signin(app, stub)
         assert r.status_code == 302
         assert _row_count(sync_url, "oauth_identities") == 1
         # A password registered for this address does not survive the owner's

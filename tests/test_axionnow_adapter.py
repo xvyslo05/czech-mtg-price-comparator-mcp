@@ -107,7 +107,7 @@ def test_suggest_maps_name_to_handles(
     adapter: AxionNowAdapter,
 ):
     payload = load_fixture("axionnow_lightning_bolt_suggest.json")
-    products = adapter._parse_suggest(  # noqa: SLF001
+    products = adapter._parse_suggest(
         payload,
         SearchQuery(name="Lightning Bolt"),
     )
@@ -184,4 +184,4 @@ def test_invalid_gbp_env_falls_back(
 ):
     monkeypatch.setenv("CZ_MTG_GBP_TO_CZK", "not-a-number")
     adapter = AxionNowAdapter()
-    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]  # noqa: SLF001
+    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]

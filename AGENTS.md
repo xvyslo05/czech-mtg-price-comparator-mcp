@@ -18,9 +18,12 @@ python scripts/dev_web.py
 
 # Database migrations
 CZ_MTG_DATABASE_URL=sqlite+aiosqlite:///path/to/app.db .venv/bin/alembic upgrade head
+
+# Lint (ruff 0.17.7, also in the dev extra; rule set in pyproject.toml, see docs/dev/testing.md section 7)
+uvx ruff@0.17.7 check src scripts migrations tests
 ```
 
-Lint and type checking are not configured; say so when you report a change as done.
+`pytest` and `ruff check` must both pass before a change is done (CI runs both on every pull request). Type checking is not configured; say so when you report a change as done.
 
 ## Rules
 

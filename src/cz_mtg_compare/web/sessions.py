@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,7 +64,7 @@ async def load_session(
     row = await db.get(Session, hash_session_id(session_id))
     if row is None:
         return None
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if row.is_expired(now=now):
         await db.delete(row)
         await db.commit()
@@ -72,7 +72,7 @@ async def load_session(
     # Writing on every request would commit a row per call; once a minute is enough.
     last_seen = row.last_seen_at
     if last_seen.tzinfo is None:
-        last_seen = last_seen.replace(tzinfo=timezone.utc)
+        last_seen = last_seen.replace(tzinfo=UTC)
     if now - last_seen >= LAST_SEEN_INTERVAL:
         row.last_seen_at = now
     return row

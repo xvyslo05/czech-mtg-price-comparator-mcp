@@ -12,9 +12,9 @@ from ..credentials import CredentialError, credentials_for
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
+    is_stock_lower_bound,
     normalize_condition,
     parse_price_czk,
-    is_stock_lower_bound,
     parse_stock_qty,
     strip_card_suffixes,
 )

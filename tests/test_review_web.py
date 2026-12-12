@@ -2,6 +2,7 @@
 card-route limits, lifespan, run slot, mail cap, 500 headers, no-store."""
 from __future__ import annotations
 
+import contextlib
 import json
 
 import httpx
@@ -245,10 +246,8 @@ async def _raw_stream_post(env: Env, client: httpx.AsyncClient, *, spec: str, fa
         if fail_send and message["type"] == "http.response.start":
             raise OSError("client gone")
 
-    try:
+    with contextlib.suppress(Exception):  # the dropped connection surfaces as an error
         await env.app(scope, receive, send)
-    except Exception:  # noqa: BLE001 — the dropped connection surfaces as an error
-        pass
 
 
 @pytest.mark.parametrize(("spec", "fail_send"), [("2.0", False), ("2.4", True)])

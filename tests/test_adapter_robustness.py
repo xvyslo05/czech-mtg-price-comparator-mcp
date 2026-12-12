@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from cz_mtg_compare.adapters.blacklotus import BlackLotusAdapter
 from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
 from cz_mtg_compare.adapters.bazaargames import BazaarGamesAdapter
+from cz_mtg_compare.adapters.blacklotus import BlackLotusAdapter
 from cz_mtg_compare.adapters.cernyrytir import CernyRytirAdapter
 from cz_mtg_compare.adapters.jkentertainment import JkEntertainmentAdapter
 from cz_mtg_compare.adapters.magiccorporation import MagicCorporationAdapter
@@ -113,7 +113,7 @@ def test_axionnow_suggest_handles_wrong_product_field_types():
         }
     )
 
-    products = adapter._parse_suggest(  # noqa: SLF001
+    products = adapter._parse_suggest(
         payload,
         SearchQuery(name="Lightning Bolt"),
     )
@@ -170,7 +170,7 @@ async def test_najada_adapter_skips_articles_without_price():
 async def test_tolarie_adapter_handles_special_characters_in_name(name):
     """Punctuation and split-card '//' must not break the search URL or filter."""
     adapter = TolarieAdapter()
-    url = adapter._search_url(SearchQuery(name=name))  # noqa: SLF001
+    url = adapter._search_url(SearchQuery(name=name))
     # URL-encoded form should not contain raw spaces or '//' issues.
     assert " " not in url
     assert "%20" in url or "+" in url

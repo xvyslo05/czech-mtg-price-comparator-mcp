@@ -5,9 +5,9 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable
-from urllib.parse import urlsplit
 from dataclasses import dataclass
 from time import perf_counter
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -348,7 +348,7 @@ class Aggregator:
         try:
             raw_offers, cached = await self._run_one(adapter, query)
             outcome = "cached" if cached else "success"
-        except asyncio.TimeoutError:
+        except TimeoutError:
             log.warning("adapter %s timed out", adapter.shop_id)
             status = ShopSearchResult(
                 shop=adapter.shop_id,
@@ -358,7 +358,7 @@ class Aggregator:
                 error=SearchError(code="timeout", message="Shop request timed out"),
             )
             return adapter, status, [], 0, "Timeout: Shop request timed out"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - adapters must never crash a search
             if _is_shop_fault(exc) and not _is_paused_429(exc):
                 outcome = "fault"
             # Keep exception detail in local logs only. Adapter exceptions may

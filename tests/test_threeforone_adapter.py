@@ -117,7 +117,7 @@ async def test_name_and_edition_filter(load_fixture, adapter):
 
 
 def test_suggest_filters_type_and_graded(load_fixture, adapter):
-    handles = adapter._parse_suggest(  # noqa: SLF001
+    handles = adapter._parse_suggest(
         load_fixture("threeforone_lightning_bolt_suggest.json"),
         _q("Lightning Bolt"),
     )
@@ -129,7 +129,7 @@ def test_suggest_filters_type_and_graded(load_fixture, adapter):
 
 
 def test_suggest_in_stock_skips_unavailable(load_fixture, adapter):
-    handles = adapter._parse_suggest(  # noqa: SLF001
+    handles = adapter._parse_suggest(
         load_fixture("threeforone_lightning_bolt_suggest.json"),
         SearchQuery(name="Lightning Bolt"),
     )
@@ -137,7 +137,7 @@ def test_suggest_in_stock_skips_unavailable(load_fixture, adapter):
 
 
 def test_suggest_excludes_sealed(load_fixture, adapter):
-    handles = adapter._parse_suggest(  # noqa: SLF001
+    handles = adapter._parse_suggest(
         load_fixture("threeforone_counterspell_suggest.json"),
         _q("Counterspell"),
     )
@@ -148,8 +148,8 @@ def test_suggest_excludes_sealed(load_fixture, adapter):
 
 
 def test_suggest_bad_payload(adapter):
-    assert adapter._parse_suggest("not json", _q("x")) == []  # noqa: SLF001
-    assert adapter._parse_suggest("{}", _q("x")) == []  # noqa: SLF001
+    assert adapter._parse_suggest("not json", _q("x")) == []
+    assert adapter._parse_suggest("{}", _q("x")) == []
 
 
 @pytest.mark.asyncio

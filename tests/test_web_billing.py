@@ -147,7 +147,7 @@ async def test_disabled_billing_answers_503_except_plans_and_subscription(tmp_pa
 async def test_subscription_requires_login_and_defaults_free(tmp_path):
     async with Env(tmp_path, billing_provider=FakeProvider()) as env:
         assert (await env.client().get("/v1/billing/subscription")).status_code == 401
-        c, uid = await env.user()
+        c, _uid = await env.user()
         r = await c.get("/v1/billing/subscription")
         assert r.headers["cache-control"] == "no-store"
         assert r.json() == {"plan": "free", "status": "none", "current_period_end": None,
@@ -244,7 +244,7 @@ async def test_confirm_rejections_and_unpaid(tmp_path):
     prov = FakeProvider()
     async with Env(tmp_path, billing_provider=prov) as env:
         c, uid = await env.user()
-        other, other_id = await env.user("o@example.com", ip="198.51.100.4")
+        _other, other_id = await env.user("o@example.com", ip="198.51.100.4")
         prov.checkouts["cs_other"] = CheckoutState(other_id, "cus_o", "sub_o", True)
         prov.subs["sub_o"] = sub_state(env, other_id, id="sub_o", customer="cus_o")
         invalid = {"detail": "invalid checkout session"}
@@ -313,7 +313,7 @@ async def test_webhook_cancels_only_our_orphan_subscriptions(tmp_path):
 async def test_webhook_duplicate_event_is_idempotent_and_older_replay_cannot_regress(tmp_path):
     prov = FakeProvider()
     async with Env(tmp_path, billing_provider=prov) as env:
-        c, uid = await env.user()
+        _c, uid = await env.user()
         prov.subs["sub_1"] = sub_state(env, uid)
         hc = env.client("198.51.100.8")
         evt = {"id": "sub_1"}
@@ -347,7 +347,7 @@ async def test_paying_user_is_not_denied_by_out_of_order_events(tmp_path):
 async def test_failed_processing_returns_500_and_is_retried(tmp_path):
     prov = FakeProvider()
     async with Env(tmp_path, billing_provider=prov) as env:
-        c, uid = await env.user()
+        _c, uid = await env.user()
         prov.subs["sub_1"] = sub_state(env, uid)
         hc = env.client("198.51.100.8")
         prov.fail.add("fetch_subscription")
@@ -364,7 +364,7 @@ async def test_failed_processing_returns_500_and_is_retried(tmp_path):
 async def test_webhook_event_types(tmp_path):
     prov = FakeProvider()
     async with Env(tmp_path, billing_provider=prov) as env:
-        c, uid = await env.user()
+        _c, uid = await env.user()
         prov.subs["sub_1"] = sub_state(env, uid)
         hc = env.client("198.51.100.8")
         # unrelated types and invoices without a subscription are ignored (200, not recorded)
@@ -672,7 +672,7 @@ async def test_dev_provider_lifecycle_and_route_gating(tmp_path):
         assert (await c.post("/v1/billing/dev/cancel")).status_code in (404, 405)
     dev = DevBillingProvider()
     async with Env(tmp_path / "d", billing_provider=dev) as env:
-        c, uid = await env.user()
+        c, _uid = await env.user()
         assert (await c.get("/v1/config")).json()["billing"] == {"enabled": True, "provider": "dev"}
         url = (await c.post("/v1/billing/checkout", json={"plan": "premium"})).json()["url"]
         assert url.startswith("http://localhost:8080/account.html?billing=success&session_id=dev_cs_")

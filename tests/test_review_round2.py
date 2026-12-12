@@ -30,7 +30,7 @@ NAMED = "https://api.scryfall.com/cards/named"
 
 @pytest.fixture(autouse=True)
 def _no_throttle(monkeypatch):
-    async def no_wait(self) -> None:  # noqa: ANN001
+    async def no_wait(self) -> None:
         return None
 
     monkeypatch.setattr(ScryfallClient, "_throttle", no_wait)
@@ -85,7 +85,7 @@ def test_cardmarket_relative_website_becomes_absolute():
             }
         ]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     assert offers[0].url == "https://www.cardmarket.com/en/Magic/Products/Singles/Magic-2010/Lightning-Bolt"
     assert is_same_site(offers[0].url, "www.cardmarket.com")
 
@@ -130,9 +130,9 @@ async def test_resolution_timeout_in_collection_keeps_cached_names(monkeypatch):
     monkeypatch.setattr(service_mod, "DECKLIST_RESOLVE_TIMEOUT_S", 0.2)
     fake = _HangingCollection(exact={"lightning bolt": CardInfo(name="Lightning Bolt", layout="normal")})
     svc = CardCompareService(aggregator=Aggregator([]), scryfall=fake)
-    resolved = await svc._resolve_decklist_names(["Lightning Bolt", "Unknown Card"])  # noqa: SLF001
+    resolved = await svc._resolve_decklist_names(["Lightning Bolt", "Unknown Card"])
     assert set(resolved) == {"lightning bolt"}
-    assert svc._scryfall_down_until > time.monotonic()  # noqa: SLF001
+    assert svc._scryfall_down_until > time.monotonic()
 
 
 # --- during the backoff, cached cards are still answered --------------------------

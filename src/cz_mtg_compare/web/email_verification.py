@@ -15,7 +15,7 @@ import os
 import secrets
 import time
 from collections import deque
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,7 +59,7 @@ def _hash_token(raw: str) -> str:
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 async def issue_token(db: AsyncSession, user: User) -> str:
@@ -132,7 +132,7 @@ async def may_send_verification(db: AsyncSession, user: User) -> bool:
             EmailVerificationToken.created_at > now - timedelta(days=1),
         )
     )
-    created = [c if c.tzinfo is not None else c.replace(tzinfo=timezone.utc) for c in result.scalars()]
+    created = [c if c.tzinfo is not None else c.replace(tzinfo=UTC) for c in result.scalars()]
     if len(created) >= MAX_PER_DAY:
         return False
     return not any(c > now - RESEND_COOLDOWN for c in created)

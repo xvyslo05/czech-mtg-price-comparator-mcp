@@ -19,8 +19,8 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cz_mtg_compare.web.plans import PAID_PLANS, Plan  # noqa: E402
-from cz_mtg_compare.web.stripe_client import STRIPE_API_BASE, STRIPE_API_VERSION  # noqa: E402
+from cz_mtg_compare.web.plans import PAID_PLANS, Plan
+from cz_mtg_compare.web.stripe_client import STRIPE_API_BASE, STRIPE_API_VERSION
 
 PRODUCT_ID = "cardtutor"
 PRODUCT_NAME = "Card Tutor"

@@ -29,9 +29,9 @@ def _isolate_fx_cache(tmp_path, monkeypatch):
     defaults some tests assert) nor write to it. Point the cache dir at a per-test
     tmp dir and clear the module-level memory cache on both sides."""
     monkeypatch.setenv("CZ_MTG_FX_CACHE", str(tmp_path / "fx-cache"))
-    _fx._reset_cache()  # noqa: SLF001 — test-only hook provided by fx
+    _fx._reset_cache()
     yield
-    _fx._reset_cache()  # noqa: SLF001
+    _fx._reset_cache()
 
 
 class _OfflineScryfall:
@@ -112,5 +112,5 @@ async def _reset_http_client():
     yield
     try:
         await _http_client.close_client()
-    except Exception:
-        _http_client._client = None  # noqa: SLF001 — best effort reset
+    except Exception:  # noqa: BLE001 - teardown: drop a client that cannot close
+        _http_client._client = None

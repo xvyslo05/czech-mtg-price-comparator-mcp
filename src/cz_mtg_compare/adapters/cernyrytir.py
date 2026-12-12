@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import math
 import json
+import math
 import re
 from typing import Any
 
@@ -87,23 +87,11 @@ class CernyRytirAdapter(ShopAdapter):
                 "cardName": query.name,
                 "inStockOnly": query.in_stock_only,
                 "foil": {"regular": False, "foil": False, "etched": False},
-                "rarity": {
-                    k: False
-                    for k in ("common", "uncommon", "rare", "special", "mythic", "bonus", "token", "land")
-                },
+                "rarity": dict.fromkeys(("common", "uncommon", "rare", "special", "mythic", "bonus", "token", "land"), False),
                 "condition": {"nm": False, "lp": False, "pl": False},
-                "color": {
-                    k: False
-                    for k in (
-                        "white", "blue", "black", "red", "green", "colorless",
-                        "multicolor", "colorCombination", "onlySelectedColors",
-                    )
-                },
+                "color": dict.fromkeys(("white", "blue", "black", "red", "green", "colorless", "multicolor", "colorCombination", "onlySelectedColors"), False),
                 "price": {"min": 0, "max": 0},
-                "typeLine": {
-                    k: False
-                    for k in ("artifact", "battle", "creature", "enchantment", "instant", "land", "sorcery", "planeswalker")
-                },
+                "typeLine": dict.fromkeys(("artifact", "battle", "creature", "enchantment", "instant", "land", "sorcery", "planeswalker"), False),
             },
             "pagination": {
                 "page": page,

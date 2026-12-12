@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -12,8 +12,12 @@ from joserfc.jwk import RSAKey
 from starlette.responses import PlainTextResponse
 
 from cz_mtg_compare.db.config import DatabaseSettings
-from cz_mtg_compare.db.engine import create_engine_from_settings, session_factory_from_engine
-from cz_mtg_compare.db.models import Base, OAuthIdentity, Session as SessionRow, User
+from cz_mtg_compare.db.engine import (
+    create_engine_from_settings,
+    session_factory_from_engine,
+)
+from cz_mtg_compare.db.models import Base, OAuthIdentity, User
+from cz_mtg_compare.db.models import Session as SessionRow
 from cz_mtg_compare.web import passwords
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.middleware import SessionLoaderMiddleware
@@ -43,7 +47,7 @@ async def factory(tmp_path):
 
 async def test_expired_session_row_is_deleted_by_a_request(factory):
     raw = "expired-cookie"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with factory() as db:
         db.add(SessionRow(
             id=hash_session_id(raw), csrf_token="c", created_at=now - timedelta(days=2),
@@ -61,7 +65,7 @@ async def test_expired_session_row_is_deleted_by_a_request(factory):
     app = SessionLoaderMiddleware(inner, settings)
 
     class _App:  # request.app.state.session_factory
-        class state:  # noqa: N801
+        class state:
             session_factory = factory
 
     async def asgi(scope, receive, send):

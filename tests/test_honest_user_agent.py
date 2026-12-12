@@ -3,6 +3,7 @@ User-Agent, never a browser-like one (owner decision 2026-12-11)."""
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import httpx
@@ -58,10 +59,8 @@ async def test_search_request_carries_the_honest_user_agent(adapter):
 
     async with respx.mock(assert_all_called=False) as mock:
         mock.route().mock(side_effect=capture)
-        try:
+        with contextlib.suppress(Exception):  # empty page may not parse; only the header matters
             await adapter.search(SearchQuery(name="Sol Ring", in_stock_only=False))
-        except Exception:  # empty page may not parse; only the header matters
-            pass
 
     assert seen
     assert set(seen) == {USER_AGENT}

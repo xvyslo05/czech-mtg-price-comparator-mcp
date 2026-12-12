@@ -22,8 +22,8 @@ from typing import Any
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
-from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .editions import edition_matches, edition_tokens
+from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .name_match import normalize_name, offer_matches, unresolved_offer_matches
 from .optimizer import (
     DecklistOptimization,
@@ -33,7 +33,6 @@ from .optimizer import (
     Strategy,
 )
 from .scryfall import CardInfo, ScryfallClient
-
 
 log = logging.getLogger(__name__)
 
@@ -260,7 +259,7 @@ class CardCompareService:
             return frozenset(), frozenset()
         try:
             prints = await asyncio.wait_for(self.scryfall.prints(card.name), EDITION_CODES_TIMEOUT_S)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
             log.warning("scryfall prints lookup failed, matching edition by name only: %s", type(exc).__name__)
             return frozenset(), frozenset()
         wanted = edition_tokens(edition)
@@ -292,7 +291,7 @@ class CardCompareService:
                 if card is None:
                     fuzzy = True
                     card = await self.scryfall.resolve(name, exact=False)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
             self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
             log.warning("scryfall lookup failed, using typed name unfiltered: %s", type(exc).__name__)
             return None
@@ -372,7 +371,7 @@ class CardCompareService:
             return set()
         try:
             return await self.scryfall.printed_names(card.name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
             log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
             return set()
 
@@ -382,7 +381,7 @@ class CardCompareService:
             return None
         try:
             card = await asyncio.wait_for(self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
             self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
             log.warning("scryfall exact lookup failed, name searched as typed: %s", type(exc).__name__)
             return None
@@ -449,7 +448,7 @@ class CardCompareService:
             # Backing off: no requests, but cached cards still resolve.
             try:
                 return self._resolved_names(self.scryfall.exact_cached(lookups), lookups)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - cache read is best effort
                 log.warning("scryfall cache read failed, names searched as typed: %s", type(exc).__name__)
                 return {}
 
@@ -469,7 +468,7 @@ class CardCompareService:
             try:
                 cards.update(await self.scryfall.exact_many(lookups))
                 collection_ok = True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - Scryfall is best effort; partial results kept
                 # Keep what the cache and finished batches gave.
                 cards.update(getattr(exc, "partial", {}))
                 collection_ok = False
@@ -489,7 +488,7 @@ class CardCompareService:
             self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
             log.warning("decklist name resolution timed out, keeping the names resolved so far")
             return {**self._resolved_names(cards, lookups), **resolved}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - name resolution is best effort
             log.warning("decklist name resolution failed, searching names as typed: %s", type(exc).__name__)
             return {}
         return resolved

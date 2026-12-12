@@ -5,14 +5,13 @@ import math
 import os
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .quota import canonical_ip
-
 
 META_PATHS = frozenset({
     "/v1/quota",

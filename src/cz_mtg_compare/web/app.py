@@ -9,38 +9,34 @@ autocomplete, prints), ``/v1/decklists/*`` (check, optimize, optimize/stream),
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
-
 import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, time, timedelta
 from difflib import SequenceMatcher
-from collections.abc import Callable
-import math
-from datetime import datetime, time, timedelta, timezone
+from typing import Any
 from urllib.parse import urlsplit
 
 import anyio
 import httpx
-
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import ValidationError
-
 from sqlalchemy import delete, select
 from starlette.background import BackgroundTask
 
+from .. import http_client
 from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import OAuthIdentity, Session, User
-from .. import http_client
 from ..decklist import DecklistError, parse_decklist
 from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
@@ -55,14 +51,8 @@ from ..service import (
     is_plausible_suggestion,
     shop_listed_name,
 )
-from .auth_config import AuthCookieSettings
 from .account import delete_user_account
-from .billing import (
-    cancel_before_account_deletion,
-    provider_from_env,
-    register_billing_routes,
-)
-from .billing_provider import BillingProviderError
+from .auth_config import AuthCookieSettings
 from .auth_schemas import (
     AccountDeleteRequest,
     AccountProfile,
@@ -74,6 +64,12 @@ from .auth_schemas import (
     SignupRequest,
     VerifyConfirmRequest,
 )
+from .billing import (
+    cancel_before_account_deletion,
+    provider_from_env,
+    register_billing_routes,
+)
+from .billing_provider import BillingProviderError
 from .catalog import shop_catalog
 from .email_verification import (
     RESEND_COOLDOWN,
@@ -85,15 +81,14 @@ from .email_verification import (
     send_verification_email,
 )
 from .feedback import register_feedback_routes
-from .mailer import LoggingMailer, MailBudget, Mailer, mailer_from_env
-from .maintenance import maintenance_loop, run_maintenance
 from .hardening import (
     BodySizeLimitMiddleware,
     SecurityHeadersMiddleware,
     UnhandledErrorMiddleware,
     validation_error_handler,
 )
-from .startup_guard import check_production_config, is_production
+from .mailer import LoggingMailer, MailBudget, Mailer, mailer_from_env
+from .maintenance import maintenance_loop, run_maintenance
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
 from .oauth_config import GoogleOAuthSettings
 from .oauth_google import (
@@ -103,7 +98,6 @@ from .oauth_google import (
     OAuthExchangeError,
     has_provider_identity,
 )
-from .passwords import hash_password, needs_rehash, verify_password
 from .password_reset import (
     build_reset_url,
     consume_reset_token,
@@ -112,6 +106,7 @@ from .password_reset import (
     issue_reset_token,
     reset_limit_reached,
 )
+from .passwords import hash_password, needs_rehash, verify_password
 from .quota import (
     DailyCounter,
     QuotaService,
@@ -131,6 +126,7 @@ from .schemas import (
     PrintsResponse,
 )
 from .sessions import attach_cookies, clear_cookies, create_session, delete_session
+from .startup_guard import check_production_config, is_production
 
 log = logging.getLogger(__name__)
 
@@ -211,7 +207,7 @@ def create_app(
     google_client: GoogleOAuthClient | None = google_oauth_client
     if google_client is None and google_settings.is_configured:
         google_client = AuthlibGoogleOAuthClient(google_settings)
-    now_fn = clock or (lambda: datetime.now(timezone.utc))
+    now_fn = clock or (lambda: datetime.now(UTC))
     quota = QuotaService(quota_settings or QuotaSettings.from_env(), now_fn)
     # Only settings read from the environment are checked; injected ones are the caller's call.
     check_production_config(
@@ -494,7 +490,7 @@ def create_app(
     async def lookup_card(
         name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
         exact: bool = False,
-    ) -> CardInfo | None | JSONResponse:
+    ) -> CardInfo | JSONResponse | None:
         if svc.scryfall_backing_off():
             # Answer from the disk cache while Scryfall backs off; only an
             # uncached name gets the 502.
@@ -939,7 +935,7 @@ def create_app(
             created_at = user.created_at
             if created_at.tzinfo is None:
                 # SQLite drops the offset on round-trip; stored values are UTC.
-                created_at = created_at.replace(tzinfo=timezone.utc)
+                created_at = created_at.replace(tzinfo=UTC)
             return JSONResponse(
                 content=AccountProfile(
                     user_id=user.id,
@@ -975,7 +971,7 @@ def create_app(
         email = payload.email.lower()
         factory = request.app.state.session_factory
 
-        now_utc = now_fn().astimezone(timezone.utc)
+        now_utc = now_fn().astimezone(UTC)
         signup_day = now_utc.date()
         signup_subject = quota.ip_subject(request)
         if not mail_budget.available():
@@ -989,7 +985,7 @@ def create_app(
         # Every attempt counts, also one refused with 409 (duplicate address).
         if not signup_counter.hit(signup_subject, signup_day, signup_per_ip):
             retry = max(1, math.ceil(
-                (datetime.combine(signup_day + timedelta(days=1), time.min, timezone.utc) - now_utc)
+                (datetime.combine(signup_day + timedelta(days=1), time.min, UTC) - now_utc)
                 .total_seconds()
             ))
             return JSONResponse(
@@ -1204,10 +1200,10 @@ def create_app(
             session.oauth_state = state_token
             if session.user_id is None:
                 # A reused anonymous session must outlive the Google round trip.
-                wanted = datetime.now(timezone.utc) + auth.anon_session_ttl
+                wanted = datetime.now(UTC) + auth.anon_session_ttl
                 current = session.expires_at
                 if current.tzinfo is None:
-                    current = current.replace(tzinfo=timezone.utc)
+                    current = current.replace(tzinfo=UTC)
                 if current < wanted:
                     session.expires_at = wanted
             await db.commit()

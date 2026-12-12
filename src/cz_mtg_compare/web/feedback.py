@@ -10,13 +10,13 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select
 from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import func, select
 from starlette.background import BackgroundTask
 
 from ..db.models import Feedback
@@ -140,7 +140,7 @@ def register_feedback_routes(
     sender_subject: Callable[[Request], str] | None = None,
 ) -> None:
     cfg = settings or FeedbackSettings.from_env()
-    now_fn = clock or (lambda: datetime.now(timezone.utc))
+    now_fn = clock or (lambda: datetime.now(UTC))
     # Per sender (user id, else the address subject); in memory, reset on restart.
     sender_counter = DailyCounter()
     ip_subject = sender_subject or (lambda r: f"ip:{canonical_ip(client_ip(r))}")
@@ -152,7 +152,7 @@ def register_feedback_routes(
         session = getattr(request.state, "session", None)
         user_id = session.user_id if session is not None else None
         now = now_fn()
-        day_start = datetime.combine(now.astimezone(timezone.utc).date(), time.min, timezone.utc)
+        day_start = datetime.combine(now.astimezone(UTC).date(), time.min, UTC)
         sender = f"user:{user_id}" if user_id is not None else ip_subject(request)
         if not sender_counter.hit(sender, day_start.date(), cfg.per_sender_per_day):
             retry = max(1, math.ceil((day_start + timedelta(days=1) - now).total_seconds()))
