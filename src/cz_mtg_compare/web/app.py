@@ -118,6 +118,7 @@ from .quota import (
     register_quota_routes,
 )
 from .rate_limit import RateLimitMiddleware, RateLimitSettings, UserWindowLimit
+from .saved_lists import register_saved_list_routes
 from .schemas import (
     AutocompleteResponse,
     CompareResponse,
@@ -1574,6 +1575,7 @@ def create_app(
         return response
 
     register_quota_routes(app, quota)
+    register_saved_list_routes(app, clock=now_fn)
     register_feedback_routes(app, clock=now_fn, sender_subject=quota.ip_subject)
     register_billing_routes(
         app, provider=billing, quota_settings=quota.settings, clock=now_fn

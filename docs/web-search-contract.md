@@ -219,6 +219,43 @@ true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
 bar from it), `auth`, `feedback`, `billing` and `search`
 (`free`, `quota_enabled`, `max_name_length`).
 
+## Saved lists
+
+A signed-in user with a verified e-mail can save card lists (the same text the
+bulk search takes) under a name, up to 20 per account. Nothing is searched or
+watched in the background; the web opens a list and searches it again.
+
+All routes need a session: no session answers `401 {"detail": "authentication
+required"}`; an unverified e-mail answers `403 {"detail": "email not verified",
+"code": "email_unverified"}`. `POST`, `PATCH` and `DELETE` need the CSRF header
+like every write. Responses are `no-store`.
+
+- `GET /v1/lists` -> `200 {"lists": [{"id", "name", "cards", "pieces",
+  "updated_at"}], "max_lists": 20}`, most recently updated first.
+- `POST /v1/lists` with `{"name", "text"}` -> `201 {"id", "name", "text",
+  "cards", "pieces", "created_at", "updated_at"}`. `409 {"detail":
+  "list_limit"}` when the user already has 20.
+- `GET /v1/lists/{id}` -> `200` with the same full item.
+- `PATCH /v1/lists/{id}` with `name` and/or `text` (at least one) -> `200` with
+  the full item; `updated_at` is bumped.
+- `DELETE /v1/lists/{id}` -> `204`.
+
+A missing list and a list of another user both answer `404 {"detail": "not
+found"}`. Field validation answers `422` with the API's sanitized body
+(`{"detail": [{"loc", "msg", "type"}]}`, no `input`): `name` is stripped and
+must have 1 to 80 characters without control characters (C0, DEL, bidi
+embedding/override/isolate); `text` 1 to 100000 characters without NUL. After
+that the text is parsed: no card found answers `422 {"detail": "no_cards"}`;
+over the parser's total-card cap `422 {"detail": "too_many_cards"}`; more
+distinct cards than the bulk search accepts (100 by default) `422 {"detail":
+"too_many_unique_cards"}` (limits of the user's plan are only checked when the
+list is searched). `POST` and `PATCH` are rate limited per client address
+(10 per minute by default, `429` with `Retry-After`). `cards` is the number of distinct cards (names equal
+ignoring case merge, as in the bulk search) and `pieces` the total quantity;
+lines the parser cannot read do not prevent saving. `text` is stored exactly as
+sent. Timestamps are ISO 8601 with `Z`, with microseconds when non-zero, like the rest of the API's stored timestamps (the account export uses the same text). Writes are serialized per user inside the single web process, so the limit of 20 holds under concurrent requests. The account export lists them as
+`saved_lists` (`name`, `text`, `created_at`, `updated_at`).
+
 ## Bulk shopping plan lines
 
 Each line of `shopping_plan[].lines[]` (`POST /v1/decklists/optimize` and the

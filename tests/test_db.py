@@ -257,6 +257,9 @@ def test_alembic_migration_matches_orm_metadata(tmp_path):
             "id", "user_id", "email", "category", "message", "page",
             "github_issue_url", "created_at",
         },
+        "saved_lists": {
+            "id", "user_id", "name", "text", "cards", "pieces", "created_at", "updated_at",
+        },
     }
     for table, expected in expected_cols.items():
         assert table in tables
@@ -389,7 +392,8 @@ def test_alembic_downgrade_clean(tmp_path):
     assert "email_verification_tokens" not in tables
     assert "oauth_identities" not in tables
     assert "password_reset_tokens" not in tables
-    assert not {"search_usage", "subscriptions", "billing_events", "feedback"} & tables
+    assert not {"search_usage", "subscriptions", "billing_events", "feedback",
+                "saved_lists"} & tables
 
 
 async def test_email_verified_defaults_to_false_at_db_level(engine, session_factory):

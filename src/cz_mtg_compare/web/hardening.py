@@ -33,6 +33,7 @@ NO_STORE_PREFIXES: tuple[str, ...] = (
     "/v1/decklists/",
     "/v1/billing/",
     "/v1/feedback",
+    "/v1/lists",
     "/v1/config",
 )
 

@@ -48,7 +48,8 @@ async def test_export_content_and_no_secrets(tmp_path):
         assert r.headers["content-disposition"] == 'attachment; filename="cardtutor-export-2026-12-01.json"'
         data = r.json()
         assert list(data) == ["exported_at", "account", "login_methods", "sessions",
-                              "email_tokens", "search_history", "subscription", "feedback"]
+                              "email_tokens", "search_history", "subscription", "saved_lists",
+                              "feedback"]
         assert data["exported_at"] == "2026-12-01T10:00:00Z"
         assert data["account"]["email"] == "owner@example.com"
         assert data["account"]["user_id"] == uid
@@ -67,6 +68,7 @@ async def test_export_content_and_no_secrets(tmp_path):
         assert data["subscription"]["stripe_customer_id"] == "cus_123"
         assert data["subscription"]["stripe_subscription_id"] == "sub_123"
         assert [f["message"] for f in data["feedback"]] == ["great site"]
+        assert data["saved_lists"] == []
         assert data["feedback"][0]["category"] == "idea"
 
         # Everything that must never leave: assert on the serialized body.
