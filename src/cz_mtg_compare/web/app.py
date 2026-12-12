@@ -1286,11 +1286,18 @@ def create_app(
                 content={"detail": "google oauth not configured"},
             )
 
-        generic_invalid = JSONResponse(
-            status_code=400,
-            content={"detail": "invalid oauth callback"},
-        )
+        def to_site(reason: str) -> RedirectResponse:
+            # The browser lands on the website, never on a JSON body. The
+            # reasons (cancelled, failed, link_refused) are a contract with the frontend,
+            # see docs/dev/auth-and-security.md.
+            return RedirectResponse(
+                url=f"{public_base_url}/auth.html?oauth_error={reason}", status_code=303
+            )
 
+        generic_invalid = to_site("failed")
+
+        if error == "access_denied":
+            return to_site("cancelled")
         if error is not None or not code or not state:
             return generic_invalid
 
@@ -1379,7 +1386,7 @@ def create_app(
                 # identity with another subject: a second Google account must
                 # not take it over (one identity per provider and user).
                 if await has_provider_identity(db, user.id, "google"):
-                    return generic_invalid
+                    return to_site("link_refused")
 
                 db.add(
                     OAuthIdentity(

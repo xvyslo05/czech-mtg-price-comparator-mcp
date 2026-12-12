@@ -858,12 +858,13 @@ Users can sign in with Google in addition to email + password. The flow is the s
 3. Server exchanges the code, validates Google's ID token signature against Google's JWKS, then:
    - **Already linked** (matching `oauth_identities(provider="google", provider_user_id=sub)` row) → log the same user back in.
    - **No link, but `User.email == google.email` AND Google says `email_verified: true`** → attach a new `oauth_identities` row; flip `user.email_verified` if it wasn't already. If that account has a password (verified or not) the password is cleared and all its sessions and outstanding tokens are deleted first, so whoever registered the address cannot keep access; the owner can set a new password via reset.
-   - **No link, email matches but Google says `email_verified: false`** → rejected before any lookup with the generic `400 invalid oauth callback`: a profile that does not vouch for its address never creates an account, links an identity or logs anyone in. (Google ID tokens must also carry `exp` and `iat`.)
-   - **Linked account, different Google subject**: an account that already has a Google identity is never linked to a second Google subject; the callback answers the generic `400 invalid oauth callback`.
+   - **No link, email matches but Google says `email_verified: false`** → rejected before any lookup (redirect to `/auth.html?oauth_error=failed`): a profile that does not vouch for its address never creates an account, links an identity or logs anyone in. (Google ID tokens must also carry `exp` and `iat`.)
+   - **Linked account, different Google subject**: an account that already has a Google identity is never linked to a second Google subject; the callback redirects to `/auth.html?oauth_error=link_refused`.
    - **No link, no email match** → create a fresh user (`password_hash=null`, `email_verified` inherited from Google's claim) + identity row.
-4. Server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
+4. On any failure the browser is sent (`303`) to `/auth.html?oauth_error=<reason>` on the same origin instead of a JSON body: `cancelled` (consent declined, `error=access_denied`), `failed` (anything else) or `link_refused` (the account already has another Google identity).
+5. On success the server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
 
-The `state` parameter is single-use: the server clears it the moment the callback fires, regardless of outcome. A replay (correct state or not) lands on a fresh 400.
+The `state` parameter is single-use: the server clears it the moment the callback fires, regardless of outcome. A replay (correct state or not) ends on `/auth.html?oauth_error=failed`.
 
 #### Google Cloud Console — one-time setup
 

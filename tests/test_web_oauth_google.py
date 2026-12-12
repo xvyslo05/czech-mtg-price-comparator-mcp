@@ -5,8 +5,9 @@ What's pinned:
   state on the caller's session, and sets the session + CSRF cookies.
 - /start 503s when client credentials aren't configured (graceful no-config).
 - /callback rejects on: missing/forged state, provider error, exchange
-  failure. Each failure path returns the same generic 400 so the endpoint
-  can't be probed for which precondition failed.
+  failure. Each failure path answers 303 to /auth.html?oauth_error=<reason>
+  (cancelled, failed, link_refused); every reason other than a cancel or a
+  refused link is the generic "failed" so the endpoint can't be probed.
 - /callback happy paths:
     * brand-new Google user — creates User + OAuthIdentity, marks
       email_verified from Google's claim, rotates to an authenticated
@@ -14,8 +15,8 @@ What's pinned:
     * existing OAuthIdentity — logs the same user back in, no new row.
     * existing email match + Google says verified — auto-links, marks
       user verified.
-    * existing email match + Google says NOT verified — 400 with the
-      "use password first" detail.
+    * existing email match + Google says NOT verified — 303 with
+      oauth_error=failed.
 - The state is single-use: cleared after one /callback attempt regardless
   of outcome, so a replay can't slip through.
 """
@@ -256,7 +257,16 @@ def test_start_extends_a_reused_anonymous_session(app_factory):
 # --- /callback failure modes -------------------------------------------
 
 
-def test_callback_400s_on_provider_error(app_factory):
+SITE_ERROR = "http://localhost:8080/auth.html?oauth_error="
+
+
+def _assert_site(r, reason: str) -> None:
+    assert r.status_code == 303
+    assert r.headers["location"] == SITE_ERROR + reason
+    assert not r.content  # never a JSON body
+
+
+def test_callback_redirects_cancelled_consent_to_the_site(app_factory):
     app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
@@ -264,10 +274,39 @@ def test_callback_400s_on_provider_error(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"error": "access_denied"},
         )
-    assert r.status_code == 400
+    _assert_site(r, "cancelled")
 
 
-def test_callback_400s_on_missing_state(app_factory):
+@pytest.mark.parametrize("error", ["server_error", "invalid_scope", "temporarily_unavailable"])
+def test_callback_redirects_other_provider_errors_as_failed(app_factory, error):
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        r = client.get("/v1/auth/oauth/google/callback", params={"error": error})
+    _assert_site(r, "failed")
+
+
+def test_callback_redirect_follows_the_configured_redirect_origin(app_factory):
+    settings = GoogleOAuthSettings(
+        client_id="cid",
+        client_secret="secret",
+        redirect_uri="https://cardtutor.example/v1/auth/oauth/google/callback",
+    )
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient(), google_settings=settings)
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        r = client.get("/v1/auth/oauth/google/callback", params={"error": "access_denied"})
+    assert r.headers["location"] == "https://cardtutor.example/auth.html?oauth_error=cancelled"
+
+
+def test_callback_without_a_started_flow_redirects_as_failed(app_factory):
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
+    with TestClient(app, follow_redirects=False) as client:  # no /start: no session
+        r = client.get("/v1/auth/oauth/google/callback", params={"code": "x", "state": "y"})
+    _assert_site(r, "failed")
+
+
+def test_callback_redirects_missing_state_as_failed(app_factory):
     app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
@@ -275,10 +314,10 @@ def test_callback_400s_on_missing_state(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"code": "x"},
         )
-    assert r.status_code == 400
+    _assert_site(r, "failed")
 
 
-def test_callback_400s_on_state_mismatch_and_clears_stored_state(app_factory):
+def test_callback_redirects_state_mismatch_and_clears_stored_state(app_factory):
     """State is single-use: even when the mismatch is rejected, the row's
     stored state is cleared, so a follow-up replay with the correct
     state value also fails."""
@@ -292,30 +331,30 @@ def test_callback_400s_on_state_mismatch_and_clears_stored_state(app_factory):
     app, sync_url, _, _ = app_factory(oauth_client=stub)
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
-        # First attempt with a bogus state must 400.
+        # First attempt with a bogus state must fail.
         bad = client.get(
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": "totally-wrong"},
         )
-        assert bad.status_code == 400
+        _assert_site(bad, "failed")
 
         # The real state was captured by the stub.
         real_state = stub.auth_url_calls[0]["state"]
-        # Second attempt with the *correct* state must also 400 because
+        # Second attempt with the *correct* state must also fail because
         # the stored value was cleared on the first failure.
         replay = client.get(
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": real_state},
         )
-        assert replay.status_code == 400
+        _assert_site(replay, "failed")
 
     # And no user / identity got created during either attempt.
     assert _row_count(sync_url, "users") == 0
     assert _row_count(sync_url, "oauth_identities") == 0
 
 
-def test_callback_400s_on_exchange_failure(app_factory):
-    """Authlib errors must not bleed through — generic 400."""
+def test_callback_redirects_exchange_failure_as_failed(app_factory):
+    """Authlib errors must not bleed through — generic failed."""
     stub = _RecordingGoogleOAuthClient(raise_on_exchange=True)
     app, _, _, _ = app_factory(oauth_client=stub)
     with TestClient(app, follow_redirects=False) as client:
@@ -325,7 +364,7 @@ def test_callback_400s_on_exchange_failure(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": state},
         )
-    assert r.status_code == 400
+    _assert_site(r, "failed")
 
 
 # --- /callback happy paths ---------------------------------------------
@@ -582,7 +621,7 @@ def test_unverified_google_profile_never_creates_or_logs_in(app_factory):
 
 def _unverified_then_owner(app, stub, sync_url):
     client, r = _google_signin(app, stub)
-    assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+    _assert_site(r, "failed")
     assert client.get("/v1/auth/whoami").json()["authenticated"] is False
     assert _row_count(sync_url, "users") == 0
     assert _row_count(sync_url, "oauth_identities") == 0
@@ -692,8 +731,7 @@ def test_callback_rejects_link_when_google_not_verified(app_factory):
             params={"code": "auth-code", "state": state},
         )
 
-    assert r.status_code == 400
-    assert r.json() == {"detail": "invalid oauth callback"}
+    _assert_site(r, "failed")
     # No identity row created.
     assert _row_count(sync_url, "oauth_identities") == 0
 
@@ -761,6 +799,6 @@ def test_second_google_account_cannot_take_over_a_google_only_account(app_factor
 
     with TestClient(app):  # keeps the app lifespan (DB engine) running
         client, r = _google_signin(app, stub)
-        assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+        _assert_site(r, "link_refused")
         assert client.get("/v1/auth/whoami").json()["authenticated"] is False
     assert _row_count(sync_url, "oauth_identities") == 1
