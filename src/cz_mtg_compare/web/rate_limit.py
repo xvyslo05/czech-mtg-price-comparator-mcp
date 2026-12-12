@@ -34,10 +34,11 @@ class RateLimitSettings:
     optimize_per_minute: int = 3
     max_keys: int = 10000
     meta_per_minute: int = 120
+    lists_per_minute: int = 10
 
     def __post_init__(self) -> None:
         if min(self.search_per_minute, self.auth_per_minute, self.optimize_per_minute,
-               self.max_keys, self.meta_per_minute) < 1:
+               self.max_keys, self.meta_per_minute, self.lists_per_minute) < 1:
             raise ValueError("rate limits and max_keys must be positive")
 
     @classmethod
@@ -60,6 +61,7 @@ class RateLimitSettings:
             optimize_per_minute=read("CZ_MTG_RATE_OPTIMIZE_PER_MINUTE", 3),
             max_keys=read("CZ_MTG_RATE_MAX_KEYS", 10000),
             meta_per_minute=read("CZ_MTG_RATE_META_PER_MINUTE", 120),
+            lists_per_minute=read("CZ_MTG_RATE_LISTS_PER_MINUTE", 10),
         )
 
 
@@ -149,13 +151,16 @@ class RateLimitMiddleware:
         # hit the database or the shop registry; /v1/health stays unlimited.
         if method == "GET" and path in META_PATHS:
             return "meta", self.settings.meta_per_minute
-        # Saved lists: every method on the collection and on one item shares
-        # the meta bucket (cheap indexed queries, writes capped by the
-        # per-user list limit).
+        # Saved lists: creating and changing one parses up to 100 000
+        # characters, so those writes get their own small bucket; reads and
+        # deletes are cheap and stay in meta.
         if path == "/v1/lists" or (
             path.startswith("/v1/lists/") and "/" not in path[len("/v1/lists/"):]
         ):
-            return "meta", self.settings.meta_per_minute
+            if method in {"POST", "PATCH"}:
+                return "lists", self.settings.lists_per_minute
+            if method in {"GET", "DELETE"}:
+                return "meta", self.settings.meta_per_minute
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

@@ -241,14 +241,19 @@ like every write. Responses are `no-store`.
 - `DELETE /v1/lists/{id}` -> `204`.
 
 A missing list and a list of another user both answer `404 {"detail": "not
-found"}`. Validation answers `422` (FastAPI's normal body): `name` is stripped
-and must have 1 to 80 characters; `text` 1 to 100000 characters. A text in
-which the decklist parser finds no card answers `422 {"detail": "no_cards"}`;
-one over the parser's total-card cap answers `422 {"detail":
-"too_many_cards"}`. `cards` is the number of distinct cards (names equal
+found"}`. Field validation answers `422` with the API's sanitized body
+(`{"detail": [{"loc", "msg", "type"}]}`, no `input`): `name` is stripped and
+must have 1 to 80 characters without control characters (C0, DEL, bidi
+embedding/override/isolate); `text` 1 to 100000 characters without NUL. After
+that the text is parsed: no card found answers `422 {"detail": "no_cards"}`;
+over the parser's total-card cap `422 {"detail": "too_many_cards"}`; more
+distinct cards than the bulk search accepts (100 by default) `422 {"detail":
+"too_many_unique_cards"}` (limits of the user's plan are only checked when the
+list is searched). `POST` and `PATCH` are rate limited per client address
+(10 per minute by default, `429` with `Retry-After`). `cards` is the number of distinct cards (names equal
 ignoring case merge, as in the bulk search) and `pieces` the total quantity;
 lines the parser cannot read do not prevent saving. `text` is stored exactly as
-sent. Timestamps are ISO 8601 with `Z`. The account export lists them as
+sent. Timestamps are ISO 8601 with `Z`, with microseconds when non-zero, like the rest of the API's stored timestamps (the account export uses the same text). Writes are serialized per user inside the single web process, so the limit of 20 holds under concurrent requests. The account export lists them as
 `saved_lists` (`name`, `text`, `created_at`, `updated_at`).
 
 ## Bulk shopping plan lines

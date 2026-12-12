@@ -2,6 +2,8 @@
 deletion with the account, export."""
 from __future__ import annotations
 
+import asyncio
+
 import sqlalchemy
 
 from cz_mtg_compare.db.models import SavedList, User
@@ -171,11 +173,79 @@ async def test_writes_need_csrf(tmp_path):
         made = await _create(c)
         url = f"{LISTS}/{made['id']}"
         token = c.headers.pop("X-CSRF-Token")
-        assert (await c.post(LISTS, json={"name": "a", "text": "1 Island"})).status_code == 403
-        assert (await c.patch(url, json={"name": "z"})).status_code == 403
-        assert (await c.delete(url)).status_code == 403
+        for call in (
+            lambda h: c.post(LISTS, json={"name": "a", "text": "1 Island"}, headers=h),
+            lambda h: c.patch(url, json={"name": "z"}, headers=h),
+            lambda h: c.delete(url, headers=h),
+        ):
+            r = await call({})
+            assert r.status_code == 403 and r.json() == {"detail": "csrf token missing"}
+            r = await call({"X-CSRF-Token": "not-the-token"})
+            assert r.status_code == 403 and r.json() == {"detail": "csrf token mismatch"}
         assert (await c.get(url)).json()["name"] == "Burn"
         assert (await c.delete(url, headers={"X-CSRF-Token": token})).status_code == 204
+
+
+async def test_responses_are_no_store(tmp_path):
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        made = await _create(c)
+        url = f"{LISTS}/{made['id']}"
+        responses = [
+            await c.get(LISTS), await c.get(url), await c.get(f"{LISTS}/missing"),
+            await c.post(LISTS, json={"name": "b", "text": "1 Island"}),
+            await c.patch(url, json={"name": "z"}), await c.delete(url),
+            await env.client("198.51.100.1").get(LISTS),
+        ]
+        assert len(responses) == 7
+        for r in responses:
+            assert r.headers["cache-control"] == "no-store", r.status_code
+
+
+async def test_total_card_cap_and_unique_card_cap(tmp_path):
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        r = await c.post(LISTS, json={"name": "a", "text": "1001 Island"})
+        assert r.status_code == 422 and r.json() == {"detail": "too_many_cards"}
+        many = "\n".join(f"1 Card {i}" for i in range(101))
+        r = await c.post(LISTS, json={"name": "a", "text": many})
+        assert r.status_code == 422 and r.json() == {"detail": "too_many_unique_cards"}
+        ok = "\n".join(f"1 Card {i}" for i in range(100))
+        made = await _create(c, text=ok)
+        assert made["cards"] == 100
+        r = await c.patch(f"{LISTS}/{made['id']}", json={"text": many})
+        assert r.status_code == 422 and r.json() == {"detail": "too_many_unique_cards"}
+        r = await c.patch(f"{LISTS}/{made['id']}", json={"text": "1001 Island"})
+        assert r.json() == {"detail": "too_many_cards"}
+
+
+async def test_control_characters_are_rejected(tmp_path):
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        for name in ("a\x00b", "a\nb", "a\tb", "a\x1bb", "a\x7fb", "a\u202eb", "a\u202ab",
+                     "a\u2066b", "a\u2069b"):
+            r = await c.post(LISTS, json={"name": name, "text": "1 Island"})
+            assert r.status_code == 422, repr(name)
+            assert isinstance(r.json()["detail"], list)
+        r = await c.post(LISTS, json={"name": "ok", "text": "1 Island\x00"})
+        assert r.status_code == 422
+        made = await _create(c, name="Zeit \u00e4\u00f6 \u65e5\u672c", text="1 Island\n\t2 Sol Ring\r\n")
+        r = await c.patch(f"{LISTS}/{made['id']}", json={"name": "x\u202ey"})
+        assert r.status_code == 422
+        r = await c.patch(f"{LISTS}/{made['id']}", json={"text": "1 Island\x00"})
+        assert r.status_code == 422
+
+
+async def test_timestamps_match_the_export(tmp_path):
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        env.clock.now = env.clock.now.replace(microsecond=123456)
+        made = await _create(c)
+        assert made["created_at"] == "2026-12-01T10:00:00.123456Z"
+        export = (await c.get("/v1/auth/account/export")).json()["saved_lists"][0]
+        assert export["created_at"] == made["created_at"]
+        assert export["updated_at"] == made["updated_at"]
+        assert (await c.get(LISTS)).json()["lists"][0]["updated_at"] == made["updated_at"]
 
 
 async def test_ordered_by_most_recently_updated(tmp_path):
@@ -192,14 +262,196 @@ async def test_ordered_by_most_recently_updated(tmp_path):
         assert [x["id"] for x in (await c.get(LISTS)).json()["lists"]] == [a["id"], cc["id"], b["id"]]
 
 
-async def test_lists_share_the_meta_rate_bucket(tmp_path):
+async def test_list_writes_have_their_own_bucket():
     from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
 
-    mw = RateLimitMiddleware(None, settings=RateLimitSettings(meta_per_minute=2))
-    for method in ("GET", "POST", "PATCH", "DELETE"):
+    mw = RateLimitMiddleware(None, settings=RateLimitSettings(meta_per_minute=2, lists_per_minute=3))
+    for method in ("POST", "PATCH"):
+        assert mw._classify(method, "/v1/lists") == ("lists", 3)
+        assert mw._classify(method, "/v1/lists/abc/") == ("lists", 3)
+    for method in ("GET", "DELETE"):
         assert mw._classify(method, "/v1/lists") == ("meta", 2)
-        assert mw._classify(method, "/v1/lists/abc/") == ("meta", 2)
+        assert mw._classify(method, "/v1/lists/abc") == ("meta", 2)
     assert mw._classify("GET", "/v1/lists/a/b") is None
+
+
+async def test_list_write_bucket_limits_posts_and_patches_through_the_middleware():
+    import httpx
+    from starlette.responses import PlainTextResponse
+
+    from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
+
+    async def app(scope, receive, send):
+        await PlainTextResponse("ok")(scope, receive, send)
+
+    mw = RateLimitMiddleware(app, settings=RateLimitSettings(meta_per_minute=50, lists_per_minute=2),
+                             clock=lambda: 100.0)
+    transport = httpx.ASGITransport(app=mw, client=("203.0.113.5", 4000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        assert (await c.post("/v1/lists")).status_code == 200
+        assert (await c.patch("/v1/lists/abc")).status_code == 200
+        for r in (await c.post("/v1/lists"), await c.patch("/v1/lists/abc")):
+            assert r.status_code == 429 and r.headers["retry-after"] == "60"
+        assert (await c.get("/v1/lists")).status_code == 200
+        assert (await c.delete("/v1/lists/abc")).status_code == 200
+
+
+def test_lists_bucket_setting(monkeypatch):
+    import pytest
+
+    from cz_mtg_compare.web.rate_limit import RateLimitSettings
+
+    monkeypatch.delenv("CZ_MTG_RATE_LISTS_PER_MINUTE", raising=False)
+    assert RateLimitSettings.from_env().lists_per_minute == 10
+    monkeypatch.setenv("CZ_MTG_RATE_LISTS_PER_MINUTE", "4")
+    assert RateLimitSettings.from_env().lists_per_minute == 4
+    monkeypatch.setenv("CZ_MTG_RATE_LISTS_PER_MINUTE", "0")
+    with pytest.raises(ValueError, match="CZ_MTG_RATE_LISTS_PER_MINUTE"):
+        RateLimitSettings.from_env()
+
+
+async def test_concurrent_creates_cannot_exceed_the_cap(tmp_path, monkeypatch):
+    import threading
+
+    from cz_mtg_compare.web import saved_lists
+
+    real = saved_lists.count_list
+    barrier = threading.Barrier(10, timeout=10)
+    armed = {"on": False}
+
+    def synced(text):
+        out = real(text)
+        if armed["on"]:
+            barrier.wait()  # all ten pass the early count before any insert
+        return out
+
+    monkeypatch.setattr(saved_lists, "count_list", synced)
+    async with Env(tmp_path) as env:
+        c, uid = await env.user()
+        for n in range(19):
+            await _create(c, name=f"l{n}")
+        armed["on"] = True
+        rs = await asyncio.gather(*[
+            c.post(LISTS, json={"name": f"r{n}", "text": "1 Island"}) for n in range(10)])
+        assert sorted(r.status_code for r in rs) == [201] + [409] * 9
+        assert len(env.rows(SavedList.__table__, user_id=uid)) == 20
+
+
+async def test_no_connection_is_held_while_parsing(tmp_path, monkeypatch):
+    from cz_mtg_compare.web import saved_lists
+
+    real = saved_lists.count_list
+    seen = []
+
+    def spy(text):
+        seen.append(env.app.state.session_factory.kw["bind"].sync_engine.pool.checkedout())
+        return real(text)
+
+    monkeypatch.setattr(saved_lists, "count_list", spy)
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        made = await _create(c)
+        await c.patch(f"{LISTS}/{made['id']}", json={"text": "2 Island"})
+        assert seen == [0, 0]
+
+
+async def test_cap_is_checked_before_parsing(tmp_path, monkeypatch):
+    from cz_mtg_compare.web import saved_lists
+
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        for n in range(20):
+            await _create(c, name=f"l{n}")
+
+        def boom(_text):
+            raise AssertionError("parsed although the cap is reached")
+
+        monkeypatch.setattr(saved_lists, "count_list", boom)
+        r = await c.post(LISTS, json={"name": "x", "text": "1 Island"})
+        assert r.status_code == 409
+
+
+def _gate(monkeypatch):
+    """Make the next ``count_list`` call wait until released."""
+    import threading
+
+    from cz_mtg_compare.web import saved_lists
+
+    real = saved_lists.count_list
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(text):
+        entered.set()
+        release.wait(10)
+        return real(text)
+
+    monkeypatch.setattr(saved_lists, "count_list", slow)
+    return entered, release
+
+
+async def _wait(event):
+    while not event.is_set():
+        await asyncio.sleep(0.01)
+
+
+async def test_session_deleted_during_a_slow_post_plants_nothing(tmp_path, monkeypatch):
+    """The Google take-over deletes the squatter's sessions and verifies the
+    account; a POST that was already parsing must not write into it."""
+    from cz_mtg_compare.db.models import Session
+
+    async with Env(tmp_path) as env:
+        c, uid = await env.user("victim@example.com", verified=True)
+        entered, release = _gate(monkeypatch)
+        task = asyncio.create_task(c.post(LISTS, json={"name": "Planted", "text": "1 Island"}))
+        await _wait(entered)
+        with env.engine.begin() as conn:
+            conn.execute(sqlalchemy.delete(Session.__table__).where(Session.__table__.c.user_id == uid))
+        release.set()
+        r = await task
+        assert r.status_code == 401 and r.json() == {"detail": "authentication required"}
+        assert env.rows(SavedList.__table__, user_id=uid) == []
+
+
+async def test_user_unverified_during_a_slow_post_is_refused(tmp_path, monkeypatch):
+    async with Env(tmp_path) as env:
+        c, uid = await env.user()
+        entered, release = _gate(monkeypatch)
+        task = asyncio.create_task(c.post(LISTS, json={"name": "x", "text": "1 Island"}))
+        await _wait(entered)
+        with env.engine.begin() as conn:
+            conn.execute(sqlalchemy.update(User.__table__).where(User.__table__.c.id == uid)
+                         .values(email_verified=False))
+        release.set()
+        assert (await task).status_code == 403
+        assert env.rows(SavedList.__table__, user_id=uid) == []
+
+
+async def test_post_racing_account_deletion_leaves_no_orphan(tmp_path, monkeypatch):
+    async with Env(tmp_path) as env:
+        c, uid = await env.user()
+        entered, release = _gate(monkeypatch)
+        task = asyncio.create_task(c.post(LISTS, json={"name": "x", "text": "1 Island"}))
+        await _wait(entered)
+        r = await c.post("/v1/auth/account/delete", json={"password": "longpassword"})
+        assert r.status_code == 204
+        release.set()
+        assert (await task).status_code == 401
+        assert env.rows(SavedList.__table__, user_id=uid) == []
+        assert env.rows(User.__table__, id=uid) == []
+
+
+async def test_patch_racing_delete_is_404(tmp_path, monkeypatch):
+    async with Env(tmp_path) as env:
+        c, uid = await env.user()
+        made = await _create(c)
+        entered, release = _gate(monkeypatch)
+        task = asyncio.create_task(c.patch(f"{LISTS}/{made['id']}", json={"text": "2 Island"}))
+        await _wait(entered)
+        assert (await c.delete(f"{LISTS}/{made['id']}")).status_code == 204
+        release.set()
+        r = await task
+        assert r.status_code == 404 and r.json() == {"detail": "not found"}
+        assert env.rows(SavedList.__table__, user_id=uid) == []
 
 
 async def test_deleted_with_the_account_and_exported(tmp_path):
