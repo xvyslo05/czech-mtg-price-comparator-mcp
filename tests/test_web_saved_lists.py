@@ -61,6 +61,25 @@ async def test_counts_use_parser_merge_rules(tmp_path):
         assert (made["cards"], made["pieces"]) == (2, 6)
 
 
+async def test_reads_do_not_parse(tmp_path, monkeypatch):
+    from cz_mtg_compare.web import saved_lists
+
+    async with Env(tmp_path) as env:
+        c, _ = await env.user()
+        made = await _create(c)
+
+        def boom(*_a, **_k):
+            raise AssertionError("parsed on read")
+
+        monkeypatch.setattr(saved_lists, "count_list", boom)
+        monkeypatch.setattr(saved_lists, "parse_decklist", boom)
+        assert (await c.get(f"{LISTS}/{made['id']}")).json() == made
+        row = (await c.get(LISTS)).json()["lists"][0]
+        assert (row["cards"], row["pieces"]) == (made["cards"], made["pieces"])
+        # A rename does not re-parse either.
+        assert (await c.patch(f"{LISTS}/{made['id']}", json={"name": "z"})).status_code == 200
+
+
 async def test_requires_signed_in_session(tmp_path):
     async with Env(tmp_path) as env:
         anon = env.client()

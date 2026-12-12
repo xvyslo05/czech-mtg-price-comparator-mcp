@@ -3,6 +3,7 @@ bulk-search text, stored as sent) and opens them again later."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -57,24 +58,22 @@ def count_list(text: str) -> tuple[int, int]:
 
 
 def _summary(row: SavedList) -> dict[str, Any]:
-    cards, pieces = count_list(row.text)
     return {
         "id": row.id,
         "name": row.name,
-        "cards": cards,
-        "pieces": pieces,
+        "cards": row.cards,
+        "pieces": row.pieces,
         "updated_at": _iso(row.updated_at),
     }
 
 
 def _full(row: SavedList) -> dict[str, Any]:
-    cards, pieces = count_list(row.text)
     return {
         "id": row.id,
         "name": row.name,
         "text": row.text,
-        "cards": cards,
-        "pieces": pieces,
+        "cards": row.cards,
+        "pieces": row.pieces,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
     }
@@ -89,14 +88,16 @@ _UNVERIFIED = {"detail": "email not verified", "code": "email_unverified"}
 _NOT_FOUND = {"detail": "not found"}
 
 
-def _check_text(text: str) -> JSONResponse | None:
+async def _count(text: str) -> tuple[int, int] | JSONResponse:
+    """Counts of ``text`` (parsed in a worker thread: it can be 100 000
+    characters), or the 422 to answer."""
     try:
-        cards, _ = count_list(text)
+        cards, pieces = await asyncio.to_thread(count_list, text)
     except DecklistError:
         return _json(422, {"detail": "too_many_cards"})
     if cards == 0:
         return _json(422, {"detail": "no_cards"})
-    return None
+    return cards, pieces
 
 
 def register_saved_list_routes(
@@ -140,8 +141,9 @@ def register_saved_list_routes(
             user = await verified_user(request, db)
             if isinstance(user, JSONResponse):
                 return user
-            if (bad := _check_text(payload.text)) is not None:
-                return bad
+            counts = await _count(payload.text)
+            if isinstance(counts, JSONResponse):
+                return counts
             count = (
                 await db.execute(
                     select(func.count()).select_from(SavedList).where(SavedList.user_id == user.id)
@@ -154,6 +156,8 @@ def register_saved_list_routes(
                 user_id=user.id,
                 name=payload.name,
                 text=payload.text,
+                cards=counts[0],
+                pieces=counts[1],
                 created_at=now,
                 updated_at=now,
             )
@@ -182,9 +186,11 @@ def register_saved_list_routes(
             if row is None:
                 return _json(404, _NOT_FOUND)
             if payload.text is not None:
-                if (bad := _check_text(payload.text)) is not None:
-                    return bad
+                counts = await _count(payload.text)
+                if isinstance(counts, JSONResponse):
+                    return counts
                 row.text = payload.text
+                row.cards, row.pieces = counts
             if payload.name is not None:
                 row.name = payload.name
             row.updated_at = now_fn()

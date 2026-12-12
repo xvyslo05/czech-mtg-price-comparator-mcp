@@ -135,9 +135,10 @@ No IP address or user agent is stored.
 | `user_id` | `String(36)` FK `users.id` CASCADE NN | indexed (`ix_saved_lists_user_id`) |
 | `name` | `String(80)` NN | stripped, 1 to 80 characters (validated in `web/saved_lists.py`) |
 | `text` | `Text` NN | the bulk-search list exactly as sent (at most `MAX_DECKLIST_LENGTH`) |
+| `cards`, `pieces` | `Integer` NN | distinct cards and total quantity of `text`, computed by the decklist parser when the text is written (never on read) |
 | `created_at`, `updated_at` | `DateTime(tz)` NN | `updated_at` is set by the route on every change (no `onupdate`) |
 
-At most 20 rows per user (route check). Retention: kept until the user deletes the list or the account (`delete_user_account`); maintenance never purges it. Counts (`cards`, `pieces`) are not stored. Routes: `http-api.md`.
+At most 20 rows per user (route check). Retention: kept until the user deletes the list or the account (`delete_user_account`); maintenance never purges it. Routes: `http-api.md`.
 
 ### 2.9 What the account export contains
 
@@ -158,7 +159,7 @@ At most 20 rows per user (route check). Retention: kept until the user deletes t
 | 0007 | `create_billing_and_usage` | `search_usage` (unique constraint, `ix_search_usage_user_id`, `ix_search_usage_subject_day`), `subscriptions` (three unique constraints; `status` default `'none'`, `cancel_at_period_end` default `text("0")`), `billing_events` | drops all three |
 | 0008 | `create_feedback` | `feedback` with FK `SET NULL` and `ix_feedback_user_id` | drops index and table |
 | 0009 | `hash_session_ids` | data migration: rewrites each `sessions.id` that is not already 64 lowercase hex characters to its SHA-256 digest (idempotent: digests are skipped, so a re-run changes nothing) | intentionally a no-op: a digest cannot be turned back into a cookie value; older code would treat those sessions as unknown (users sign in again) |
-| 0010 | `create_saved_lists` | `saved_lists` with FK CASCADE and `ix_saved_lists_user_id` | drops index and table |
+| 0010 | `create_saved_lists` | `saved_lists` (incl. `cards`, `pieces`) with FK CASCADE and `ix_saved_lists_user_id` | drops index and table |
 
 Release note recorded in 0009: the same release switched Secure cookies to `__Host-` names, so users sign in once more.
 
