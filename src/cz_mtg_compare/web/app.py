@@ -1390,6 +1390,7 @@ def create_app(
                     # password must not survive the real owner's Google login.
                     # Drop the password, sessions and outstanding tokens
                     # before the real owner takes over.
+                    squatted = not user.email_verified
                     user.email_verified = True
                     user.password_hash = None
                     await db.execute(delete(Session).where(Session.user_id == user.id))
@@ -1399,17 +1400,20 @@ def create_app(
                     await db.execute(
                         delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
                     )
-                    # The previous holder's history must not become the owner's:
-                    # drop their searches and detach their feedback the way
-                    # delete_user_account does. The subscription row is kept on
-                    # purpose: an unverified account cannot check out, and a
-                    # verified one keeps its billing relationship.
-                    await db.execute(delete(SearchUsage).where(SearchUsage.user_id == user.id))
-                    await db.execute(
-                        update(Feedback)
-                        .where(Feedback.user_id == user.id)
-                        .values(user_id=None, email=None)
-                    )
+                    # An unverified holder may be a squatter: their history must
+                    # not become the owner's, so drop their searches and detach
+                    # their feedback the way delete_user_account does. A verified
+                    # account already proved the mailbox: its history is the
+                    # owner's and stays. The subscription row is kept either way:
+                    # an unverified account cannot check out, and a verified one
+                    # keeps its billing relationship.
+                    if squatted:
+                        await db.execute(delete(SearchUsage).where(SearchUsage.user_id == user.id))
+                        await db.execute(
+                            update(Feedback)
+                            .where(Feedback.user_id == user.id)
+                            .values(user_id=None, email=None)
+                        )
 
                 # A verified, password-less account that already has a Google
                 # identity with another subject: a second Google account must

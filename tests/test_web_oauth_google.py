@@ -844,6 +844,46 @@ def test_takeover_detaches_feedback_and_deletes_search_history(app_factory):
     assert fb["fb-b"] == (bystander, "fb@example.com")
 
 
+def test_verified_password_account_keeps_history_when_google_is_linked(app_factory):
+    """A verified account already proved the mailbox: first Google sign-in
+    replaces the password but must not drop that owner's own history."""
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-owner", email="owner@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    owner = _insert_user(sync_url, email="owner@example.com", email_verified=True)
+    now = datetime.now(UTC)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        conn.execute(
+            sqlalchemy.text(
+                "INSERT INTO search_usage (id, subject, user_id, day, kind, key, label, created_at) "
+                "VALUES ('su-o', :sub, :u, :d, 'card', 'k', 'Sol Ring', :n)"
+            ),
+            {"sub": f"user:{owner}", "u": owner, "d": now.date(), "n": now},
+        )
+        conn.execute(
+            sqlalchemy.text(
+                "INSERT INTO feedback (id, user_id, email, category, message, created_at) "
+                "VALUES ('fb-o', :u, 'owner@example.com', 'idea', 'hello', :n)"
+            ),
+            {"u": owner, "n": now},
+        )
+    with TestClient(app):
+        _, r = _google_signin(app, stub)
+        assert r.status_code == 302
+    with eng.connect() as conn:
+        usage = conn.execute(sqlalchemy.text("SELECT user_id FROM search_usage")).scalars().all()
+        fb = conn.execute(sqlalchemy.text("SELECT user_id, email FROM feedback")).one()
+        password = conn.execute(
+            sqlalchemy.text("SELECT password_hash FROM users WHERE id = :u"), {"u": owner}
+        ).scalar_one()
+    eng.dispose()
+    assert usage == [owner]
+    assert tuple(fb) == (owner, "owner@example.com")
+    assert password is None  # the existing take-over rule still applies
+
+
 @pytest.mark.parametrize("params", [{"error": "access_denied"}, {"error": "server_error"}, {"code": "x"}])
 def test_every_callback_burns_the_state(app_factory, params):
     stub = _RecordingGoogleOAuthClient(
