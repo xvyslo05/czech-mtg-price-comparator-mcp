@@ -311,21 +311,23 @@ def test_lists_bucket_setting(monkeypatch):
 
 
 async def test_concurrent_creates_cannot_exceed_the_cap(tmp_path, monkeypatch):
-    import threading
-
     from cz_mtg_compare.web import saved_lists
 
-    real = saved_lists.count_list
-    barrier = threading.Barrier(10, timeout=10)
+    real = saved_lists._count
+    # An asyncio barrier around the (threaded) parse step, not a thread barrier:
+    # the default executor has only min(32, cpus + 4) threads, so ten parties
+    # would never meet on a two-core CI runner.
+    barrier = asyncio.Barrier(10)
     armed = {"on": False}
 
-    def synced(text):
-        out = real(text)
+    async def synced(text):
+        out = await real(text)
         if armed["on"]:
-            barrier.wait()  # all ten pass the early count before any insert
+            # all ten pass the early count before any insert
+            await asyncio.wait_for(barrier.wait(), 10)
         return out
 
-    monkeypatch.setattr(saved_lists, "count_list", synced)
+    monkeypatch.setattr(saved_lists, "_count", synced)
     async with Env(tmp_path) as env:
         c, uid = await env.user()
         for n in range(19):
