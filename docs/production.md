@@ -366,9 +366,9 @@ scripts/deploy.sh <admin>@cardtutor.example
 
 It runs `npm ci`, `npm run build:css`, `npm test`, `npm run check` and
 `npm run check:launch` (all must pass) and uploads `src/` **without**
-`src/proto/` and `src/styles/` to `/var/www/cardtutor/releases/<release-id>/`,
-then switches `/var/www/cardtutor/current` atomically. Never ship `src/proto/`,
-`src/styles/`, `prototypes/`, `node_modules/` or `server.mjs` (the dev server is
+`src/styles/` to `/var/www/cardtutor/releases/<release-id>/`,
+then switches `/var/www/cardtutor/current` atomically. Never ship
+`src/styles/`, `node_modules/` or `server.mjs` (the dev server is
 never run in production).
 
 Then verify from your machine:
@@ -749,8 +749,8 @@ implements all of these. If you ever use another proxy, it must too.
   with status 404.
 - Do not log the `token` query parameter of the e-mail links nor the `Referer`
   header (the access log filter deletes both).
-- Copy the web files without the prototype and style sources (`src/proto/`,
-  `src/styles/`); `scripts/deploy.sh` in the web repository does this.
+- Copy the web files without the style sources (`src/styles/`);
+  `scripts/deploy.sh` in the web repository does this.
 
 Caddy replaces any client-sent `X-Forwarded-For` for untrusted peers, which is
 what the rate limiter relies on. Keep `CZ_MTG_TRUSTED_PROXIES=127.0.0.1` (the
