@@ -746,7 +746,7 @@ Available endpoints (v1):
 
 | Method | Path                       | Notes                                                          |
 |--------|----------------------------|----------------------------------------------------------------|
-| GET    | `/v1/health`               | Liveness probe                                                 |
+| GET    | `/v1/health`               | Liveness and database probe (`503` when the database is down)  |
 | GET    | `/v1/shops`                | Configured shops + last-call status (mirrors `list_shops`)     |
 | GET    | `/v1/shops/catalog`        | Static catalog: label, country, currency, home URL, enabled, `notice` (`long_term_unavailable` for a paused shop) |
 | GET    | `/v1/config`               | Feature availability (`beta`, `auth`, `feedback`, `billing`, `search`), never secrets |
@@ -781,6 +781,7 @@ Available endpoints (v1):
 | POST   | `/v1/auth/password/reset`  | `{token, password}` → set new password (CSRF-exempt; `400` invalid/expired token) |
 | POST   | `/v1/auth/password/change` | `{current_password, new_password}` → `204`; revokes other sessions |
 | POST   | `/v1/auth/account/delete`  | `{password}` → erase account and its data (`204`)              |
+| GET    | `/v1/auth/account/export`  | Download all data held about the signed-in account as JSON (5 per hour) |
 | GET    | `/v1/auth/oauth/google/start`    | Redirect to Google's consent screen (`503` if not configured) |
 | GET    | `/v1/auth/oauth/google/callback` | Google → us. Exchanges code, creates/links user, redirects back |
 
@@ -831,6 +832,7 @@ Server-side the middleware also checks the header against the session row's stor
 - `GET /v1/auth/me` returns `{user_id, email, email_verified, has_password, google_linked, created_at}`.
 - `POST /v1/auth/password/forgot {email}` always answers 202 `{"sent": true}`; the link (`{CZ_MTG_PUBLIC_BASE_URL}/reset?token=...`) is mailed in a background task, and no new token or mail is issued while the user has a live one younger than 120 s. `POST /v1/auth/password/reset {token, password}` (CSRF-exempt, 200 `{"ok": true}`, 400 `invalid or expired token`) sets the password, marks the email verified, invalidates the user's other reset tokens and deletes all their sessions; it does not log in. `POST /v1/auth/password/change {current_password, new_password}` returns 204 (401 / 409 `password not set` / 400 `invalid current password`), revokes the user's other sessions and unused reset tokens.
 - `POST /v1/auth/account/delete {password}` erases the account and everything referencing it (sessions, tokens, OAuth identities); 204 with cookies cleared, 400 `invalid current password` when a password account omits or mistypes it (Google-only accounts need none).
+- `GET /v1/auth/account/export` (signed in; `401` otherwise) downloads everything held about the account as a JSON file (`cardtutor-export-<date>.json`, `Cache-Control: no-store`): account details, login methods (whether a password is set, linked Google account), sessions (times only), search history, subscription (including the Stripe customer and subscription ids), and feedback you sent. Password hashes, session and token secrets and other users' data are never included. At most 5 exports per user per hour (`429` with `Retry-After` beyond that).
 - Mail abuse limits: signup is capped per client address (`CZ_MTG_SIGNUP_PER_IP_PER_DAY`), all verification and reset mails share a daily process budget (`CZ_MTG_MAIL_DAILY_BUDGET`), and a password reset sends at most 5 mails per account in any rolling 24 hours (beyond that `POST /v1/auth/password/forgot` still answers 202 `{"sent": true}` but sends nothing). The daily maintenance deletes accounts that are still unverified 7 days after creation and have no Google identity, with everything account deletion removes.
 - A verification email is sent on signup; the user can re-trigger it via `POST /v1/auth/verify/request`, which sends at most one mail per 120 seconds and 5 per rolling 24 hours per user (a throttled call answers 202 `{"sent": true}` exactly like a successful one, without a new token or mail). Tokens are single-use, short-lived (24h default — override with `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS`), and stored as SHA-256 hashes only.
 - Email verification is **not** a hard gate yet — accounts are usable right after signup, and `email_verified` just flips when the user clicks the link. Routes that should require verification will get explicit guards in a follow-up PR.
@@ -856,12 +858,13 @@ Users can sign in with Google in addition to email + password. The flow is the s
 3. Server exchanges the code, validates Google's ID token signature against Google's JWKS, then:
    - **Already linked** (matching `oauth_identities(provider="google", provider_user_id=sub)` row) → log the same user back in.
    - **No link, but `User.email == google.email` AND Google says `email_verified: true`** → attach a new `oauth_identities` row; flip `user.email_verified` if it wasn't already. If that account has a password (verified or not) the password is cleared and all its sessions and outstanding tokens are deleted first, so whoever registered the address cannot keep access; the owner can set a new password via reset.
-   - **No link, email matches but Google says `email_verified: false`** → rejected before any lookup with the generic `400 invalid oauth callback`: a profile that does not vouch for its address never creates an account, links an identity or logs anyone in. (Google ID tokens must also carry `exp` and `iat`.)
-   - **Linked account, different Google subject**: an account that already has a Google identity is never linked to a second Google subject; the callback answers the generic `400 invalid oauth callback`.
+   - **No link, email matches but Google says `email_verified: false`** → rejected before any lookup (redirect to `/auth.html?oauth_error=failed`): a profile that does not vouch for its address never creates an account, links an identity or logs anyone in. (Google ID tokens must also carry `exp` and `iat`.)
+   - **Linked account, different Google subject**: an account that already has a Google identity is never linked to a second Google subject; the callback redirects to `/auth.html?oauth_error=link_refused`.
    - **No link, no email match** → create a fresh user (`password_hash=null`, `email_verified` inherited from Google's claim) + identity row.
-4. Server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
+4. On any failure the browser is sent (`303`) to `/auth.html?oauth_error=<reason>` on the same origin instead of a JSON body: `cancelled` (consent declined, `error=access_denied`), `failed` (anything else) or `link_refused` (the account already has another Google identity).
+5. On success the server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
 
-The `state` parameter is single-use: the server clears it the moment the callback fires, regardless of outcome. A replay (correct state or not) lands on a fresh 400.
+The `state` parameter is single-use: the server clears it the moment the callback fires, whatever the outcome (also for `error=` and a missing `code`). A replay (correct state or not) ends on `/auth.html?oauth_error=failed`.
 
 #### Google Cloud Console — one-time setup
 

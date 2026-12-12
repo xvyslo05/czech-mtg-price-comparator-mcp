@@ -21,6 +21,7 @@ from ..db.models import (
     Session,
     User,
 )
+from ..scryfall import prune_cache
 from .account import delete_user_account
 from .quota import QuotaService
 
@@ -32,7 +33,9 @@ UNVERIFIED_ACCOUNT_RETENTION_DAYS = 7
 MAINTENANCE_INTERVAL_S = 24 * 60 * 60
 
 
-async def run_maintenance(factory, quota: QuotaService) -> None:
+async def run_maintenance(factory, quota: QuotaService, *, prune: bool = True) -> None:
+    """One housekeeping pass. ``prune`` (the Scryfall cache directory) is off for
+    the startup pass: on a large cache it would eat into the deploy health window."""
     now = quota.clock()
     today = now.astimezone(quota.settings.tz).date()
     token_cutoff = now - timedelta(days=TOKEN_RETENTION_DAYS)
@@ -69,6 +72,11 @@ async def run_maintenance(factory, quota: QuotaService) -> None:
         log.warning("maintenance skipped: %s", type(exc).__name__)
     if quota.enabled:
         await quota.cleanup_anonymous(factory)
+    if prune:
+        try:
+            await asyncio.to_thread(prune_cache)
+        except Exception as exc:  # noqa: BLE001 - housekeeping must never raise
+            log.warning("scryfall cache prune failed: %s", type(exc).__name__)
 
 
 async def maintenance_loop(factory, quota: QuotaService) -> None:

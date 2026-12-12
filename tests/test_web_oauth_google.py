@@ -5,8 +5,9 @@ What's pinned:
   state on the caller's session, and sets the session + CSRF cookies.
 - /start 503s when client credentials aren't configured (graceful no-config).
 - /callback rejects on: missing/forged state, provider error, exchange
-  failure. Each failure path returns the same generic 400 so the endpoint
-  can't be probed for which precondition failed.
+  failure. Each failure path answers 303 to /auth.html?oauth_error=<reason>
+  (cancelled, failed, link_refused); every reason other than a cancel or a
+  refused link is the generic "failed" so the endpoint can't be probed.
 - /callback happy paths:
     * brand-new Google user — creates User + OAuthIdentity, marks
       email_verified from Google's claim, rotates to an authenticated
@@ -14,8 +15,8 @@ What's pinned:
     * existing OAuthIdentity — logs the same user back in, no new row.
     * existing email match + Google says verified — auto-links, marks
       user verified.
-    * existing email match + Google says NOT verified — 400 with the
-      "use password first" detail.
+    * existing email match + Google says NOT verified — 303 with
+      oauth_error=failed.
 - The state is single-use: cleared after one /callback attempt regardless
   of outcome, so a replay can't slip through.
 """
@@ -29,7 +30,7 @@ import sqlalchemy
 from fastapi.testclient import TestClient
 
 from cz_mtg_compare.db.config import DatabaseSettings
-from cz_mtg_compare.db.models import Base
+from cz_mtg_compare.db.models import Base, User
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.oauth_config import GoogleOAuthSettings
@@ -256,7 +257,16 @@ def test_start_extends_a_reused_anonymous_session(app_factory):
 # --- /callback failure modes -------------------------------------------
 
 
-def test_callback_400s_on_provider_error(app_factory):
+SITE_ERROR = "http://localhost:8080/auth.html?oauth_error="
+
+
+def _assert_site(r, reason: str) -> None:
+    assert r.status_code == 303
+    assert r.headers["location"] == SITE_ERROR + reason
+    assert not r.content  # never a JSON body
+
+
+def test_callback_redirects_cancelled_consent_to_the_site(app_factory):
     app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
@@ -264,10 +274,39 @@ def test_callback_400s_on_provider_error(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"error": "access_denied"},
         )
-    assert r.status_code == 400
+    _assert_site(r, "cancelled")
 
 
-def test_callback_400s_on_missing_state(app_factory):
+@pytest.mark.parametrize("error", ["server_error", "invalid_scope", "temporarily_unavailable"])
+def test_callback_redirects_other_provider_errors_as_failed(app_factory, error):
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        r = client.get("/v1/auth/oauth/google/callback", params={"error": error})
+    _assert_site(r, "failed")
+
+
+def test_callback_redirect_follows_the_configured_redirect_origin(app_factory):
+    settings = GoogleOAuthSettings(
+        client_id="cid",
+        client_secret="secret",
+        redirect_uri="https://cardtutor.example/v1/auth/oauth/google/callback",
+    )
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient(), google_settings=settings)
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        r = client.get("/v1/auth/oauth/google/callback", params={"error": "access_denied"})
+    assert r.headers["location"] == "https://cardtutor.example/auth.html?oauth_error=cancelled"
+
+
+def test_callback_without_a_started_flow_redirects_as_failed(app_factory):
+    app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
+    with TestClient(app, follow_redirects=False) as client:  # no /start: no session
+        r = client.get("/v1/auth/oauth/google/callback", params={"code": "x", "state": "y"})
+    _assert_site(r, "failed")
+
+
+def test_callback_redirects_missing_state_as_failed(app_factory):
     app, _, _, _ = app_factory(oauth_client=_RecordingGoogleOAuthClient())
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
@@ -275,10 +314,10 @@ def test_callback_400s_on_missing_state(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"code": "x"},
         )
-    assert r.status_code == 400
+    _assert_site(r, "failed")
 
 
-def test_callback_400s_on_state_mismatch_and_clears_stored_state(app_factory):
+def test_callback_redirects_state_mismatch_and_clears_stored_state(app_factory):
     """State is single-use: even when the mismatch is rejected, the row's
     stored state is cleared, so a follow-up replay with the correct
     state value also fails."""
@@ -292,30 +331,30 @@ def test_callback_400s_on_state_mismatch_and_clears_stored_state(app_factory):
     app, sync_url, _, _ = app_factory(oauth_client=stub)
     with TestClient(app, follow_redirects=False) as client:
         client.get("/v1/auth/oauth/google/start")
-        # First attempt with a bogus state must 400.
+        # First attempt with a bogus state must fail.
         bad = client.get(
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": "totally-wrong"},
         )
-        assert bad.status_code == 400
+        _assert_site(bad, "failed")
 
         # The real state was captured by the stub.
         real_state = stub.auth_url_calls[0]["state"]
-        # Second attempt with the *correct* state must also 400 because
+        # Second attempt with the *correct* state must also fail because
         # the stored value was cleared on the first failure.
         replay = client.get(
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": real_state},
         )
-        assert replay.status_code == 400
+        _assert_site(replay, "failed")
 
     # And no user / identity got created during either attempt.
     assert _row_count(sync_url, "users") == 0
     assert _row_count(sync_url, "oauth_identities") == 0
 
 
-def test_callback_400s_on_exchange_failure(app_factory):
-    """Authlib errors must not bleed through — generic 400."""
+def test_callback_redirects_exchange_failure_as_failed(app_factory):
+    """Authlib errors must not bleed through — generic failed."""
     stub = _RecordingGoogleOAuthClient(raise_on_exchange=True)
     app, _, _, _ = app_factory(oauth_client=stub)
     with TestClient(app, follow_redirects=False) as client:
@@ -325,7 +364,7 @@ def test_callback_400s_on_exchange_failure(app_factory):
             "/v1/auth/oauth/google/callback",
             params={"code": "x", "state": state},
         )
-    assert r.status_code == 400
+    _assert_site(r, "failed")
 
 
 # --- /callback happy paths ---------------------------------------------
@@ -582,7 +621,7 @@ def test_unverified_google_profile_never_creates_or_logs_in(app_factory):
 
 def _unverified_then_owner(app, stub, sync_url):
     client, r = _google_signin(app, stub)
-    assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+    _assert_site(r, "failed")
     assert client.get("/v1/auth/whoami").json()["authenticated"] is False
     assert _row_count(sync_url, "users") == 0
     assert _row_count(sync_url, "oauth_identities") == 0
@@ -692,8 +731,7 @@ def test_callback_rejects_link_when_google_not_verified(app_factory):
             params={"code": "auth-code", "state": state},
         )
 
-    assert r.status_code == 400
-    assert r.json() == {"detail": "invalid oauth callback"}
+    _assert_site(r, "failed")
     # No identity row created.
     assert _row_count(sync_url, "oauth_identities") == 0
 
@@ -761,6 +799,124 @@ def test_second_google_account_cannot_take_over_a_google_only_account(app_factor
 
     with TestClient(app):  # keeps the app lifespan (DB engine) running
         client, r = _google_signin(app, stub)
-        assert r.status_code == 400 and r.json() == {"detail": "invalid oauth callback"}
+        _assert_site(r, "link_refused")
         assert client.get("/v1/auth/whoami").json()["authenticated"] is False
     assert _row_count(sync_url, "oauth_identities") == 1
+
+
+def test_takeover_detaches_feedback_and_deletes_search_history(app_factory):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-owner", email="legacy@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    squatter = _insert_user(sync_url, email="legacy@example.com", email_verified=False)
+    bystander = _insert_user(sync_url, email="other@example.com", email_verified=True)
+    now = datetime.now(UTC)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        for uid, n in ((squatter, "s"), (bystander, "b")):
+            conn.execute(
+                sqlalchemy.text(
+                    "INSERT INTO search_usage (id, subject, user_id, day, kind, key, label, created_at) "
+                    "VALUES (:id, :sub, :u, :d, 'card', 'k', 'Sol Ring', :n)"
+                ),
+                {"id": f"su-{n}", "sub": f"user:{uid}", "u": uid, "d": now.date(), "n": now},
+            )
+            conn.execute(
+                sqlalchemy.text(
+                    "INSERT INTO feedback (id, user_id, email, category, message, created_at) "
+                    "VALUES (:id, :u, 'fb@example.com', 'idea', 'hello', :n)"
+                ),
+                {"id": f"fb-{n}", "u": uid, "n": now},
+            )
+    with TestClient(app):
+        _, r = _google_signin(app, stub)
+        assert r.status_code == 302
+    with eng.connect() as conn:
+        usage = conn.execute(sqlalchemy.text("SELECT user_id FROM search_usage")).scalars().all()
+        fb = {
+            row.id: (row.user_id, row.email)
+            for row in conn.execute(sqlalchemy.text("SELECT id, user_id, email FROM feedback"))
+        }
+    eng.dispose()
+    assert usage == [bystander]
+    assert fb["fb-s"] == (None, None)
+    assert fb["fb-b"] == (bystander, "fb@example.com")
+
+
+def test_verified_password_account_keeps_history_when_google_is_linked(app_factory):
+    """A verified account already proved the mailbox: first Google sign-in
+    replaces the password but must not drop that owner's own history."""
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-owner", email="owner@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    owner = _insert_user(sync_url, email="owner@example.com", email_verified=True)
+    now = datetime.now(UTC)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        conn.execute(
+            sqlalchemy.text(
+                "INSERT INTO search_usage (id, subject, user_id, day, kind, key, label, created_at) "
+                "VALUES ('su-o', :sub, :u, :d, 'card', 'k', 'Sol Ring', :n)"
+            ),
+            {"sub": f"user:{owner}", "u": owner, "d": now.date(), "n": now},
+        )
+        conn.execute(
+            sqlalchemy.text(
+                "INSERT INTO feedback (id, user_id, email, category, message, created_at) "
+                "VALUES ('fb-o', :u, 'owner@example.com', 'idea', 'hello', :n)"
+            ),
+            {"u": owner, "n": now},
+        )
+    with TestClient(app):
+        _, r = _google_signin(app, stub)
+        assert r.status_code == 302
+    with eng.connect() as conn:
+        usage = conn.execute(sqlalchemy.text("SELECT user_id FROM search_usage")).scalars().all()
+        fb = conn.execute(sqlalchemy.text("SELECT user_id, email FROM feedback")).one()
+        password = conn.execute(
+            sqlalchemy.text("SELECT password_hash FROM users WHERE id = :u"), {"u": owner}
+        ).scalar_one()
+    eng.dispose()
+    assert usage == [owner]
+    assert tuple(fb) == (owner, "owner@example.com")
+    assert password is None  # the existing take-over rule still applies
+
+
+@pytest.mark.parametrize("params", [{"error": "access_denied"}, {"error": "server_error"}, {"code": "x"}])
+def test_every_callback_burns_the_state(app_factory, params):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-1", email="new@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        state = stub.auth_url_calls[0]["state"]
+        client.get("/v1/auth/oauth/google/callback", params=params)
+        replay = client.get("/v1/auth/oauth/google/callback", params={"code": "x", "state": state})
+    _assert_site(replay, "failed")
+    assert _row_count(sync_url, "users") == 0
+
+
+def test_concurrent_callback_for_a_new_user_redirects_failed(app_factory, monkeypatch):
+    """The unique-email race: the insert loses against another callback."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-1", email="new@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    real_flush = AsyncSession.flush
+
+    async def losing_flush(self, *args, **kwargs):
+        if any(isinstance(o, User) for o in self.new):
+            raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed: users.email"))
+        return await real_flush(self, *args, **kwargs)
+
+    with TestClient(app):
+        monkeypatch.setattr(AsyncSession, "flush", losing_flush)
+        _, r = _google_signin(app, stub)
+    _assert_site(r, "failed")
+    assert _row_count(sync_url, "users") == 0

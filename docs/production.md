@@ -522,8 +522,10 @@ The server does not alert you by itself; set up these three things before launch
 
 1. **External uptime check** of `https://cardtutor.example/v1/health`, every
    1 to 5 minutes, alerting by e-mail or phone (UptimeRobot, Better Stack or
-   similar). `/v1/health` is a liveness probe: it answers while the process is
-   up and does not touch the database. Add a second check on
+   similar). `/v1/health` answers `200` only when the process is up and the database
+   can read a row of the `users` table within 2 seconds; otherwise `503`, so a
+   missing schema, a corrupt file or an unreachable database raises the alert
+   (a full disk or a read-only file system is not detected by a read). Add a second check on
    `https://cardtutor.example/` (expect `200` and a word from the page) so a
    broken web release or Caddy outage is also caught. Because the check comes
    from outside, it also catches an expired certificate or a closed port.
@@ -540,7 +542,8 @@ The server does not alert you by itself; set up these three things before launch
    journalctl --disk-usage
    ```
 
-   The Scryfall cache on disk does not expire and grows with distinct cards
+   Scryfall cache files older than 30 days (printings: 7; cards: 365) are deleted
+   by the daily maintenance pass, but the cache still grows with distinct cards
    searched: watch `/var/cache/cardtutor/scryfall`. If the provider's panel
    offers disk or CPU graphs or alerts, switch them on (not verified).
 
@@ -772,7 +775,8 @@ default) with this setup, and run uvicorn bound to `127.0.0.1` only.
 - A maintenance pass runs at startup and every 24 hours: search history older
   than 90 days, anonymous quota rows, expired sessions, used or expired tokens
   older than 7 days, and accounts that never verified their e-mail and have no
-  Google sign-in (older than 7 days) are deleted.
+  Google sign-in (older than 7 days) are deleted. The daily pass (not the one at startup) also prunes
+  old Scryfall cache files.
 - Memory: one process on a 2 GB machine. If a bulk search load makes it
   swap or get killed, lower `CZ_MTG_OPTIMIZE_CONCURRENCY` and
   `CZ_MTG_MAX_UNIQUE_CARDS`.

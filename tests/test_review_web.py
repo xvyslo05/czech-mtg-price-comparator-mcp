@@ -346,3 +346,20 @@ def _spy(events: list[str], name: str, fn):
         return await fn(*a, **k)
 
     return wrapper
+
+
+async def test_lookup_while_backing_off_serves_a_stale_cache_file(tmp_path):
+    import json
+    import os
+    import time
+
+    client = ScryfallClient(cache_dir=tmp_path / "scryfall")
+    path = client._cache_path("exact", "Sol Ring")
+    path.write_text(json.dumps({"name": "Sol Ring", "set": "c21"}), encoding="utf-8")
+    old = time.time() - 400 * 24 * 3600
+    os.utime(path, (old, old))
+    service = CardCompareService(aggregator=Aggregator(adapters=[StubAdapter("cernyrytir", offers=[])]), scryfall=client)
+    async with Env(tmp_path, service=service, quota=QuotaSettings(enabled=False)) as env:
+        service._scryfall_down_until = time.monotonic() + 60
+        r = await env.client().get("/v1/cards/lookup", params={"name": "Sol Ring"})
+        assert r.status_code == 200 and r.json()["name"] == "Sol Ring"

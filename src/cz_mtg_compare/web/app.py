@@ -29,14 +29,15 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from starlette.background import BackgroundTask
 
 from .. import http_client
 from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
-from ..db.models import OAuthIdentity, Session, User
+from ..db.models import Feedback, OAuthIdentity, SearchUsage, Session, User
 from ..decklist import DecklistError, parse_decklist
 from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
@@ -52,6 +53,7 @@ from ..service import (
     shop_listed_name,
 )
 from .account import delete_user_account
+from .account_export import build_account_export
 from .auth_config import AuthCookieSettings
 from .auth_schemas import (
     AccountDeleteRequest,
@@ -115,7 +117,7 @@ from .quota import (
     positive_int_env,
     register_quota_routes,
 )
-from .rate_limit import RateLimitMiddleware, RateLimitSettings
+from .rate_limit import RateLimitMiddleware, RateLimitSettings, UserWindowLimit
 from .schemas import (
     AutocompleteResponse,
     CompareResponse,
@@ -134,6 +136,10 @@ log = logging.getLogger(__name__)
 # clean 422 before reaching the service layer.
 AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
+# /v1/health gives the database this long to answer a one-row read.
+HEALTH_DB_TIMEOUT_S = 2.0
+# Account data exports per user and hour.
+EXPORTS_PER_HOUR = 5
 # Whole name check (batched lookups plus per-name fallbacks).
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
@@ -237,6 +243,7 @@ def create_app(
     mail_cap = AddressMailCap()
     mail_budget = MailBudget.from_env(now_fn)
     signup_counter = DailyCounter()
+    export_limit = UserWindowLimit(EXPORTS_PER_HOUR, 3600)
     signup_per_ip = positive_int_env("CZ_MTG_SIGNUP_PER_IP_PER_DAY", 5)
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
 
@@ -254,6 +261,16 @@ def create_app(
             old = await db.get(Session, current.id)
             if old is not None:
                 await delete_session(db, old)
+
+    async def _settle(db: Any, *, commit: bool = False) -> bool:
+        """Flush or commit; False (rolled back) when a concurrent request won a
+        unique constraint, e.g. two callbacks creating the same new user."""
+        try:
+            await (db.commit() if commit else db.flush())
+        except IntegrityError:
+            await db.rollback()
+            return False
+        return True
 
     async def _reset_password_mail_quietly(email: str) -> None:
         # Runs after the response, so known and unknown addresses cost the
@@ -286,7 +303,7 @@ def create_app(
         engine = create_engine_from_settings(settings)
         app.state.db_engine = engine
         app.state.session_factory = session_factory_from_engine(engine)
-        await run_maintenance(app.state.session_factory, quota)
+        await run_maintenance(app.state.session_factory, quota, prune=False)
         maintenance = asyncio.create_task(
             maintenance_loop(app.state.session_factory, quota)
         )
@@ -359,8 +376,19 @@ def create_app(
         )
 
     @app.get("/v1/health", tags=["meta"])
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    async def health() -> JSONResponse:
+        """Liveness plus a database round trip, so uptime monitoring sees a
+        broken database. A real table read, not ``SELECT 1``: SQLite answers that
+        without touching the file, so a missing schema or a corrupt file would
+        pass. The body never carries error detail."""
+        try:
+            async with asyncio.timeout(HEALTH_DB_TIMEOUT_S):
+                async with app.state.session_factory() as db:
+                    await db.execute(select(User.id).limit(1))
+        except Exception as exc:  # noqa: BLE001 - any failure means unavailable
+            log.warning("health check failed: %s", type(exc).__name__)
+            return JSONResponse(status_code=503, content={"status": "unavailable"})
+        return JSONResponse(content={"status": "ok"})
 
     @app.get("/v1/config", tags=["meta"])
     def public_config() -> dict[str, Any]:
@@ -948,6 +976,41 @@ def create_app(
                 headers=headers,
             )
 
+    @app.get("/v1/auth/account/export", tags=["auth"])
+    async def account_export(request: Request) -> JSONResponse:
+        """Download everything held about the signed-in account (GDPR 15, 20)."""
+        headers = {"Cache-Control": "no-store"}
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return JSONResponse(
+                status_code=401, content={"detail": "authentication required"}, headers=headers
+            )
+        # A lax cookie rides along on a top-level GET from another site; refuse
+        # before the budget is counted. No header (non-browser client) is fine.
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+            return JSONResponse(
+                status_code=403, content={"detail": "cross-site request"}, headers=headers
+            )
+        retry = export_limit.hit(session.user_id)
+        if retry:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests"},
+                headers={**headers, "Retry-After": str(retry)},
+            )
+        now = now_fn().astimezone(UTC)
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return JSONResponse(
+                    status_code=401, content={"detail": "authentication required"}, headers=headers
+                )
+            body = await build_account_export(db, user, now)
+        headers["Content-Disposition"] = (
+            f'attachment; filename="cardtutor-export-{now.date().isoformat()}.json"'
+        )
+        return JSONResponse(content=body, headers=headers)
+
     @app.post(
         "/v1/auth/signup",
         response_model=AuthenticatedUser,
@@ -1242,30 +1305,35 @@ def create_app(
                 content={"detail": "google oauth not configured"},
             )
 
-        generic_invalid = JSONResponse(
-            status_code=400,
-            content={"detail": "invalid oauth callback"},
-        )
+        def to_site(reason: str) -> RedirectResponse:
+            # The browser lands on the website, never on a JSON body. The
+            # reasons (cancelled, failed, link_refused) are a contract with the frontend,
+            # see docs/dev/auth-and-security.md.
+            return RedirectResponse(
+                url=f"{public_base_url}/auth.html?oauth_error={reason}", status_code=303
+            )
 
-        if error is not None or not code or not state:
-            return generic_invalid
+        generic_invalid = to_site("failed")
 
         cur_session = request.state.session
-        if cur_session is None or not cur_session.oauth_state:
-            return generic_invalid
-
         factory = request.app.state.session_factory
 
         # Single-use: snapshot the expected state and clear the row
-        # BEFORE comparing. Even a failed attempt burns the slot, so an
-        # attacker who can replay the callback URL or brute-force the
+        # BEFORE looking at anything else. Every callback burns the slot, so
+        # an attacker who can replay the callback URL or brute-force the
         # state value can't keep trying.
-        expected_state = cur_session.oauth_state
-        async with factory() as db:
-            row = await db.get(type(cur_session), cur_session.id)
-            if row is not None:
-                row.oauth_state = None
-                await db.commit()
+        expected_state = cur_session.oauth_state if cur_session is not None else None
+        if expected_state:
+            async with factory() as db:
+                row = await db.get(type(cur_session), cur_session.id)
+                if row is not None:
+                    row.oauth_state = None
+                    await db.commit()
+
+        if error == "access_denied":
+            return to_site("cancelled")
+        if error is not None or not code or not state or not expected_state:
+            return generic_invalid
 
         # Constant-time compare mirrors the CSRF middleware's pattern.
         import hmac as _hmac
@@ -1314,13 +1382,15 @@ def create_app(
                         password_hash=None,
                     )
                     db.add(user)
-                    await db.flush()
+                    if not await _settle(db):
+                        return generic_invalid
                 elif user.password_hash is not None or not user.email_verified:
                     # The address was registered with a password (verified or
                     # not): whoever did that may not own it, and a squatter's
                     # password must not survive the real owner's Google login.
                     # Drop the password, sessions and outstanding tokens
                     # before the real owner takes over.
+                    squatted = not user.email_verified
                     user.email_verified = True
                     user.password_hash = None
                     await db.execute(delete(Session).where(Session.user_id == user.id))
@@ -1330,12 +1400,26 @@ def create_app(
                     await db.execute(
                         delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
                     )
+                    # An unverified holder may be a squatter: their history must
+                    # not become the owner's, so drop their searches and detach
+                    # their feedback the way delete_user_account does. A verified
+                    # account already proved the mailbox: its history is the
+                    # owner's and stays. The subscription row is kept either way:
+                    # an unverified account cannot check out, and a verified one
+                    # keeps its billing relationship.
+                    if squatted:
+                        await db.execute(delete(SearchUsage).where(SearchUsage.user_id == user.id))
+                        await db.execute(
+                            update(Feedback)
+                            .where(Feedback.user_id == user.id)
+                            .values(user_id=None, email=None)
+                        )
 
                 # A verified, password-less account that already has a Google
                 # identity with another subject: a second Google account must
                 # not take it over (one identity per provider and user).
                 if await has_provider_identity(db, user.id, "google"):
-                    return generic_invalid
+                    return to_site("link_refused")
 
                 db.add(
                     OAuthIdentity(
@@ -1345,7 +1429,8 @@ def create_app(
                         email=info.email,
                     )
                 )
-                await db.flush()
+                if not await _settle(db):
+                    return generic_invalid
 
             # Rotate session: drop the old anon row, mint a fresh one
             # bound to this user. Same pattern as the email/password
@@ -1354,7 +1439,8 @@ def create_app(
             if old is not None:
                 await delete_session(db, old)
             new_session = await create_session(db, auth, user_id=user.id)
-            await db.commit()
+            if not await _settle(db, commit=True):
+                return generic_invalid
 
             session_id = new_session.raw_id
             csrf_token = new_session.csrf_token

@@ -7,6 +7,8 @@ serialization) and the error handlers, not to re-test the engine.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -63,11 +65,62 @@ def client_factory():
     return _make
 
 
-def test_health(client_factory):
-    client = client_factory(_service(StubAdapter("tolarie", offers=[])))
-    r = client.get("/v1/health")
+def test_health(tmp_path):
+    import sqlalchemy
+
+    from cz_mtg_compare.db.config import DatabaseSettings
+    from cz_mtg_compare.db.models import Base
+
+    engine = sqlalchemy.create_engine(f"sqlite:///{tmp_path / 'ok.db'}")
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    app = create_app(
+        _service(StubAdapter("tolarie", offers=[])),
+        db_settings=DatabaseSettings(url=f"sqlite+aiosqlite:///{tmp_path / 'ok.db'}"),
+    )
+    with TestClient(app) as client:  # lifespan: DB
+        r = client.get("/v1/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
+
+
+class _BrokenSession:
+    async def __aenter__(self):
+        raise RuntimeError("secret database host unreachable")
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _HangingSession:
+    async def __aenter__(self):
+        await asyncio.sleep(30)
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def test_health_is_503_for_an_empty_database_file(tmp_path):
+    """A file without the schema: SELECT 1 would pass, a real table read does not."""
+    from cz_mtg_compare.db.config import DatabaseSettings
+
+    app = create_app(db_settings=DatabaseSettings(url=f"sqlite+aiosqlite:///{tmp_path / 'empty.db'}"))
+    with TestClient(app) as client:
+        r = client.get("/v1/health")
+    assert (r.status_code, r.json()) == (503, {"status": "unavailable"})
+
+
+@pytest.mark.parametrize("session_cls", [_BrokenSession, _HangingSession])
+def test_health_is_503_without_detail_when_the_database_fails(
+    client_factory, monkeypatch, session_cls
+):
+    monkeypatch.setattr("cz_mtg_compare.web.app.HEALTH_DB_TIMEOUT_S", 0.05)
+    with client_factory(_service(StubAdapter("tolarie", offers=[]))) as client:
+        client.app.state.session_factory = session_cls
+        r = client.get("/v1/health")
+    assert r.status_code == 503
+    assert r.json() == {"status": "unavailable"}
+    assert "secret" not in r.text
 
 
 def test_list_shops(client_factory):
@@ -297,7 +350,6 @@ def test_default_app_uses_default_service():
     the health probe + that /v1/shops returns the real adapter set
     (non-empty)."""
     client = TestClient(default_app)
-    assert client.get("/v1/health").json() == {"status": "ok"}
     r = client.get("/v1/shops")
     assert r.status_code == 200
     assert len(r.json()) >= 1

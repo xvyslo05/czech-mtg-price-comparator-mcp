@@ -404,7 +404,7 @@ async def test_loop_survives_failures_and_cancels_cleanly(monkeypatch):
 async def test_lifespan_runs_maintenance_and_shuts_down(tmp_path, monkeypatch):
     runs = []
 
-    async def record(factory, quota):
+    async def record(factory, quota, **kwargs):
         runs.append(1)
 
     import cz_mtg_compare.web.app as app_mod

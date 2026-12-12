@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,16 @@ PRINTS_MAX_PAGES = 3
 PRINTS_TIMEOUT_S = 8.0
 # Unlike other cache entries, printings go stale when a card is reprinted.
 PRINTS_CACHE_TTL_S = 7 * 24 * 3600
+# Card data and printed (foreign) names change when a card is reprinted, so
+# these files expire too (judged by mtime). ``exact_cached`` ignores the limit.
+EXACT_CACHE_TTL_S = 30 * 24 * 3600
+PRINTED_NAMES_CACHE_TTL_S = 30 * 24 * 3600
+# Legacy ``fuzzy-*`` files (older versions) are only removed by the prune.
+LEGACY_CACHE_TTL_S = 30 * 24 * 3600
+# The prune keeps ``exact-*`` far longer than they are read as fresh:
+# ``exact_cached`` serves stale cards while Scryfall is down, so deleting them
+# 30 days after the fetch would leave that fallback about a day of reach.
+EXACT_PRUNE_AFTER_S = 365 * 24 * 3600
 # Not-found results live in memory only: a disk file per distinct name would let
 # anonymous clients grow the cache directory without bound.
 MISS_CACHE_MAX = 5000
@@ -43,6 +54,49 @@ def _default_cache_dir() -> Path:
     if env := os.environ.get("CZ_MTG_SCRYFALL_CACHE"):
         return Path(env).expanduser()
     return Path.home() / ".cache" / "cz-mtg-compare" / "scryfall"
+
+
+_PRUNE_AFTER_S = {
+    "exact": EXACT_PRUNE_AFTER_S,
+    "printed-names": PRINTED_NAMES_CACHE_TTL_S,
+    "prints": PRINTS_CACHE_TTL_S,
+    "fuzzy": LEGACY_CACHE_TTL_S,
+}
+# What _cache_path writes: ``{mode}-{safe}-{16 hex}.json``.
+_CACHE_FILE_RE = re.compile(r"(exact|printed-names|prints|fuzzy)-.*-[0-9a-f]{16}\.json")
+
+
+def prune_cache(cache_dir: Path | None = None) -> int:
+    """Delete cache files past their prune age; returns how many went. That is
+    the read max age, except ``exact-*`` (``EXACT_PRUNE_AFTER_S``).
+
+    Only regular files in ``cache_dir`` (not subdirectories, not symlinks)
+    whose names match the cache naming scheme are considered. Never raises:
+    a file or directory that cannot be handled is logged and skipped.
+    """
+    directory = cache_dir or _default_cache_dir()
+    now = time.time()
+    removed = 0
+    try:
+        entries = list(directory.iterdir())
+    except FileNotFoundError:  # nothing cached yet
+        return 0
+    except OSError as e:
+        log.warning("scryfall cache prune skipped: %r", e)
+        return 0
+    for path in entries:
+        match = _CACHE_FILE_RE.fullmatch(path.name)
+        if match is None:
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            if now - path.stat().st_mtime > _PRUNE_AFTER_S[match.group(1)]:
+                path.unlink()
+                removed += 1
+        except OSError as e:
+            log.warning("scryfall cache prune failed for one file: %r", e)
+    return removed
 
 
 def _key(name: str) -> str:
@@ -139,9 +193,12 @@ def _to_card_info(payload: dict[str, Any]) -> CardInfo:
 class ScryfallClient:
     """Throttled Scryfall lookup with persistent on-disk JSON cache.
 
-    Cache entries do not expire (except printings, see ``PRINTS_CACHE_TTL_S``): Scryfall card data rarely changes retroactively
-    and the user can wipe the directory at `CZ_MTG_SCRYFALL_CACHE` (defaults to
-    `~/.cache/cz-mtg-compare/scryfall/`) to force re-fetch. If the directory
+    Cache files expire by mtime: cards and printed names after 30 days, printings
+    after 7 (``EXACT_CACHE_TTL_S``, ``PRINTED_NAMES_CACHE_TTL_S``,
+    ``PRINTS_CACHE_TTL_S``); a stale file is a miss and is rewritten on refetch.
+    :meth:`exact_cached` ignores the age. The directory is `CZ_MTG_SCRYFALL_CACHE`
+    (defaults to `~/.cache/cz-mtg-compare/scryfall/`) and :func:`prune_cache`
+    cleans it daily. If the directory
     cannot be created the client works without a disk cache. An unreadable or
     invalid cache file counts as a miss.
     """
@@ -200,20 +257,23 @@ class ScryfallClient:
     def _cache_path(self, mode: str, name: str) -> Path:
         return self._cache_dir / f"{mode}-{_key(name)}.json"
 
-    def _read_cache(self, path: Path) -> dict[str, Any] | None:
+    def _read_cache(self, path: Path, max_age: float | None = None) -> dict[str, Any] | None:
         """The cached JSON object, or ``None`` (a miss) when disk caching is
-        off or the file is missing, unreadable or not a JSON object."""
+        off or the file is missing, unreadable, not a JSON object or (with
+        ``max_age``) older than that many seconds by mtime."""
         if not self._disk:
             return None
         try:
+            if max_age is not None and time.time() - path.stat().st_mtime >= max_age:
+                return None
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):  # includes JSONDecodeError and bad UTF-8
             return None
         return data if isinstance(data, dict) else None
 
-    def _read_card(self, path: Path) -> CardInfo | None:
-        """The cached card at ``path``; ``None`` for a miss or an invalid entry."""
-        return self._card_from(self._read_cache(path))
+    def _read_card(self, path: Path, max_age: float | None = EXACT_CACHE_TTL_S) -> CardInfo | None:
+        """The cached card at ``path``; ``None`` for a miss, a stale file or an invalid entry."""
+        return self._card_from(self._read_cache(path, max_age))
 
     @staticmethod
     def _card_from(cached: dict[str, Any] | None) -> CardInfo | None:
@@ -242,7 +302,7 @@ class ScryfallClient:
     async def resolve(self, name: str, *, exact: bool = False) -> CardInfo | None:
         mode = "exact" if exact else "fuzzy"
         cache_path = self._cache_path(mode, name)
-        cached = self._read_cache(cache_path)
+        cached = self._read_cache(cache_path, EXACT_CACHE_TTL_S)
         if cached is not None and cached.get("__not_found__"):  # legacy entry from older versions
             return None
         if (card := self._card_from(cached)) is not None:
@@ -283,16 +343,18 @@ class ScryfallClient:
             self._remember_alias(name, payload["name"])
         return _to_card_info(payload)
 
-    def _read_exact_cache(self, names: list[str]) -> tuple[dict[str, CardInfo], list[str]]:
+    def _read_exact_cache(
+        self, names: list[str], max_age: float | None = EXACT_CACHE_TTL_S
+    ) -> tuple[dict[str, CardInfo], list[str]]:
         found: dict[str, CardInfo] = {}
         todo: list[str] = []
         for name in names:
             path = self._cache_path("exact", name)
-            cached = self._read_cache(path)
+            cached = self._read_cache(path, max_age)
             if cached is None:
                 todo.append(name)
             elif not cached.get("__not_found__"):
-                card = self._read_card(path)
+                card = self._read_card(path, max_age)
                 if card is None:
                     todo.append(name)  # invalid entry: ask Scryfall again
                 else:
@@ -300,8 +362,11 @@ class ScryfallClient:
         return found, todo
 
     def exact_cached(self, names: list[str]) -> dict[str, CardInfo]:
-        """Like :meth:`exact_many` but from the on-disk cache only (no requests)."""
-        return self._read_exact_cache(names)[0]
+        """Like :meth:`exact_many` but from the on-disk cache only (no requests).
+
+        Stale files are returned too: used while Scryfall is down, when old
+        data beats none."""
+        return self._read_exact_cache(names, None)[0]
 
     async def exact_many(self, names: list[str]) -> dict[str, CardInfo]:
         """Cards whose exact (case-insensitive) name is in ``names``, keyed by
@@ -355,7 +420,7 @@ class ScryfallClient:
         lookup answers with an empty set without a request.
         """
         path = self._cache_path("printed-names", name)
-        cached = self._read_cache(path)
+        cached = self._read_cache(path, PRINTED_NAMES_CACHE_TTL_S)
         if cached is not None and isinstance(cached.get("names"), list):
             return {n for n in cached["names"] if isinstance(n, str)}
         if self._is_miss("printed-names", name) or self._is_miss("printed-names-failed", name):
