@@ -221,7 +221,7 @@ class ScryfallClient:
             return None
         try:
             return _to_card_info(cached)
-        except Exception:
+        except Exception:  # noqa: BLE001 - corrupt cache entry: treat as miss
             return None
 
     def _write_cache(self, path: Path, payload: dict[str, Any]) -> None:
@@ -427,7 +427,7 @@ class ScryfallClient:
         if cached is not None and isinstance(cached.get("prints"), list):
             try:
                 return [CardPrint(**p) for p in cached["prints"] if isinstance(p, dict)]
-            except Exception:
+            except Exception:  # noqa: BLE001 - invalid entry: fetch again
                 pass  # invalid entry: fetch again
         if self._is_miss("prints", name):
             return []

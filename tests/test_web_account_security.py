@@ -315,7 +315,7 @@ def test_change_wrong_current_400(client):
 
 
 def test_change_success_revokes_other_sessions_keeps_current_and_reset_tokens(env):
-    app, engine, mailer = env
+    app, _engine, mailer = env
     with TestClient(app) as c:
         _signup(c)
         other = _login(app)

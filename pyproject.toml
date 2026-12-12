@@ -118,6 +118,13 @@ target-version = "py311"
 # Explicit rule set; ruff is pinned in the dev extra and in CI, so new rules
 # never appear without a deliberate change here. See docs/dev/testing.md.
 select = ["E4", "E7", "E9", "F", "I", "B", "UP", "BLE", "SIM", "C4", "PIE", "RET", "RUF"]
+# Ambiguous-unicode rules: the code base handles Czech text, typographic quotes
+# and dashes on purpose (name normalisation, decklist parsing, tests for both).
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# B018: a bare expression is the assertion (it must not raise).
+"tests/**" = ["B018"]
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body", "fastapi.Path", "fastapi.Cookie"]
+extend-immutable-calls = ["zoneinfo.ZoneInfo", "fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body", "fastapi.Path", "fastapi.Cookie"]

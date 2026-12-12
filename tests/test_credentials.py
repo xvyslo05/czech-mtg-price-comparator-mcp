@@ -15,7 +15,7 @@ def _isolated_cache(monkeypatch: pytest.MonkeyPatch):
     """Each test starts with no inherited CZ_MTG_*_USER/PASS env vars and an
     empty 1Password resolution cache."""
     for key in list(__import__("os").environ):
-        if key.startswith("CZ_MTG_") and (key.endswith("_USER") or key.endswith("_PASS")):
+        if key.startswith("CZ_MTG_") and key.endswith(("_USER", "_PASS")):
             monkeypatch.delenv(key, raising=False)
     credentials.reset_secret_cache()
     yield
@@ -85,9 +85,11 @@ def test_op_reference_resolved_and_cached(monkeypatch: pytest.MonkeyPatch) -> No
 def test_op_cli_missing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CZ_MTG_NAJADA_USER", "op://Personal/Najada/username")
     monkeypatch.setenv("CZ_MTG_NAJADA_PASS", "literal-pass")
-    with patch.object(credentials.shutil, "which", return_value=None):
-        with pytest.raises(credentials.CredentialError, match=r"'op' CLI"):
-            credentials.credentials_for("najada")
+    with (
+        patch.object(credentials.shutil, "which", return_value=None),
+        pytest.raises(credentials.CredentialError, match=r"'op' CLI"),
+    ):
+        credentials.credentials_for("najada")
 
 
 def test_op_read_failure_surfaced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,11 +99,12 @@ def test_op_read_failure_surfaced(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         raise subprocess.CalledProcessError(returncode=1, cmd=argv, output="", stderr="not signed in")
 
-    with patch.object(credentials.shutil, "which", return_value="/usr/local/bin/op"), patch.object(
-        credentials.subprocess, "run", side_effect=fake_run
+    with (
+        patch.object(credentials.shutil, "which", return_value="/usr/local/bin/op"),
+        patch.object(credentials.subprocess, "run", side_effect=fake_run),
+        pytest.raises(credentials.CredentialError, match="not signed in"),
     ):
-        with pytest.raises(credentials.CredentialError, match="not signed in"):
-            credentials.credentials_for("najada")
+        credentials.credentials_for("najada")
 
 
 def test_op_read_empty_value_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,8 +114,9 @@ def test_op_read_empty_value_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(argv, **kwargs):  # type: ignore[no-untyped-def]
         return subprocess.CompletedProcess(argv, 0, stdout="\n", stderr="")
 
-    with patch.object(credentials.shutil, "which", return_value="/usr/local/bin/op"), patch.object(
-        credentials.subprocess, "run", side_effect=fake_run
+    with (
+        patch.object(credentials.shutil, "which", return_value="/usr/local/bin/op"),
+        patch.object(credentials.subprocess, "run", side_effect=fake_run),
+        pytest.raises(credentials.CredentialError, match="empty value"),
     ):
-        with pytest.raises(credentials.CredentialError, match="empty value"):
-            credentials.credentials_for("najada")
+        credentials.credentials_for("najada")

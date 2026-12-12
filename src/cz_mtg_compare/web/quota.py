@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
-from typing import Any, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, FastAPI, Query, Request
@@ -420,7 +420,7 @@ class QuotaService:
     def _unavailable() -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": "search temporarily unavailable"})
 
-    _DETAILS = {
+    _DETAILS: ClassVar[dict[str, str]] = {
         "plan_required": "plan required",
         "quota_exceeded": "daily search limit reached",
         "shop_locked": "shop not available on this plan",

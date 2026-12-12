@@ -358,7 +358,7 @@ class Aggregator:
                 error=SearchError(code="timeout", message="Shop request timed out"),
             )
             return adapter, status, [], 0, "Timeout: Shop request timed out"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - adapters must never crash a search
             if _is_shop_fault(exc) and not _is_paused_429(exc):
                 outcome = "fault"
             # Keep exception detail in local logs only. Adapter exceptions may

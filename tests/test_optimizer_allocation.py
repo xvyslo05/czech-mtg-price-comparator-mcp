@@ -195,7 +195,7 @@ async def test_shopping_plan_one_line_per_allocation():
     by_shop = {g.shop: g for g in result.shopping_plan}
     assert by_shop["untap"].lines[0].language == "EN"
     najada = by_shop["najada"]
-    assert [(l.edition, l.quantity, l.unit_price_czk, l.subtotal_czk) for l in najada.lines] == [
+    assert [(ln.edition, ln.quantity, ln.unit_price_czk, ln.subtotal_czk) for ln in najada.lines] == [
         ("B", 1, 60, 60), ("C", 2, 70, 140)]
     assert najada.items_count == 2 and najada.cards_count == 3
     assert najada.subtotal_czk == 200
@@ -512,7 +512,7 @@ async def test_shared_stock_goes_to_most_constrained_entry_regardless_of_order()
         result = await _run(agg(), deck)
         assert all(p.allocations for p in result.picks), deck
         assert result.cheapest_split_missing == []
-        assert [p.name for p in result.picks] == [l for l in (d.split(" ", 1)[1] for d in deck.split("\n"))]
+        assert [p.name for p in result.picks] == [d.split(" ", 1)[1] for d in deck.split("\n")]
 
 
 async def test_overflow_prefers_unknown_stock_over_known_out_of_stock():

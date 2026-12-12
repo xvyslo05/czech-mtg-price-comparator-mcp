@@ -55,7 +55,7 @@ ALL_SHOPS: tuple[ShopId, ...] = (
 )
 
 
-class Condition(str, Enum):
+class Condition(str, Enum):  # noqa: UP042 - keep (str, Enum): StrEnum changes str() and format() output
     NM = "NM"
     EX = "EX"
     GD = "GD"

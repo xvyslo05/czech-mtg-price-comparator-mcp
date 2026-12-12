@@ -142,14 +142,14 @@ async def test_shopping_plan_groups_picks_by_shop():
     assert set(by_shop.keys()) == {"najada", "tolarie"}
 
     najada = by_shop["najada"]
-    najada_names = {l.name for l in najada.lines}
+    najada_names = {ln.name for ln in najada.lines}
     assert najada_names == {"Lightning Bolt", "Counterspell"}
     assert najada.cards_count == 4 + 2
     assert najada.items_count == 2
     assert najada.subtotal_czk == 35 * 4 + 30 * 2
 
     tolarie = by_shop["tolarie"]
-    assert {l.name for l in tolarie.lines} == {"Sol Ring"}
+    assert {ln.name for ln in tolarie.lines} == {"Sol Ring"}
     assert tolarie.subtotal_czk == 25 * 2
 
     # Plan is sorted by descending subtotal -> najada first (200 > 50).
@@ -170,7 +170,7 @@ async def test_shopping_plan_skips_missing_cards():
 
     assert len(result.shopping_plan) == 1
     only = result.shopping_plan[0]
-    assert {l.name for l in only.lines} == {"Lightning Bolt"}
+    assert {ln.name for ln in only.lines} == {"Lightning Bolt"}
 
 
 @pytest.mark.asyncio
@@ -357,7 +357,7 @@ async def test_fewest_shops_consolidates_when_within_tolerance():
     # Single-shop plan.
     assert len(result.shopping_plan) == 1
     assert result.shopping_plan[0].shop == "cernyrytir"
-    assert {l.name for l in result.shopping_plan[0].lines} == {"A", "B"}
+    assert {ln.name for ln in result.shopping_plan[0].lines} == {"A", "B"}
     # picks reflect the consolidated choice.
     assert all(p.chosen.shop == "cernyrytir" for p in result.picks if p.chosen)
 
@@ -443,7 +443,7 @@ async def test_fewest_shops_with_globally_missing_card():
     assert result.consolidated_total_czk == 50
     # Plan has one shop, one line (no entry for the missing card).
     assert len(result.shopping_plan) == 1
-    assert {l.name for l in result.shopping_plan[0].lines} == {"A"}
+    assert {ln.name for ln in result.shopping_plan[0].lines} == {"A"}
 
 
 @pytest.mark.asyncio

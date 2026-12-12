@@ -266,6 +266,4 @@ def _matches(parsed: dict[str, Any], query: SearchQuery, tags: Any) -> bool:
     if query.name.casefold() not in parsed["name"].casefold():
         return False
     edition_filter = (query.edition or "").casefold()
-    if edition_filter and edition_filter not in (parsed["edition"] or "").casefold():
-        return False
-    return True
+    return not edition_filter or edition_filter in (parsed["edition"] or "").casefold()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any, Literal
 
@@ -258,10 +259,8 @@ def main() -> None:
     finally:
         import asyncio
 
-        try:
+        with contextlib.suppress(RuntimeError):
             asyncio.run(close_client())
-        except RuntimeError:
-            pass
 
 
 if __name__ == "__main__":

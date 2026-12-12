@@ -315,8 +315,8 @@ async def test_last_seen_is_written_at_most_once_a_minute(tmp_path):
 
 
 def _usage(subject, day, key, user_id=None):
-    return dict(id=key, subject=subject, user_id=user_id, day=day, kind="card", key=key,
-                label=key, created_at=utc(2026, 1, 1))
+    return {"id": key, "subject": subject, "user_id": user_id, "day": day, "kind": "card", "key": key,
+            "label": key, "created_at": utc(2026, 1, 1)}
 
 
 async def test_maintenance_purges_old_rows_only(tmp_path):
@@ -337,10 +337,10 @@ async def test_maintenance_purges_old_rows_only(tmp_path):
             ])
             S = Session.__table__
             conn.execute(sqlalchemy.insert(S), [
-                dict(id="expired", user_id=None, csrf_token="c", created_at=now,
-                     last_seen_at=now, expires_at=now - timedelta(minutes=1)),
-                dict(id="live", user_id=None, csrf_token="c", created_at=now,
-                     last_seen_at=now, expires_at=now + timedelta(hours=1)),
+                {"id": "expired", "user_id": None, "csrf_token": "c", "created_at": now,
+                 "last_seen_at": now, "expires_at": now - timedelta(minutes=1)},
+                {"id": "live", "user_id": None, "csrf_token": "c", "created_at": now,
+                 "last_seen_at": now, "expires_at": now + timedelta(hours=1)},
             ])
             for table, cls in (("email_verification_tokens", EmailVerificationToken),
                                ("password_reset_tokens", PasswordResetToken)):
@@ -353,8 +353,8 @@ async def test_maintenance_purges_old_rows_only(tmp_path):
                     ("new-expired", now - timedelta(days=2), now - timedelta(days=1), None),
                 ]
                 conn.execute(sqlalchemy.insert(T), [
-                    dict(id=f"{table}-{n}", user_id=uid, token_hash=f"{table}-{n}",
-                         created_at=c, expires_at=e, used_at=u) for n, c, e, u in rows])
+                    {"id": f"{table}-{n}", "user_id": uid, "token_hash": f"{table}-{n}",
+                     "created_at": c, "expires_at": e, "used_at": u} for n, c, e, u in rows])
         factory = session_factory_from_engine(env.app.state.db_engine)
         await maintenance.run_maintenance(factory, quota)
 

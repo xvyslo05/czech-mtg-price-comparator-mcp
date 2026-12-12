@@ -1,6 +1,7 @@
 """Parser hardening (long lines, ReDoS), Arena/Archidekt sections and tags."""
 from __future__ import annotations
 
+import contextlib
 import time
 
 import pytest
@@ -10,10 +11,8 @@ from cz_mtg_compare.decklist import DecklistError, DeckSection, parse_decklist
 
 def _timed(text: str) -> float:
     start = time.perf_counter()
-    try:
+    with contextlib.suppress(DecklistError):
         parse_decklist(text)
-    except DecklistError:
-        pass
     return time.perf_counter() - start
 
 

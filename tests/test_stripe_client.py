@@ -132,7 +132,7 @@ async def test_price_lookup_cached_on_hit_only():
     ])
     respx.post(f"{API}/checkout/sessions").respond(json={"url": "https://stripe/pay"})
     p = provider()
-    kwargs = dict(user_id="u", email="a@b.c", customer_id="cus_1", plan=PREMIUM, success_url="s", cancel_url="c")
+    kwargs = {"user_id": "u", "email": "a@b.c", "customer_id": "cus_1", "plan": PREMIUM, "success_url": "s", "cancel_url": "c"}
     with pytest.raises(BillingProviderError):
         await p.create_checkout(**kwargs)  # missing price is an error, not cached
     await p.create_checkout(**kwargs)

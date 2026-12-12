@@ -189,7 +189,7 @@ def test_config_advertises_feedback(client):
 def test_mirror_disabled_makes_no_http_call(client, env, monkeypatch):
     monkeypatch.setenv("CZ_MTG_FEEDBACK_GITHUB_TOKEN", "ghp_secret")  # repo missing
     route = respx.post(ISSUES_URL).respond(201, json={"html_url": "x"})
-    app, engine = env
+    _app, engine = env
     with TestClient(create_app(
             db_settings=DatabaseSettings(url=str(engine.url).replace("sqlite:", "sqlite+aiosqlite:")),
             auth_settings=AuthCookieSettings(secure=False, samesite="lax"),
@@ -260,9 +260,8 @@ def test_github_failure_keeps_row_and_logs_safely(tmp_path, monkeypatch, caplog,
     else:
         respx.post(ISSUES_URL).respond(201, json={"nope": 1})
     try:
-        with caplog.at_level(logging.WARNING):
-            with TestClient(app) as c:
-                r = c.post("/v1/feedback", json={**GOOD, "message": "very private words here"})
+        with caplog.at_level(logging.WARNING), TestClient(app) as c:
+            r = c.post("/v1/feedback", json={**GOOD, "message": "very private words here"})
         assert r.status_code == 201
         (row,) = _rows(engine)
         assert row["github_issue_url"] is None
@@ -287,7 +286,7 @@ def test_settings_from_env(monkeypatch):
 
 
 def test_account_deletion_anonymizes_feedback(client, env):
-    user_id, headers = _login(client)
+    _user_id, headers = _login(client)
     client.post("/v1/feedback", json={**GOOD, "email": "u@example.com"}, headers=headers)
     other = TestClient(env[0])
     with other:

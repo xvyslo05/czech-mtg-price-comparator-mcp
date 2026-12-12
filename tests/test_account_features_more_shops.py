@@ -49,7 +49,7 @@ def _isolated_creds(monkeypatch: pytest.MonkeyPatch):
     import os
 
     for key in list(os.environ):
-        if key.startswith("CZ_MTG_") and (key.endswith("_USER") or key.endswith("_PASS")):
+        if key.startswith("CZ_MTG_") and key.endswith(("_USER", "_PASS")):
             monkeypatch.delenv(key, raising=False)
     credentials.reset_secret_cache()
     yield

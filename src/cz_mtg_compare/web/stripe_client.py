@@ -6,6 +6,7 @@ never logged."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -103,10 +104,8 @@ class StripeBillingProvider:
             log.warning("stripe request failed: %s", type(exc).__name__)
             raise BillingProviderError() from None
         body: Any = None
-        try:
+        with contextlib.suppress(ValueError):
             body = response.json()
-        except ValueError:
-            pass
         if response.status_code >= 400:
             error = body.get("error") if isinstance(body, dict) else None
             code = error.get("code") if isinstance(error, dict) else None

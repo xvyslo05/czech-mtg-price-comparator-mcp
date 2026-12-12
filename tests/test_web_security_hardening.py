@@ -196,6 +196,7 @@ async def test_security_headers_do_not_buffer_streams():
             requested = True
             return {"type": "http.request", "body": b"", "more_body": False}
         await asyncio.Event().wait()  # no disconnect: block like a live connection
+        return None
 
     scope = {"type": "http", "method": "POST", "path": "/v1/decklists/optimize/stream",
              "headers": [], "query_string": b""}

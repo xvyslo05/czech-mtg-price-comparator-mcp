@@ -112,5 +112,5 @@ async def _reset_http_client():
     yield
     try:
         await _http_client.close_client()
-    except Exception:
+    except Exception:  # noqa: BLE001 - teardown: drop a client that cannot close
         _http_client._client = None

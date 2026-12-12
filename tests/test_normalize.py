@@ -99,7 +99,7 @@ def test_strip_card_suffixes_with_split_card_name():
 
 def test_strip_card_suffixes_does_not_loop_on_pathological_input():
     """Defensive: an input that's just nested parens shouldn't hang or crash."""
-    name, foil, cond = strip_card_suffixes("X (Promo) (Promo) (Promo)")
+    name, foil, _cond = strip_card_suffixes("X (Promo) (Promo) (Promo)")
     # Whatever the result, the function must terminate.
     assert isinstance(name, str)
     assert isinstance(foil, bool)

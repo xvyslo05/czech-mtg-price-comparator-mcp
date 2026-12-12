@@ -177,7 +177,7 @@ def _row_count(sync_url: str, table: str) -> int:
 
 def test_start_redirects_to_google_with_state(app_factory):
     client_stub = _RecordingGoogleOAuthClient()
-    app, sync_url, auth, settings = app_factory(oauth_client=client_stub)
+    app, sync_url, _auth, _settings = app_factory(oauth_client=client_stub)
 
     with TestClient(app, follow_redirects=False) as client:
         r = client.get("/v1/auth/oauth/google/start")
@@ -655,7 +655,7 @@ def test_linking_a_verified_account_clears_password_and_sessions(app_factory):
             conn.execute(sqlalchemy.text("UPDATE users SET email_verified = 1"))
         eng.dispose()
 
-        client, r = _google_signin(app, stub)
+        _client, r = _google_signin(app, stub)
         assert r.status_code == 302
         assert _row_count(sync_url, "oauth_identities") == 1
         # A password registered for this address does not survive the owner's

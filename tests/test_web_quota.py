@@ -228,7 +228,7 @@ async def test_decklist_gating(tmp_path):
         assert q["decklists"] == {"limit": 0, "used": 0, "remaining": 0, "max_cards": 0}
         assert r.json()["quota"]["shops"] == ["cernyrytir"]
 
-        free, uid = await env.user("f@example.com", ip="198.51.100.11")
+        free, _uid = await env.user("f@example.com", ip="198.51.100.11")
         r = await free.post("/v1/decklists/optimize", json={"decklist": DECK})
         assert r.status_code == 200 and "picks" in r.json()  # bulk search draws on the unified daily budget
         # same list, other strategy / order / quantities spelled the same: free repeat

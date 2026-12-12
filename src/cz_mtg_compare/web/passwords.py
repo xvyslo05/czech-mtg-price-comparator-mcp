@@ -44,7 +44,7 @@ def verify_password(stored_hash: str, plaintext: str) -> bool:
         return _hasher.verify(stored_hash, plaintext)
     except (VerifyMismatchError, InvalidHashError):
         return False
-    except Exception:
+    except Exception:  # noqa: BLE001 - verify must never raise: any failure is a mismatch
         # Argon2 can raise other low-level errors on malformed inputs.
         # The caller only cares about pass/fail.
         return False

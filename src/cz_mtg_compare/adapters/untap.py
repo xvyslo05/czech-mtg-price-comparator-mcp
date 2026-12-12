@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import re
 import urllib.parse
 from html import unescape
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from selectolax.parser import HTMLParser, Node
 
@@ -14,6 +15,9 @@ from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import parse_price_czk
 from .base import Deadline, ShopAdapter
+
+if TYPE_CHECKING:
+    import httpx
 
 BASE = "https://untap.cz"
 # Prestashop's Czech localized URLs. URL-encoded explicitly so the URL is
@@ -374,7 +378,7 @@ class UntapAdapter(ShopAdapter):
                 "untap cart returned HTML, not JSON — Prestashop AJAX dispatch "
                 "failed (session reset, blocked, or template changed). Try "
                 "shop_login again."
-            )
+            ) from None
         if isinstance(payload, dict) and payload.get("hasError"):
             errors = payload.get("errors", []) or []
             errors_text = "; ".join(str(e) for e in errors) or "<no message>"
@@ -383,10 +387,8 @@ class UntapAdapter(ShopAdapter):
             if "token" in errors_text.lower() or "Bezpečnostní" in errors_text:
                 self._static_token = None
                 resp = await _post_once()
-                try:
+                with contextlib.suppress(ValueError):
                     payload = resp.json()
-                except ValueError:
-                    pass
                 if isinstance(payload, dict) and not payload.get("hasError"):
                     return payload
             raise RuntimeError(f"untap refused add_to_cart: {errors_text}")

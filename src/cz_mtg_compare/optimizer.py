@@ -52,7 +52,7 @@ def _max_concurrent_cards() -> int:
 
 
 # Called after each card finishes: (done, total, card_name, offer_count).
-ProgressCallback = Callable[[int, int, str, int], "None | Awaitable[None]"]
+ProgressCallback = Callable[[int, int, str, int], "Awaitable[None] | None"]
 
 # Hard cap on the number of distinct cards optimize() will search for in a
 # single call. Each unique card triggers up to one HTTP request per shop, so
@@ -534,7 +534,7 @@ class DecklistOptimizer:
                     if more is not None:
                         try:
                             targets.extend(await more)
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 - extra names are best effort
                             log.warning("extra card names unavailable: %s", type(exc).__name__)
                     offers = [o for o in offers if offer_matches(o.card_name, targets)]
             finally:
@@ -866,7 +866,7 @@ def _build_fewest_shops_picks(
         results[i] = allocate(best_mask, cards[i], used)
     picks = [
         _make_pick(entry, _allocations(results[i][0]), results[i][1], baseline_pick.alternatives)
-        for i, (entry, baseline_pick) in enumerate(zip(unique_entries, baseline_picks))
+        for i, (entry, baseline_pick) in enumerate(zip(unique_entries, baseline_picks, strict=False))
     ]
     return picks, best_key[2]
 
@@ -900,14 +900,14 @@ def _build_shopping_plan(picks: list[CardPick]) -> list[ShoppingGroup]:
     groups: list[ShoppingGroup] = []
     for shop, lines in by_shop.items():
         # Stable, readable order within a shop: cheapest first, then by name.
-        lines.sort(key=lambda l: (l.unit_price_czk, l.name.lower()))
+        lines.sort(key=lambda ln: (ln.unit_price_czk, ln.name.lower()))
         groups.append(
             ShoppingGroup(
                 shop=shop,
                 lines=lines,
                 items_count=len(lines),
-                cards_count=sum(l.quantity for l in lines),
-                subtotal_czk=_money(sum(l.subtotal_czk for l in lines)),
+                cards_count=sum(ln.quantity for ln in lines),
+                subtotal_czk=_money(sum(ln.subtotal_czk for ln in lines)),
             )
         )
 
