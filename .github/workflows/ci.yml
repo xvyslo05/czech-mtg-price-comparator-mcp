@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same Node.js 24 opt-in as publish.yml (see the comment there).
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Keep the version in step with the dev extra in pyproject.toml.
+      - name: Install ruff
+        run: python -m pip install ruff==0.17.7
+
+      - name: Ruff check
+        run: ruff check src scripts migrations tests
+
+  test:
+    name: Tests (Python 3.12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Production runs Ubuntu 24.04 with its system Python 3.12.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      # Same install order as production (docs/production.md): the pinned
+      # lock first, then the project itself without resolving dependencies.
+      # Editable, because the package reads its version from installed metadata.
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements.lock
+
+      - name: Install the project
+        run: python -m pip install --no-deps -e '.[web]'
+
+      # Live tests stay deselected through addopts in pyproject.toml.
+      - name: Run tests
+        run: python -m pytest -q
