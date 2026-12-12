@@ -72,7 +72,7 @@ async def run_maintenance(factory, quota: QuotaService) -> None:
         await quota.cleanup_anonymous(factory)
     try:
         await asyncio.to_thread(prune_cache)
-    except Exception as exc:  # noqa: BLE001 — housekeeping must never raise
+    except Exception as exc:  # noqa: BLE001 - housekeeping must never raise
         log.warning("scryfall cache prune failed: %s", type(exc).__name__)
 
 
