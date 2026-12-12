@@ -1,8 +1,8 @@
 # Testing
 
-Layout and conventions of the test suite, the shared fixtures and helpers, how web tests build the app and its database, how to run everything (including the opt-in live tests and the local web stack), and what is not configured.
+Layout and conventions of the test suite, the shared fixtures and helpers, how web tests build the app and its database, how to run everything (including the opt-in live tests and the local web stack), lint, and CI.
 
-Source files: `tests/conftest.py`, `tests/_factories.py`, `tests/_web_env.py`, `tests/fixtures/`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[project.optional-dependencies]`), `scripts/dev_web.py`, `docs/local-web.md`, `.github/workflows/publish.yml`.
+Source files: `tests/conftest.py`, `tests/_factories.py`, `tests/_web_env.py`, `tests/fixtures/`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[project.optional-dependencies]`), `scripts/dev_web.py`, `docs/local-web.md`, `.github/workflows/ci.yml`, `.github/workflows/publish.yml`.
 
 Verified against commit b164c43 on 2026-12-11.
 
@@ -137,14 +137,47 @@ PYTHONPATH=src .venv/bin/python -m pytest -m live -q          # live tests, real
 
 `PYTHONPATH=src` is needed unless the package is installed in editable mode; the migration tests spawn `python -m alembic`, which imports `cz_mtg_compare` from the environment (they inherit your `PYTHONPATH`; `_alembic` in `test_web_abuse_limits.py` sets it explicitly, `test_db.py` relies on the inherited environment or an editable install).
 
-**Live tests** (`tests/test_live_smoke.py`, marker `live`): hit real shop websites (adapter smoke per shop, aggregator multi-shop search). They are excluded by default, never run in the one workflow in the repository, and can fail when a shop changes its site or is down; failures there are signals to re-capture fixtures and fix the adapter, not flaky infrastructure. Run them sparingly: they send real requests to shops.
+**Live tests** (`tests/test_live_smoke.py`, marker `live`): hit real shop websites (adapter smoke per shop, aggregator multi-shop search). They are excluded by default, never run in CI, and can fail when a shop changes its site or is down; failures there are signals to re-capture fixtures and fix the adapter, not flaky infrastructure. Run them sparingly: they send real requests to shops.
 
 **Local web stack:** `python scripts/dev_web.py` from the repository root (requires `<repo>/.venv` with the web extra; it exits with a message otherwise). It sets local defaults without overriding an existing value (`CZ_MTG_DATABASE_URL` -> `.local/web.sqlite3`, `CZ_MTG_COOKIE_SECURE=false`, `CZ_MTG_PUBLIC_BASE_URL=http://127.0.0.1:5173`, `CZ_MTG_FX_CACHE=.local/cache`, `CZ_MTG_BILLING_DEV_FAKE=true` when no Stripe key is set), runs `alembic upgrade head` on the local database unless you set `CZ_MTG_DATABASE_URL` yourself, and `exec`s `python -m cz_mtg_compare.web.main --host 127.0.0.1 --port 8080`. The sibling web frontend runs on port 5173 (`cd ../czech-mtg-price-comparator-web && PORT=5173 npm run dev`). Details and the limits that apply locally: `docs/local-web.md`.
 
 ## 7. Lint, types, CI
 
-- No linter, formatter or type checker is configured: no `ruff`, `mypy`, `flake8` or `black` section in `pyproject.toml`, no pre-commit file, none in the dev extra. Code carries `# noqa` comments (`BLE001`, `SLF001`, `F401`) that suggest ruff-style rules were used at some point, but nothing enforces them. A change is "clean" when the test suite passes.
-- The only workflow in the repository is `.github/workflows/publish.yml` (tag `v*` or manual): builds the sdist and wheel and smoke-tests that the wheel installs and the MCP entry point loads. It does not run `pytest`. Not verified: whether tests run in some other CI (none is in the repository).
+### 7.1 Lint (ruff)
+
+Ruff is the only linter. It is pinned (`ruff==0.17.7`) in the `dev` extra of `pyproject.toml` and in `.github/workflows/ci.yml`, and the rule set is an explicit list in `[tool.ruff.lint] select`, because the default rules change with every ruff release. Bump the version and fix the new findings in one change. The formatter is not used; do not run `ruff format`.
+
+```bash
+ruff check src scripts migrations tests            # must print "All checks passed!"
+uvx ruff@0.17.7 check src scripts migrations tests # without installing it (same pinned version)
+```
+
+`target-version` is `py311` (the `requires-python` floor). Selected rules: `E4`, `E7`, `E9` and `F` (pycodestyle errors that are not style, pyflakes), `I` (import order), `B` (bugbear), `UP` (pyupgrade), `BLE` (blind `except`), `SIM`, `C4`, `PIE`, `RET`, `RUF`.
+
+- Left out: `RUF001`, `RUF002`, `RUF003` (ambiguous unicode). The code base handles Czech text, typographic quotes, dashes and non-breaking spaces on purpose (name normalisation, decklist parsing, the tests of both), so these would only produce noise.
+- `B008` is not suppressed with `noqa`: `fastapi.Depends`, `Query`, `Header`, `Body`, `Path`, `Cookie` and `zoneinfo.ZoneInfo` are listed in `[tool.ruff.lint.flake8-bugbear] extend-immutable-calls` (this also covers `RUF009` for the `ZoneInfo` dataclass default).
+- `per-file-ignores`: `tests/**` ignores `B018`, where a bare expression (`env.app`, `httpx.Headers(...).raw`) is the assertion that it does not raise.
+- `migrations/` is linted like the rest, but Alembic revisions are history: change imports or syntax only, never logic.
+
+**`noqa` convention.** Always name the rule and give a reason in the same comment: `except Exception:  # noqa: BLE001 - corrupt cache entry: refetch`. A broad `except Exception` is kept where it is intentional: adapters must never crash a search on unexpected HTML or network errors, Scryfall and cache reads are best effort, password verification must never raise. Prefer a narrow exception type when the code proves nothing else can be raised, and `contextlib.suppress(...)` for a plain `try/except/pass`. Do not keep `noqa` for rules that are not selected (`RUF100` removes unused suppressions). Other deliberate suppressions: `UP042` on `Condition` and `DeckSection` (`(str, Enum)` is kept because `StrEnum` changes `str()` and `format()` output), `E402` on the Rishada imports in `tests/test_account_features.py`.
+
+### 7.2 Types
+
+No type checker (`mypy`, `pyright`) is configured, and there is no pre-commit file. A change is clean when `ruff check` and the test suite pass; say that types are unchecked when you report it.
+
+### 7.3 CI
+
+`.github/workflows/ci.yml` runs on every `pull_request` and on `push` to `main` (read-only `contents` permission, one run per ref, a newer push cancels the older run). Two jobs on `ubuntu-24.04`:
+
+- **lint**: Python 3.12, `pip install ruff==0.17.7`, `ruff check src scripts migrations tests`.
+- **test**: Python 3.12 (production runs Ubuntu 24.04 with its system Python 3.12), pip cache keyed on `requirements.lock`. It installs the way production does (`docs/production.md`): `pip install -r requirements.lock`, then `pip install --no-deps -e '.[web]'` (editable because the package reads its version from installed metadata, which a test checks), and runs `python -m pytest -q`. Live tests stay deselected through `addopts` in `pyproject.toml`, so CI never touches real shops.
+
+`requirements.lock` is a `pip freeze` from a macOS, Python 3.14 development venv. Every pin has a wheel for Linux and CPython 3.12 on PyPI, so it installs in the test job; if a future regeneration pins something that does not, the test job is where it shows.
+
+The other workflow is `.github/workflows/publish.yml` (tag `v*` or manual): it builds the sdist and wheel and smoke-tests that the wheel installs and the MCP entry point loads. It does not run `pytest` or ruff.
+
+### 7.4 Other
+
 - `README.md` must be updated in the same change for user-facing behaviour (`CLAUDE.md` rule).
 - The exploratory QA scripts and notes (`EXPLORATORY-TESTING*.md`, `qa-round3/`) live outside the repository, in the project folder above it.
 
