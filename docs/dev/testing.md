@@ -8,7 +8,7 @@ Verified against commit b164c43 on 2026-12-11.
 
 ## 1. Size and layout
 
-`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q | tail -1` reports `1557/1567 tests collected (10 deselected)`: 1567 tests in total, 1557 selected by default. The 10 deselected ones are the `live` tests: 7 in `tests/test_live_smoke.py`, 1 in `tests/test_optimizer.py` (`test_optimizer_handles_full_commander_deck_live`) and 2 in `tests/test_scryfall.py`. All ten send real requests (shops or Scryfall). In a git worktree the main checkout's virtualenv imports the main checkout's installed package unless `PYTHONPATH=src` is set from the worktree; without it the collection of the newer test files fails on imports. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
+`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q | tail -1` reports `1569/1579 tests collected (10 deselected)`: 1579 tests in total, 1569 selected by default. The 10 deselected ones are the `live` tests: 7 in `tests/test_live_smoke.py`, 1 in `tests/test_optimizer.py` (`test_optimizer_handles_full_commander_deck_live`) and 2 in `tests/test_scryfall.py`. All ten send real requests (shops or Scryfall). In a git worktree the main checkout's virtualenv imports the main checkout's installed package unless `PYTHONPATH=src` is set from the worktree; without it the collection of the newer test files fails on imports. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
 
 | Area | Files (pattern) |
 |---|---|
@@ -20,7 +20,7 @@ Verified against commit b164c43 on 2026-12-11.
 | Infrastructure | `test_http_pacing.py`, `test_cache.py`, `test_fx.py`, `test_credentials.py`, `test_scryfall*.py`, `test_search_diagnostics.py` |
 | Web API (FastAPI) | `test_web_api.py`, `test_web_compare.py`, `test_web_autocomplete.py`, `test_web_prints.py`, `test_web_decklist_check.py`, `test_web_decklist_stream.py` |
 | Auth and security | `test_web_auth_passwords.py`, `test_web_auth_sessions.py`, `test_web_email_verification.py`, `test_web_account_security.py`, `test_web_oauth_google.py`, `test_web_mailer_smtp.py`, `test_web_abuse_limits.py`, `test_web_rate_limit.py`, `test_web_client_ip.py`, `test_web_security_hardening.py`, `test_web_beta_hardening.py` |
-| Quota, billing, feedback | `test_web_quota.py`, `test_web_billing.py`, `test_stripe_client.py`, `test_stripe_setup.py`, `test_web_feedback.py` |
+| Quota, billing, feedback | `test_web_quota.py`, `test_web_billing.py`, `test_stripe_client.py`, `test_stripe_setup.py`, `test_web_feedback.py`, `test_web_saved_lists.py` |
 | Database and scripts | `test_db.py`, `test_beta_stats.py` |
 | Live (opt-in) | `test_live_smoke.py` |
 

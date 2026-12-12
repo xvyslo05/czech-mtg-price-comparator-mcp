@@ -43,6 +43,7 @@ This is an MCP server. MCP is the protocol Claude Desktop (and other clients) us
 - **Optimize a Commander/Standard/Modern decklist** — paste the list in chat, get back either the cheapest cross-shop split (default) or a plan that consolidates into the fewest distinct shops (`strategy="fewest_shops"`, within a 10% price tolerance), plus each shop's solo total.
 - **Resolve card names** through Scryfall (canonical name, set/collector#, oracle text, multilingual printed names).
 - **Fall back to Cardmarket** for European pricing when CZ shops don't carry a card (optional, requires API credentials).
+- **(Web) Save card lists** — on the Card Tutor website a signed-in user with a verified e-mail can save up to 20 named card lists, rename or change them, open one to search it again, and delete it (HTTP API: `/v1/lists`, see below). No background price watching yet.
 - **(Optional) Log into a shop and manage your cart** for shops where account features are implemented. Currently: `najada` / `blacklotus` / `tolarie` / `rishada` (full — login + add/view/clear cart) and `untap` (login only). Černý rytíř login/cart is currently disabled (see [Limitations](#limitations)). See [Account features](#optional-account-features-login--cart). Credentials may be plain strings *or* `op://...` 1Password references.
 
 It does **not** place orders or send notifications — cart contents must still be checked out manually on each shop's website.
@@ -542,7 +543,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete / prints. `GET /v1/auth/csrf` (fetched before every write by the web client) has its own bucket with this limit. `POST /v1/decklists/check` has its own bucket with the `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` limit. Positive integer; invalid values raise at startup | `60` |
 | `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / logout / account delete / email verification request and confirm / billing checkout, checkout confirm and portal / feedback, plus the Google sign-in start and callback routes (`GET /v1/auth/oauth/google/start`, `.../callback`); `POST /v1/billing/webhook` is unlimited (Stripe signs it) | `10` |
 | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit shared by `/v1/decklists/optimize` and `/optimize/stream` (bucket `optimize`); `POST /v1/decklists/check` has its own bucket with the same limit | `3` |
-| `CZ_MTG_RATE_META_PER_MINUTE` | Web API: limit shared by the cheap read routes `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription` (`/v1/health` is unlimited). Positive integer; invalid values raise at startup | `120` |
+| `CZ_MTG_RATE_META_PER_MINUTE` | Web API: limit shared by the cheap read routes `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription`, and every method of `/v1/lists` and `/v1/lists/{id}` (`/v1/health` is unlimited). Positive integer; invalid values raise at startup | `120` |
 | `CZ_MTG_MAX_BODY_BYTES`       | Web API: largest accepted request body; bigger ones get `413 {"detail": "request too large"}` (checked via `Content-Length` and while a chunked body streams). Positive integer; invalid values raise at startup | `524288` |
 | `CZ_MTG_RATE_MAX_KEYS`        | Web API: max distinct client keys tracked by the limiter; when full, the least recently used key is evicted (a new client is never rejected for it) | `10000` |
 | `CZ_MTG_QUOTA_ENABLED`        | Web API: daily search quota master switch (`false`/`0`/`no`/`off` disable; then no quota counting, no shop restriction and no card cap, but bulk endpoints still need a login (`401`) and a verified e-mail (`402 plan_required`)) | `true` |
@@ -731,7 +732,7 @@ Claude will pass the flag through automatically.
 
 ## HTTP API (experimental)
 
-A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. Card search, shop lists and Scryfall lookups are public. Accounts (e-mail + password, Google sign-in), daily search quotas, bulk list search, billing and feedback require a session cookie (`401` / `402` otherwise, see below); the shop cart and credential vault are not exposed over HTTP yet. See also [`docs/web-search-contract.md`](docs/web-search-contract.md) (response shapes, multi-face names, autocomplete) and [`docs/local-web.md`](docs/local-web.md) (local development, request limits). Run anywhere you'd run the MCP server.
+A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. Card search, shop lists and Scryfall lookups are public. Accounts (e-mail + password, Google sign-in), daily search quotas, bulk list search, billing, saved lists and feedback require a session cookie (`401` / `402` otherwise, see below); the shop cart and credential vault are not exposed over HTTP yet. See also [`docs/web-search-contract.md`](docs/web-search-contract.md) (response shapes, multi-face names, autocomplete) and [`docs/local-web.md`](docs/local-web.md) (local development, request limits). Run anywhere you'd run the MCP server.
 
 ```bash
 pip install "cz-mtg-compare-mcp[web]"
@@ -769,6 +770,11 @@ Available endpoints (v1):
 | POST   | `/v1/billing/dev/cancel`   | Local development only (registered with `CZ_MTG_BILLING_DEV_FAKE`): cancel the fake subscription |
 | POST   | `/v1/billing/webhook`      | Stripe webhook (CSRF-exempt, signature-verified)               |
 | POST   | `/v1/feedback`             | `{category: bug\|idea\|shop\|other, message (10–4000), email?, page?, website?}` → `201 {ok}`; works without login, CSRF-protected, shares the `auth` rate limit; non-empty `website` (honeypot) is dropped silently |
+| GET    | `/v1/lists`                | Saved lists of the signed-in user with a verified e-mail: `{lists: [{id, name, cards, pieces, updated_at}], max_lists: 20}`, newest first |
+| POST   | `/v1/lists`                | `{name (1-80), text}` saves a card list (the bulk-search text; `422 no_cards` when no card parses, `409 list_limit` at 20) → `201` item |
+| GET    | `/v1/lists/{id}`           | One saved list with its text (`404` for a missing or foreign id) |
+| PATCH  | `/v1/lists/{id}`           | Rename and/or change the text (`name`, `text`; at least one) |
+| DELETE | `/v1/lists/{id}`           | Delete a saved list (`204`) |
 | GET    | `/v1/auth/csrf`            | Mint or refresh the CSRF token; sets the session + CSRF cookies |
 | GET    | `/v1/auth/whoami`          | Returns `{authenticated, user_id}` for the current session     |
 | POST   | `/v1/auth/signup`          | `{email, password}` → create account + log in (sets cookies) + send verification email |
@@ -812,7 +818,7 @@ Without `CZ_MTG_DATABASE_URL` the engine falls back to in-memory SQLite — fine
 
 **Startup guard.** When `CZ_MTG_PUBLIC_BASE_URL` names a non-loopback host the app is treated as production (a value that is set but not an http(s) URL with a host, such as `cardtutor.cz`, is an error; the `cz-mtg-compare-web` script refuses to start when it is unset, use a loopback URL for local work) and refuses to start (`RuntimeError` naming every missing item) unless: `CZ_MTG_DATABASE_URL` is set and not in-memory (`sqlite+aiosqlite://` counts as in-memory); SMTP is configured (`CZ_MTG_SMTP_HOST` + `CZ_MTG_SMTP_FROM`, otherwise mails and their tokens would only be logged); `CZ_MTG_QUOTA_HASH_SECRET` is set while the quota is enabled; and `CZ_MTG_COOKIE_SECURE` is not `false`; no `CZ_MTG_<SHOP>_USER` / `_PASS` / `_PASSWORD` or Cardmarket credential (`MKM_APP_TOKEN`, `MKM_APP_SECRET`, `MKM_ACCESS_TOKEN`, `MKM_ACCESS_TOKEN_SECRET`) is set (public searches would use the operator's shop accounts); `CZ_MTG_QUOTA_ENABLED` is not `false`; `CZ_MTG_PUBLIC_BASE_URL` is `https`; `CZ_MTG_TRUSTED_PROXIES` trusts no every-peer entry (`*`, `0.0.0.0/0`, `::/0`, in any comma-separated item); `CZ_MTG_COOKIE_SAMESITE` is not `none`; and `CZ_MTG_DATABASE_ECHO` is not true. Production also serves no `/docs`, `/redoc` or `/openapi.json`. Loopback base URLs, and objects injected into `create_app`, are never checked. The app refuses to start at all when `CZ_MTG_PUBLIC_BASE_URL` is unset or blank (including `uvicorn cz_mtg_compare.web.app:app`), unless `db_settings` or `auth_settings` are injected. See [`docs/production.md`](docs/production.md) for the operator checklist.
 
-**Retention.** At startup and then every 24 hours the app deletes search history (`search_usage` rows) older than 90 days, anonymous quota rows older than yesterday, expired sessions, and used or expired verification / reset tokens older than 7 days.
+**Retention.** At startup and then every 24 hours the app deletes search history (`search_usage` rows) older than 90 days, anonymous quota rows older than yesterday, expired sessions, and used or expired verification / reset tokens older than 7 days. Saved lists are kept until the user deletes them or deletes the account.
 
 ### CSRF
 

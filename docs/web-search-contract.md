@@ -219,6 +219,38 @@ true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
 bar from it), `auth`, `feedback`, `billing` and `search`
 (`free`, `quota_enabled`, `max_name_length`).
 
+## Saved lists
+
+A signed-in user with a verified e-mail can save card lists (the same text the
+bulk search takes) under a name, up to 20 per account. Nothing is searched or
+watched in the background; the web opens a list and searches it again.
+
+All routes need a session: no session answers `401 {"detail": "authentication
+required"}`; an unverified e-mail answers `403 {"detail": "email not verified",
+"code": "email_unverified"}`. `POST`, `PATCH` and `DELETE` need the CSRF header
+like every write. Responses are `no-store`.
+
+- `GET /v1/lists` -> `200 {"lists": [{"id", "name", "cards", "pieces",
+  "updated_at"}], "max_lists": 20}`, most recently updated first.
+- `POST /v1/lists` with `{"name", "text"}` -> `201 {"id", "name", "text",
+  "cards", "pieces", "created_at", "updated_at"}`. `409 {"detail":
+  "list_limit"}` when the user already has 20.
+- `GET /v1/lists/{id}` -> `200` with the same full item.
+- `PATCH /v1/lists/{id}` with `name` and/or `text` (at least one) -> `200` with
+  the full item; `updated_at` is bumped.
+- `DELETE /v1/lists/{id}` -> `204`.
+
+A missing list and a list of another user both answer `404 {"detail": "not
+found"}`. Validation answers `422` (FastAPI's normal body): `name` is stripped
+and must have 1 to 80 characters; `text` 1 to 100000 characters. A text in
+which the decklist parser finds no card answers `422 {"detail": "no_cards"}`;
+one over the parser's total-card cap answers `422 {"detail":
+"too_many_cards"}`. `cards` is the number of distinct cards (names equal
+ignoring case merge, as in the bulk search) and `pieces` the total quantity;
+lines the parser cannot read do not prevent saving. `text` is stored exactly as
+sent. Timestamps are ISO 8601 with `Z`. The account export lists them as
+`saved_lists` (`name`, `text`, `created_at`, `updated_at`).
+
 ## Bulk shopping plan lines
 
 Each line of `shopping_plan[].lines[]` (`POST /v1/decklists/optimize` and the

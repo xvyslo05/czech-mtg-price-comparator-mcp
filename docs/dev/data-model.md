@@ -1,8 +1,8 @@
 # Database: tables, migrations, engine and retention
 
-Every table and column of the web service database, the nine Alembic migrations, how the engine is configured for SQLite, what the daily maintenance deletes, and the read-only statistics script. The MCP server does not use this database; only the HTTP surface does.
+Every table and column of the web service database, the ten Alembic migrations, how the engine is configured for SQLite, what the daily maintenance deletes, and the read-only statistics script. The MCP server does not use this database; only the HTTP surface does.
 
-Source files: `src/cz_mtg_compare/db/models.py`, `db/engine.py`, `db/config.py`, `db/__init__.py`, `migrations/env.py`, `migrations/script.py.mako`, `migrations/versions/0001` to `0009`, `alembic.ini`, `src/cz_mtg_compare/web/maintenance.py`, `web/account.py`, `scripts/beta_stats.py`, `scripts/dev_web.py`.
+Source files: `src/cz_mtg_compare/db/models.py`, `db/engine.py`, `db/config.py`, `db/__init__.py`, `migrations/env.py`, `migrations/script.py.mako`, `migrations/versions/0001` to `0010`, `alembic.ini`, `src/cz_mtg_compare/web/maintenance.py`, `web/account.py`, `scripts/beta_stats.py`, `scripts/dev_web.py`.
 
 Verified against commit b164c43 on 2026-12-11.
 
@@ -16,6 +16,7 @@ users 1 ----< oauth_identities          (user_id; CASCADE; one per provider)
 users 1 ----< search_usage              (user_id, nullable: ip subjects have none; CASCADE)
 users 1 ---- 0..1 subscriptions         (user_id unique; CASCADE)
 users 1 ----< feedback                  (user_id, nullable; SET NULL)
+users 1 ----< saved_lists               (user_id; CASCADE)
 billing_events                          (no foreign key; webhook idempotency ledger)
 ```
 
@@ -126,13 +127,25 @@ A row can exist with status `none` (a customer id stored at checkout start befor
 
 No IP address or user agent is stored.
 
+### 2.9a `saved_lists`
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `String(36)` PK | UUID4 text (public id) |
+| `user_id` | `String(36)` FK `users.id` CASCADE NN | indexed (`ix_saved_lists_user_id`) |
+| `name` | `String(80)` NN | stripped, 1 to 80 characters (validated in `web/saved_lists.py`) |
+| `text` | `Text` NN | the bulk-search list exactly as sent (at most `MAX_DECKLIST_LENGTH`) |
+| `created_at`, `updated_at` | `DateTime(tz)` NN | `updated_at` is set by the route on every change (no `onupdate`) |
+
+At most 20 rows per user (route check). Retention: kept until the user deletes the list or the account (`delete_user_account`); maintenance never purges it. Counts (`cards`, `pieces`) are not stored. Routes: `http-api.md`.
+
 ### 2.9 What the account export contains
 
-`GET /v1/auth/account/export` (`web/account_export.py`, see `http-api.md`) returns one JSON object with these top-level keys, all read from the tables above for the signed-in user only: `exported_at`; `account` (`user_id`, `email`, `email_verified`, `created_at`, `updated_at` of `users`); `login_methods` (`password_set` boolean, never the hash; `oauth` list of `provider`, `provider_user_id` (the user's own identifier at the provider, personal data, not a secret), provider-side `email`, `linked_at` from `oauth_identities`); `email_tokens` (`kind` `verify` or `reset`, `created_at`, `expires_at`, `used_at`; never the hashes); `sessions` (`created_at`, `last_seen_at`, `expires_at` only); `search_history` (the user's `search_usage` rows: `day`, `kind`, `text` = `label`, `searched_at`); `subscription` (`plan`, `status`, `current_period_end`, `cancel_at_period_end`, `created_at`, `updated_at`, `stripe_customer_id`, `stripe_subscription_id`; `null` without a row); `feedback` (`created_at`, `category`, `message`, `page`, `email` as submitted, `published_url` = `github_issue_url`, `linked_by`: `account` for rows with the user's `user_id`, `email` for anonymous rows whose e-mail equals the account address case-insensitively; those are exported only when `users.email_verified` is true, otherwise registering a stranger's address would expose their feedback). `billing_events` is not exported: the table holds only processed Stripe event ids and types and has no user column. Never exported: `password_hash`, session ids and `csrf_token`, `oauth_state`, token hashes, the `subject` and `key` of usage rows, anonymous (IP-hash) usage rows, other users' data. The output dict is built field by field (`User` and `Subscription` are loaded as rows, the other tables select explicit columns), so a new sensitive column does not leak by default; a new user-referencing table or column needs a decision there (and in `account.delete_user_account`).
+`GET /v1/auth/account/export` (`web/account_export.py`, see `http-api.md`) returns one JSON object with these top-level keys, all read from the tables above for the signed-in user only: `exported_at`; `account` (`user_id`, `email`, `email_verified`, `created_at`, `updated_at` of `users`); `login_methods` (`password_set` boolean, never the hash; `oauth` list of `provider`, `provider_user_id` (the user's own identifier at the provider, personal data, not a secret), provider-side `email`, `linked_at` from `oauth_identities`); `email_tokens` (`kind` `verify` or `reset`, `created_at`, `expires_at`, `used_at`; never the hashes); `sessions` (`created_at`, `last_seen_at`, `expires_at` only); `search_history` (the user's `search_usage` rows: `day`, `kind`, `text` = `label`, `searched_at`); `subscription` (`plan`, `status`, `current_period_end`, `cancel_at_period_end`, `created_at`, `updated_at`, `stripe_customer_id`, `stripe_subscription_id`; `null` without a row); `saved_lists` (`name`, `text`, `created_at`, `updated_at`, oldest first); `feedback` (`created_at`, `category`, `message`, `page`, `email` as submitted, `published_url` = `github_issue_url`, `linked_by`: `account` for rows with the user's `user_id`, `email` for anonymous rows whose e-mail equals the account address case-insensitively; those are exported only when `users.email_verified` is true, otherwise registering a stranger's address would expose their feedback). `billing_events` is not exported: the table holds only processed Stripe event ids and types and has no user column. Never exported: `password_hash`, session ids and `csrf_token`, `oauth_state`, token hashes, the `subject` and `key` of usage rows, anonymous (IP-hash) usage rows, other users' data. The output dict is built field by field (`User` and `Subscription` are loaded as rows, the other tables select explicit columns), so a new sensitive column does not leak by default; a new user-referencing table or column needs a decision there (and in `account.delete_user_account`).
 
 ## 3. Migrations
 
-`migrations/versions/`, revision ids are the four-digit strings `0001` to `0009` chained by `down_revision`. All use plain `op.create_table` / `op.add_column` (no batch mode). `tests/test_db.py` runs `alembic upgrade head` and `downgrade base` on a temporary SQLite file.
+`migrations/versions/`, revision ids are the four-digit strings `0001` to `0010` chained by `down_revision`. All use plain `op.create_table` / `op.add_column` (no batch mode). `tests/test_db.py` runs `alembic upgrade head` and `downgrade base` on a temporary SQLite file.
 
 | Rev | File | What it does | Downgrade |
 |---|---|---|---|
@@ -145,6 +158,7 @@ No IP address or user agent is stored.
 | 0007 | `create_billing_and_usage` | `search_usage` (unique constraint, `ix_search_usage_user_id`, `ix_search_usage_subject_day`), `subscriptions` (three unique constraints; `status` default `'none'`, `cancel_at_period_end` default `text("0")`), `billing_events` | drops all three |
 | 0008 | `create_feedback` | `feedback` with FK `SET NULL` and `ix_feedback_user_id` | drops index and table |
 | 0009 | `hash_session_ids` | data migration: rewrites each `sessions.id` that is not already 64 lowercase hex characters to its SHA-256 digest (idempotent: digests are skipped, so a re-run changes nothing) | intentionally a no-op: a digest cannot be turned back into a cookie value; older code would treat those sessions as unknown (users sign in again) |
+| 0010 | `create_saved_lists` | `saved_lists` with FK CASCADE and `ix_saved_lists_user_id` | drops index and table |
 
 Release note recorded in 0009: the same release switched Secure cookies to `__Host-` names, so users sign in once more.
 
@@ -198,8 +212,9 @@ Tests mostly build schemas with `Base.metadata.create_all`; production uses the 
 | `email_verification_tokens`, `password_reset_tokens` | older than 7 days (`created_at`) and either used or expired | `TOKEN_RETENTION_DAYS` |
 | `users` (with everything account deletion removes) | `email_verified` false, created more than 7 days ago, and no `oauth_identities` row | `UNVERIFIED_ACCOUNT_RETENTION_DAYS` |
 | `feedback`, `billing_events`, `subscriptions` of living users | never | |
+| `saved_lists` | only when the user deletes the list or the account | |
 
-The pass is one transaction (`commit` at the end), so a failure rolls back all of it. Account deletion for stale accounts goes through `delete_user_account`: it removes sessions, tokens, OAuth identities, usage rows, subscription row and the user, and nulls `user_id` and `email` in `feedback`. It does not cancel a Stripe subscription, which is fine because an unverified account cannot start checkout (`/v1/billing/checkout` answers `403 email_unverified`).
+The pass is one transaction (`commit` at the end), so a failure rolls back all of it. Account deletion for stale accounts goes through `delete_user_account`: it removes sessions, tokens, OAuth identities, usage rows, saved lists, subscription row and the user, and nulls `user_id` and `email` in `feedback`. It does not cancel a Stripe subscription, which is fine because an unverified account cannot start checkout (`/v1/billing/checkout` answers `403 email_unverified`).
 
 ## 7. `scripts/beta_stats.py`
 
