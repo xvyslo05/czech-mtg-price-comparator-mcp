@@ -31,10 +31,10 @@ from cz_mtg_compare.web.quota import QuotaService, QuotaSettings
 
 from ._web_env import Env
 from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
-from cz_mtg_compare.web.sessions import hash_session_id, load_session
+from cz_mtg_compare.web.sessions import hash_session_id
 
 from ._factories import StubAdapter
-from ._web_env import Env, utc
+from ._web_env import utc
 
 
 @pytest.fixture(autouse=True)
@@ -319,7 +319,7 @@ def _usage(subject, day, key, user_id=None):
 
 
 async def test_maintenance_purges_old_rows_only(tmp_path):
-    from datetime import date, datetime, timezone
+    from datetime import date
 
     async with Env(tmp_path) as env:  # clock: 2026-12-01 10:00 UTC
         _, uid = await env.user()

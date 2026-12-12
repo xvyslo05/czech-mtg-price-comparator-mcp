@@ -7,6 +7,14 @@ comparator. Each plan was written against a **live** recon of the shop (fetched
 mapping → FX → condition map → non-playable filter → account features → risks →
 tests/fixtures → checklist → effort).
 
+**Historical recon logs.** The plans (and the other evidence documents here) record
+what was observed on the day they were written, including the User-Agent used for
+the recon (`cz-mtg-compare-mcp/0.1` or a Chrome string). They are not kept in sync
+with the code. Since 2026-12-11 every adapter sends the same honest agent,
+`CardTutor/<version> (+<contact>)` (`http_client.USER_AGENT`), and none sends a
+browser User-Agent. The current behaviour of each shop is in
+[`../dev/adapters.md`](../dev/adapters.md).
+
 These are the **Tier 1 / Tier 2** candidates from the compatibility survey — the
 shops that actually sell MTG singles on a server-rendered or JSON surface that the
 `httpx` + `selectolax` (no-JS) stack can read. Tier 3 (anti-bot-walled) and Tier 4
@@ -23,7 +31,7 @@ shops that actually sell MTG singles on a server-rendered or JSON surface that t
 | [nl-bazaar-spellenwinkel.md](nl-bazaar-spellenwinkel.md) | Bazaar of Magic (+ Spellenwinkel) | 🇳🇱 | EUR | **HIGH** | 1–1.5d | HTML `div.singles` tiles + detail JSON-LD Offer | Cloudflare UA gate; **Spellenwinkel has no singles**; stock JS-only |
 | [de-trader-online.md](de-trader-online.md) | Trader-Online | 🇩🇪 | EUR | MED-HIGH | 4–6h | HTML tiles `div.card.product-card` | search mixes in **buylist (we-buy) prices** — must filter |
 | [uk-magic-madhouse.md](uk-magic-madhouse.md) | Magic Madhouse | 🇬🇧 | GBP | MED-HIGH | 1.5–2d | BigCommerce `BODL.search.products[]` + `product-attributes` POST | Cloudflare UA gate; cross-game search; POST-per-product |
-| [it-magicstore.md](it-magicstore.md) | Magic Store | 🇮🇹 | EUR | MEDIUM | 0.5–1d | HTML rows `div.s_item` (`id_cat=9`) | **card names are Italian-localized** ("FULMINE") |
+| [it-magicstore.md](it-magicstore.md) | Magic Store | 🇮🇹 | EUR | MEDIUM | 0.5–1d | original plan: HTML rows `div.s_item` (`id_cat=9`); **site rebuilt on WooCommerce, adapter rewritten 2026-12-11** (see the plan) | **card names are Italian-localized** ("FULMINE") |
 | [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Playin / Magic Bazar | 🇫🇷 | EUR | MED-LOW* | 1–1.5d | Next.js `__next_f` RSC parse (detail pages only) | search API (Apollo GraphQL) not yet captured |
 
 \* Playin is MED-LOW to build **today**; rises to MED-HIGH once the GraphQL search
@@ -43,7 +51,7 @@ of every shop that day.
 | [at-three-for-one.md](at-three-for-one.md) | Three for One Trading (AT, EUR) - Shopify, built; HTTP 429 rate limit |
 | [dk-faraos-cigarer.md](dk-faraos-cigarer.md) | Faraos Cigarer (DK, DKK) - JSON API, built |
 | [uk-manaleak.md](uk-manaleak.md) | Manaleak (UK, GBP) - OpenCart HTML, built |
-| [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built, **opt-in** via `CZ_MTG_ENABLE_PLAYIN=1` (terms s.19.1) |
+| [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built; disabled by default since 2026-12-12 because of terms s.19.1 (there is no `CZ_MTG_ENABLE_PLAYIN` variable) |
 | [cz-cerny-rytir-update.md](cz-cerny-rytir-update.md) | Cerny rytir moved to a JSON API; login/cart disabled (Keycloak) |
 | [adapter-health-audit-2026-11-26.md](adapter-health-audit-2026-11-26.md) | Live health audit of existing adapters |
 | [europe-gap-survey-2026-11.md](europe-gap-survey-2026-11.md), [wave 2](europe-gap-survey-2026-11-wave2.md) | Gap surveys of further EU shops |
@@ -82,6 +90,10 @@ it blocks all nine plans. (The project name/`price_czk` field and the README's
   default UA (`http_client.py`) works before building these two.
 - JK Entertainment, MagicCorporation, Trader-Online, and the MTGSpot gateway API
   all accept the project UA fine (verified live).
+- Superseded 2026-12-11: no adapter sends a browser User-Agent any more. Bazaar of
+  Magic and Spellenwinkel are disabled by default (Cloudflare answers 429 to the
+  honest agent after the first request; Spellenwinkel has no singles), Magic
+  Madhouse stays disabled (TLS-fingerprint block). Details: `../dev/adapters.md`.
 
 ### 3. Localized card names (Magic Store, IT)
 Magic Store returns Italian names ("FULMINE" for Lightning Bolt), which breaks the

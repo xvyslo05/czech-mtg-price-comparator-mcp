@@ -10,7 +10,7 @@ from ..filters import filter_playable
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import normalize_condition
-from .base import ShopAdapter
+from .base import ShopAdapter, _mark_partial
 
 SHOP_BASE = "https://www.faraos.dk"
 API_BASE = "https://shopws.faraos.dk/api/1"
@@ -102,9 +102,19 @@ class FaraosAdapter(ShopAdapter):
         # which exceeded the aggregator's per-shop timeout.
         count, offers = await fetch(0)
         if count == SUBPAGE_SIZE:
-            rest = await asyncio.gather(*(fetch(n) for n in range(1, MAX_SUBPAGES)))
-            for _, page_offers in rest:
-                offers.extend(page_offers)
+            rest = await asyncio.gather(
+                *(fetch(n) for n in range(1, MAX_SUBPAGES)), return_exceptions=True
+            )
+            # One failing sub-page keeps the offers of the pages that worked;
+            # the error surfaces only when nothing at all was found.
+            errors = [r for r in rest if isinstance(r, BaseException)]
+            for r in rest:
+                if not isinstance(r, BaseException):
+                    offers.extend(r[1])
+            if errors and not offers:
+                raise errors[0]
+            if errors:
+                _mark_partial()  # incomplete: cached briefly, like a soft-deadline result
         return offers if query.include_non_playable else filter_playable(offers)
 
     async def parse(self, html: str, query: SearchQuery) -> list[Offer]:

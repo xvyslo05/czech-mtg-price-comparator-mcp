@@ -129,17 +129,21 @@ async def test_batch_hits_are_cached_for_exact_and_later_checks(tmp_path):
         assert again.json()["entries"][0]["status"] == "ok"
 
 
-async def test_scryfall_outage_is_502_without_leaking_detail(tmp_path):
+async def test_scryfall_outage_fails_open_without_leaking_detail(tmp_path):
+    unverified = [{"name": "Sol Ring", "count": 1, "status": "ok", "card": "Sol Ring", "confident": None}]
     async with env_for(tmp_path, quota=settings()) as env:
         free, _ = await env.user()
         with respx.mock() as mock:
             mock.post(COLLECTION).mock(side_effect=httpx.ConnectError("secret host down"))
             r = await free.post(CHECK, json={"decklist": "1 Sol Ring"})
-        assert r.status_code == 502
-        assert r.json() == {"detail": "Name check unavailable"}
+        assert r.status_code == 200
+        assert r.json()["entries"] == unverified
+        assert "secret" not in r.text
+        env.service._scryfall_down_until = 0.0  # the failure started the backoff
         with respx.mock() as mock:
             mock.post(COLLECTION).respond(500)
-            assert (await free.post(CHECK, json={"decklist": "1 Sol Ring"})).status_code == 502
+            r = await free.post(CHECK, json={"decklist": "1 Sol Ring"})
+        assert (r.status_code, r.json()["entries"]) == (200, unverified)
 
 
 async def test_access_matches_bulk_search(tmp_path):
@@ -244,7 +248,7 @@ async def test_fallback_budget_limits_per_name_requests(tmp_path):
         ]
 
 
-async def test_overlong_name_is_unknown_and_never_sent(tmp_path):
+async def test_overlong_name_is_unparsed_and_never_sent(tmp_path):
     long_name = "x" * 121
     async with env_for(tmp_path, quota=settings()) as env:
         free, _ = await env.user()
@@ -255,8 +259,8 @@ async def test_overlong_name_is_unknown_and_never_sent(tmp_path):
         assert sent == [{"name": "Sol Ring"}]
         assert r.json()["entries"] == [
             {"name": "Sol Ring", "count": 1, "status": "ok", "card": "Sol Ring", "confident": None},
-            {"name": long_name, "count": 1, "status": "unknown", "card": None, "confident": None},
         ]
+        assert r.json()["unparsed"] == ["line 2: name too long"]
 
 
 async def test_card_is_the_name_shops_list(tmp_path):

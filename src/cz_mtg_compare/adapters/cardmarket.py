@@ -19,7 +19,6 @@ from .base import ShopAdapter
 log = logging.getLogger(__name__)
 
 DEFAULT_API_BASE = "https://api.cardmarket.com/ws/v2.0/output.json"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 MTG_GAME_ID = 1
 
 
@@ -175,10 +174,14 @@ class CardmarketAdapter(ShopAdapter):
         wanted = query.name.lower()
         edition_filter = (query.edition or "").lower().strip() or None
 
-        for product in products[: self._max_results]:
+        # Filter by name first: non-matching products must not use up the slots.
+        matching = []
+        for product in products:
             name = (product.get("enName") or product.get("name") or "").strip()
-            if not name or wanted not in name.lower():
-                continue
+            if name and wanted in name.lower():
+                matching.append((product, name))
+
+        for product, name in matching[: self._max_results]:
             expansion = (
                 product.get("expansionName")
                 or (product.get("expansion") or {}).get("enName")
@@ -200,10 +203,13 @@ class CardmarketAdapter(ShopAdapter):
                 continue
             price_czk = round(price_eur * rate, 2)
 
-            url = (
+            # MKM API 2.0 gives `website` relative to the site root
+            # ("/en/Magic/Products/Singles/..."); make every link absolute.
+            url = urllib.parse.urljoin(
+                "https://www.cardmarket.com",
                 product.get("website")
                 or product.get("url")
-                or f"https://www.cardmarket.com/en/Magic/Products/Singles/{urllib.parse.quote(name)}"
+                or f"/en/Magic/Products/Singles/{urllib.parse.quote(name)}",
             )
 
             offers.append(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import re
@@ -14,14 +13,8 @@ from .. import fx
 from ..filters import filter_playable
 from ..http_client import get_client, host_slot, is_same_site
 from ..models import Condition, Offer, SearchQuery, ShopId
-from .base import ShopAdapter
+from .base import Deadline, ShopAdapter
 
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
 
 _TITLE_PREFIX = "More information about "
 _FOIL_RE = re.compile(r"\s*\(foil\)\s*$", re.IGNORECASE)
@@ -58,6 +51,7 @@ class BazaarGamesAdapter(ShopAdapter):
         )
 
     async def search(self, query: SearchQuery) -> list[Offer]:
+        deadline = Deadline()
         eur_to_czk = (
             self._eur_to_czk
             if self._eur_to_czk_override is not None
@@ -67,12 +61,11 @@ class BazaarGamesAdapter(ShopAdapter):
         async with host_slot(self._host):
             response = await client.get(
                 self._search_url(query),
-                headers={"User-Agent": BROWSER_USER_AGENT},
             )
         response.raise_for_status()
         offers = self._parse(response.text, query, eur_to_czk)
         if self._enrich_detail:
-            await self._enrich_offers(offers, eur_to_czk)
+            await self._enrich_offers(offers, eur_to_czk, deadline)
             if query.in_stock_only:
                 offers = [offer for offer in offers if offer.stock_qty > 0]
         return offers
@@ -173,9 +166,13 @@ class BazaarGamesAdapter(ShopAdapter):
         self,
         offers: list[Offer],
         eur_to_czk: float,
+        deadline: Deadline | None = None,
     ) -> None:
+        """Fill offers from their detail pages; none is started once the shared
+        ``deadline`` has passed (offers already enriched are kept)."""
         if not offers:
             return
+        deadline = deadline or Deadline()
         client = await get_client()
 
         async def enrich_one(offer: Offer) -> None:
@@ -183,9 +180,10 @@ class BazaarGamesAdapter(ShopAdapter):
                 if not is_same_site(offer.url, self._host):
                     return
                 async with host_slot(self._host):
+                    if deadline.passed():
+                        return
                     response = await client.get(
                         offer.url,
-                        headers={"User-Agent": BROWSER_USER_AGENT},
                         follow_redirects=False,  # a redirect must not lead off the shop
                     )
                 response.raise_for_status()
@@ -193,7 +191,7 @@ class BazaarGamesAdapter(ShopAdapter):
             except Exception:  # noqa: BLE001 - detail enrichment is best-effort
                 return
 
-        await asyncio.gather(*(enrich_one(offer) for offer in offers))
+        await deadline.gather([enrich_one(offer) for offer in offers])
 
     def _parse_detail(
         self,

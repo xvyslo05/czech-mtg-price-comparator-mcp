@@ -3,7 +3,8 @@ check -> search -> charge flow.
 
 One unit = one distinct card, or one distinct bulk list, per subject per
 quota day; both draw on the same ``daily_searches`` budget (see
-``docs/billing.md``). A search is charged only after it returned offers.
+``docs/billing.md``). A single card is charged only when it
+returned at least one offer; a bulk list is charged on every successful run.
 No DB session is ever held open while the shop search runs."""
 
 from __future__ import annotations

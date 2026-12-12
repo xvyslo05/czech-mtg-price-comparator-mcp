@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any
 
 from selectolax.parser import HTMLParser
 
@@ -16,7 +15,6 @@ from .base import Deadline, DeadlineExceeded, ShopAdapter
 
 SHOP_BASE = "https://axionnow.com"
 SUGGEST_ENDPOINT = f"{SHOP_BASE}/search/suggest.json"
-DEFAULT_GBP_TO_CZK = fx.STATIC_DEFAULTS["GBP"]
 MAX_HANDLES = 10
 
 _TITLE_RE = re.compile(r"^(.*?)\s*\(\d+\)\s*-\s*([A-Z0-9]+)\s*$")

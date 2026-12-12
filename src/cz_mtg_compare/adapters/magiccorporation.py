@@ -14,7 +14,6 @@ from ..models import Condition, Offer, SearchQuery
 from .base import ShopAdapter
 
 BASE = "https://boutique.magiccorporation.com"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 
 _EUR_RE = re.compile(r"(\d[\d\s\u00a0.]*,\d{2})\s*€")
 _SET_CODE_RE = re.compile(

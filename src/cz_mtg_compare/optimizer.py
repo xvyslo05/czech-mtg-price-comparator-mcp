@@ -22,11 +22,12 @@ log = logging.getLogger(__name__)
 Strategy = Literal["cheapest", "fewest_shops"]
 
 # Cap how many per-card searches the optimizer fans out at once. Each card
-# search internally fans out to all shops in parallel; without an outer cap a
-# 100-card Commander deck enqueues ~400 HTTP requests through the per-host
-# concurrency semaphore (3) at once, and most of them time out *waiting in
-# the queue* before they ever execute. Six concurrent cards × 4 shops = 24
-# requests in flight, comfortably under the per-host queue limit.
+# search internally fans out to every enabled shop in parallel; without an
+# outer cap a 100-card Commander deck enqueues hundreds of HTTP requests
+# through the per-host concurrency semaphore (3) at once, and most of them
+# time out *waiting in the queue* before they ever execute. Six concurrent
+# cards keep the requests in flight (six times the number of shops) under the
+# per-host queue limit.
 # Override via the CZ_MTG_OPTIMIZE_CONCURRENCY env var.
 MAX_CONCURRENT_CARDS = 6
 OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
@@ -733,9 +734,15 @@ def _build_fewest_shops_picks(
     candidates over budget; among the rest, pick the one with the fewest
     *effective* shops in the plan, ties broken by lowest total.
 
+    Candidates are compared by the key (missing copies, distinct shops, total);
+    a plan never buys fewer copies than the baseline. With more than
+    `MAX_SUBSET_SHOPS` contributing shops only the best-covering ones are
+    enumerated.
+
     Returns (picks, total). Falls back to (baseline_picks, baseline_total) if
-    no candidate fits — only reachable when there is nothing to consolidate
-    (e.g. every card missing). CPU-bound: run it in a worker thread.
+    no candidate fits: when there is nothing to consolidate (e.g. every card
+    missing), or when more than `MAX_SUBSET_SHOPS` contributing shops leave no
+    enumerated subset that fits the budget. CPU-bound: run it in a worker thread.
     """
     contributing_shops = sorted({
         s.offer.shop for slots in slots_by_card.values() for s in slots

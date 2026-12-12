@@ -21,15 +21,12 @@ UNCONDITIONAL_SHOPS = {
     "axionnow",
     "mtgspot",
     "magiccorporation",
-    "bazaarofmagic",
-    "spellenwinkel",
     "traderonline",
     "magicstore",
     "arcanainn",
     "threeforone",
     "faraos",
     "manaleak",
-    "playin",
 }
 
 
@@ -188,3 +185,12 @@ def test_dead_shops_not_in_default_set(monkeypatch: pytest.MonkeyPatch):
     shops = {a.shop_id for a in build_default_adapters()}
     assert "magicmadhouse" not in shops
     assert "jkentertainment" not in shops
+
+
+def test_paused_shops_not_in_default_set(monkeypatch: pytest.MonkeyPatch):
+    """Paused 2026-12-11: bazaarofmagic (Cloudflare 429s the honest User-Agent),
+    spellenwinkel (no Magic singles). Paused 2026-12-12: playin (its terms of
+    sale restrict automated access)."""
+    monkeypatch.delenv("CZ_MTG_DISABLED_SHOPS", raising=False)
+    shops = {a.shop_id for a in build_default_adapters()}
+    assert not {"bazaarofmagic", "spellenwinkel", "playin"} & shops

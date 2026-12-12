@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from ..models import SearchResult, ShopId
 from ..optimizer import Strategy
@@ -53,32 +53,6 @@ class AutocompleteResponse(BaseModel):
 
 class PrintsResponse(BaseModel):
     prints: list[CardPrint] = Field(default_factory=list)
-
-
-class CompareCardRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    edition: str | None = Field(default=None, max_length=120)
-    in_stock_only: bool = True
-    include_non_playable: bool = False
-    # None means all configured shops; [] deliberately means no shops.
-    shops: list[ShopId] | None = None
-    exclude_shops: list[ShopId] | None = None
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("name must contain non-whitespace characters")
-        return value
-
-    @field_validator("edition")
-    @classmethod
-    def trim_edition(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip()
-        return value or None
 
 
 class QuotaStatus(BaseModel):

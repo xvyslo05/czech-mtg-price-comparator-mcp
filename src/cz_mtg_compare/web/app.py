@@ -1,38 +1,10 @@
-"""FastAPI delivery surface for card comparison and user accounts.
+"""FastAPI delivery surface for card comparison, decklists, user accounts and billing.
 
-What's here:
-- ``GET  /v1/health``                 — liveness probe
-- ``GET  /v1/shops``                  — configured shops + last-call status
-- ``GET  /v1/shops/capabilities``     — per-shop login/cart/watchlist flags
-- ``GET  /v1/cards/search``           — single-card cross-shop search
-- ``GET  /v1/cards/compare``          — offers plus per-shop status
-- ``GET  /v1/cards/lookup``           — Scryfall card resolution
-- ``GET  /v1/cards/autocomplete``     — Scryfall card-name suggestions
-- ``GET  /v1/cards/prints``           — Scryfall printings of a card, one per set
-- ``POST /v1/decklists/check``        — verify card names of a decklist (never charged)
-- ``POST /v1/decklists/optimize``     — full decklist optimization (paid plans)
-- ``POST /v1/decklists/optimize/stream`` — same, streamed as NDJSON progress events
-- ``GET  /v1/quota``                  — caller's daily search allowance
-- ``GET  /v1/account/searches``       — caller's charged search history
-- ``GET  /v1/billing/plans``          — tiers (public)
-- ``GET  /v1/billing/subscription``   — caller's subscription state
-- ``POST /v1/billing/checkout``       — start Stripe Checkout
-- ``POST /v1/billing/checkout/confirm`` — sync after returning from Checkout
-- ``POST /v1/billing/portal``         — Stripe Customer Portal link
-- ``POST /v1/billing/webhook``        — Stripe webhook (signature-verified)
-- ``POST /v1/billing/dev/cancel``     — local fake billing only
-
-What's deliberately not here yet:
-- Cart and login endpoints. Those need the credential vault (issue #9 → C)
-  so users can authenticate against shops without pasting passwords into
-  request bodies. Until the vault lands, account features stay MCP-only
-  (env-var credentials).
-- Shop-account writes and per-user API keys remain separate follow-up work.
-- Async job queue for ``/decklists/optimize`` (A4). The plain endpoint runs
-  inline in the handler; a 100-card list fans out to ~600 upstream requests
-  and takes seconds. The streaming endpoint (``/decklists/optimize/stream``)
-  reports progress while it runs and is what the web client uses, so a job
-  queue is no longer a launch blocker.
+The route list, request and response shapes and error codes are documented in
+``docs/dev/http-api.md``. In short: ``/v1/cards/*`` (search, compare, lookup,
+autocomplete, prints), ``/v1/decklists/*`` (check, optimize, optimize/stream),
+``/v1/shops*``, ``/v1/quota``, ``/v1/account/*``, ``/v1/auth/*``,
+``/v1/billing/*`` and ``/v1/feedback``.
 """
 
 from __future__ import annotations
@@ -68,8 +40,9 @@ from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import OAuthIdentity, Session, User
+from .. import http_client
 from ..decklist import DecklistError, parse_decklist
-from ..models import Offer, SearchResult, ShopId, ShopStatus
+from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
@@ -117,6 +90,7 @@ from .maintenance import maintenance_loop, run_maintenance
 from .hardening import (
     BodySizeLimitMiddleware,
     SecurityHeadersMiddleware,
+    UnhandledErrorMiddleware,
     validation_error_handler,
 )
 from .startup_guard import check_production_config, is_production
@@ -127,6 +101,7 @@ from .oauth_google import (
     GoogleOAuthClient,
     GoogleUserInfo,
     OAuthExchangeError,
+    has_provider_identity,
 )
 from .passwords import hash_password, needs_rehash, verify_password
 from .password_reset import (
@@ -159,9 +134,8 @@ from .sessions import attach_cookies, clear_cookies, create_session, delete_sess
 
 log = logging.getLogger(__name__)
 
-# Mirrors SearchQuery's limit so overlong names fail as a clean 422 before
-# reaching the service layer.
-MAX_NAME_LENGTH = 120
+# SearchQuery's limit (``models.MAX_NAME_LENGTH``): overlong names fail as a
+# clean 422 before reaching the service layer.
 AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
 # Whole name check (batched lookups plus per-name fallbacks).
@@ -197,6 +171,21 @@ _PASSWORD_WORK = asyncio.Semaphore(2)
 async def _hash_work(fn: Callable[..., Any], *args: Any) -> Any:
     async with _PASSWORD_WORK:
         return await asyncio.to_thread(fn, *args)
+
+
+class _SlotReleasingStreamingResponse(StreamingResponse):
+    """A streaming response that calls ``on_close`` (idempotent) once the ASGI
+    call ends, however it ends."""
+
+    def __init__(self, content, on_close: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 def create_app(
@@ -270,14 +259,31 @@ def create_app(
             if old is not None:
                 await delete_session(db, old)
 
-    async def _send_reset_email_quietly(to: str, raw_token: str) -> None:
-        # Runs after the response; must never raise or log the URL.
+    async def _reset_password_mail_quietly(email: str) -> None:
+        # Runs after the response, so known and unknown addresses cost the
+        # caller the same; must never raise or log the URL or the address.
         try:
+            async with app.state.session_factory() as db:
+                user = (
+                    await db.execute(select(User).where(User.email == email))
+                ).scalar_one_or_none()
+                if (
+                    user is None
+                    or await has_recent_token(db, user)
+                    or await reset_limit_reached(db, user)
+                ):
+                    return
+                if not mail_budget.spend():
+                    log.warning("daily mail budget exhausted; password reset mail not sent")
+                    return
+                raw_token = await issue_reset_token(db, user)
+                await db.commit()
+                to = user.email
             await mailer_instance.send_password_reset_email(
                 to=to, reset_url=build_reset_url(raw_token)
             )
-        except Exception:  # noqa: BLE001 — best-effort delivery
-            log.warning("password reset email delivery failed")
+        except Exception as exc:  # noqa: BLE001 — best-effort delivery
+            log.warning("password reset mail failed: %s", type(exc).__name__)
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -294,6 +300,7 @@ def create_app(
             maintenance.cancel()
             await asyncio.gather(maintenance, return_exceptions=True)
             await engine.dispose()
+            await http_client.close_client()
 
     app = FastAPI(
         title="cz-mtg-compare",
@@ -314,8 +321,10 @@ def create_app(
 
     app.state.mail_cap = mail_cap
 
-    # Middleware is applied bottom-up at request time: CSRF is added
-    # AFTER SessionLoader so the CSRF check can read request.state.session.
+    # The calls below add CSRF, SessionLoader, RateLimit, BodySizeLimit,
+    # UnhandledError and SecurityHeaders in that order. Starlette applies the
+    # last one added first, so at request time SessionLoader runs before CSRF
+    # and the CSRF check can read request.state.session.
     app.add_middleware(CSRFMiddleware, settings=auth)
     app.add_middleware(SessionLoaderMiddleware, settings=auth)
     # Reject excessive traffic before session DB reads or upstream requests.
@@ -323,9 +332,12 @@ def create_app(
         RateLimitMiddleware,
         settings=rate_limit_settings or RateLimitSettings.from_env(),
     )
-    # Outermost: oversized bodies are refused before anything reads them, and
-    # every response (413, 429, 403 included) gets the security headers.
+    # Oversized bodies are refused before anything reads them.
     app.add_middleware(BodySizeLimitMiddleware)
+    # An unhandled exception becomes a 500 here, inside the headers middleware
+    # (Starlette's own 500 handler sits outside all user middleware).
+    app.add_middleware(UnhandledErrorMiddleware)
+    # Outermost: every response (413, 429, 403, 500 included) gets the security headers.
     app.add_middleware(SecurityHeadersMiddleware)
 
     app.add_exception_handler(RequestValidationError, validation_error_handler)
@@ -398,7 +410,7 @@ def create_app(
     @app.get("/v1/cards/search", response_model=list[Offer], tags=["cards"])
     async def search_card(
         request: Request,
-        name: str = Query(min_length=1, max_length=200),
+        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
         edition: str | None = None,
         in_stock_only: bool = True,
         include_non_playable: bool = False,
@@ -480,10 +492,22 @@ def create_app(
 
     @app.get("/v1/cards/lookup", response_model=CardInfo | None, tags=["cards"])
     async def lookup_card(
-        name: str = Query(min_length=1, max_length=200),
+        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
         exact: bool = False,
-    ) -> CardInfo | None:
-        return await svc.lookup_card(name, exact=exact)
+    ) -> CardInfo | None | JSONResponse:
+        if svc.scryfall_backing_off():
+            # Answer from the disk cache while Scryfall backs off; only an
+            # uncached name gets the 502.
+            cached = svc.scryfall.exact_cached([name]).get(name.lower())
+            if cached is not None:
+                return cached
+            return JSONResponse(status_code=502, content={"detail": "Lookup unavailable"})
+        try:
+            return await svc.lookup_card(name, exact=exact)
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            svc.start_scryfall_backoff()
+            log.warning("scryfall lookup failed: %s", type(exc).__name__)
+            return JSONResponse(status_code=502, content={"detail": "Lookup unavailable"})
 
     @app.get(
         "/v1/cards/autocomplete",
@@ -509,7 +533,7 @@ def create_app(
 
     @app.get("/v1/cards/prints", response_model=PrintsResponse, tags=["cards"])
     async def card_prints(
-        name: str = Query(min_length=1, max_length=200),
+        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
     ) -> PrintsResponse | JSONResponse:
         """Paper printings of an exact card name, newest first, one per set."""
         exact_name = name.strip()
@@ -545,19 +569,31 @@ def create_app(
             reservation = await quota.reserve(request, kind="decklist", key=key)
             if isinstance(reservation, JSONResponse):
                 return reservation
-        elif (denied := await quota.deny_bulk(request)) is not None:
-            return denied
+
+        def unverified(name: str, count: int) -> DecklistCheckEntry:
+            return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
 
         async def lookup() -> list[DecklistCheckEntry]:
-            # Over-long names (pasted prose, URLs) are never sent to Scryfall.
-            lookups = [e for e in unique_entries if len(e.name) <= MAX_NAME_LENGTH]
-            exact = await svc.scryfall.exact_many([e.name for e in lookups])
+            # Scryfall failing or backing off: fail open like the optimizer, every
+            # name passes unverified (the parser already rejected over-long names).
+            if svc.scryfall_backing_off():
+                # Names cached on disk are still verified; the rest pass unverified.
+                cached = svc.scryfall.exact_cached([e.name for e in unique_entries])
+                return [
+                    DecklistCheckEntry(
+                        name=e.name, count=e.quantity, status="ok", card=shop_listed_name(card)
+                    )
+                    if is_game_card(card := cached.get(e.name.lower()))
+                    else unverified(e.name, e.quantity)
+                    for e in unique_entries
+                ]
+            exact = await svc.scryfall.exact_many([e.name for e in unique_entries])
             # Only the first CHECK_FALLBACK_BUDGET collection misses (list order)
             # get per-name requests; the rest pass unverified as "ok" so one
             # caller cannot flood the shared Scryfall throttle.
             budget = {
                 e.name.lower()
-                for e in [e for e in lookups if e.name.lower() not in exact][:CHECK_FALLBACK_BUDGET]
+                for e in [e for e in unique_entries if e.name.lower() not in exact][:CHECK_FALLBACK_BUDGET]
             }
 
             suggestion_calls = CHECK_SUGGESTION_BUDGET
@@ -567,12 +603,10 @@ def create_app(
                 suggestion_calls -= 1
                 return suggestion_calls >= 0
 
-            async def one(name: str, count: int) -> DecklistCheckEntry:
-                if len(name) > MAX_NAME_LENGTH:
-                    return DecklistCheckEntry(name=name, count=count, status="unknown")
+            async def verify(name: str, count: int) -> DecklistCheckEntry:
                 card = exact.get(name.lower())
-                if card is None and name.lower() not in budget:
-                    return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
+                if card is None and (name.lower() not in budget or svc.scryfall_backing_off()):
+                    return unverified(name, count)
                 card = card or await svc.scryfall.resolve(name, exact=True)
                 if is_game_card(card):
                     return DecklistCheckEntry(name=name, count=count, status="ok", card=shop_listed_name(card))
@@ -587,10 +621,18 @@ def create_app(
                     card = await svc.suggest_game_card(name, spend)
                 except SuggestionUnavailable:
                     # Budget spent or Scryfall failing: unverified, not unknown.
-                    return DecklistCheckEntry(name=name, count=count, status="ok", card=name)
+                    return unverified(name, count)
                 if card is None:
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
                 return await suggestion(name, count, card)
+
+            async def one(name: str, count: int) -> DecklistCheckEntry:
+                try:
+                    return await verify(name, count)
+                except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                    svc.start_scryfall_backoff()
+                    log.warning("scryfall name check failed: %s", type(exc).__name__)
+                    return unverified(name, count)
 
             async def suggestion(name: str, count: int, card: CardInfo) -> DecklistCheckEntry:
                 """A suggestion entry; ``confident`` only for a legend shorthand
@@ -617,8 +659,9 @@ def create_app(
         try:
             entries = await asyncio.wait_for(lookup(), CHECK_TIMEOUT_S)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            svc.start_scryfall_backoff()
             log.warning("scryfall name check failed: %s", type(exc).__name__)
-            return JSONResponse(status_code=502, content={"detail": "Name check unavailable"})
+            entries = [unverified(e.name, e.quantity) for e in unique_entries]
         return DecklistCheckResponse(entries=entries, unparsed=parsed.errors)
 
     @app.post(
@@ -647,6 +690,9 @@ def create_app(
 
         if (denied := await quota.bulk_precheck(request)) is not None:
             return denied
+        # The unique-card cap first, as on the other list routes: a refusal
+        # spends no attempt and takes no run slot.
+        _unique_entries(payload.decklist)
         if not quota.enabled:
             return await run(payload.shops)
         # Parse first: ValueError -> 400 without touching the quota. Strategy
@@ -730,8 +776,6 @@ def create_app(
             if run_token is None:
                 return quota.running_response(reservation)
             shops = reservation.effective_shops
-        elif (denied := await quota.deny_bulk(request)) is not None:
-            return denied
         names = [e.name for e in unique_entries]
 
         async def events():
@@ -816,8 +860,16 @@ def create_app(
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
 
-        return StreamingResponse(
+        def release_slot() -> None:
+            if run_token is not None:
+                quota.release_run(reservation.caller, run_token)
+
+        # The slot is also given back when the response ends without ever
+        # starting ``events()`` (client gone before the first byte): its own
+        # ``finally`` would never run then.
+        return _SlotReleasingStreamingResponse(
             events(),
+            release_slot,
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
@@ -1074,13 +1126,16 @@ def create_app(
                 return JSONResponse(status_code=202, content={"sent": False})
 
             # Throttled calls look exactly like successful ones: no token, no mail.
-            if not await may_send_verification(db, user) or not mail_cap.allow(
-                user.email, cooldown=RESEND_COOLDOWN.total_seconds()
-            ):
+            if not await may_send_verification(db, user):
                 return JSONResponse(status_code=202, content={"sent": True})
-            if not mail_budget.spend():
+            # The budget is checked before the per-address slot is taken, so a
+            # refusal never consumes one; ``spend`` cannot fail after ``available``.
+            if not mail_budget.available():
                 log.warning("daily mail budget exhausted; verification mail not sent")
                 return JSONResponse(status_code=202, content={"sent": True})
+            if not mail_cap.allow(user.email, cooldown=RESEND_COOLDOWN.total_seconds()):
+                return JSONResponse(status_code=202, content={"sent": True})
+            mail_budget.spend()
 
             raw_token = await issue_token(db, user)
             await db.commit()
@@ -1280,6 +1335,12 @@ def create_app(
                         delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
                     )
 
+                # A verified, password-less account that already has a Google
+                # identity with another subject: a second Google account must
+                # not take it over (one identity per provider and user).
+                if await has_provider_identity(db, user.id, "google"):
+                    return generic_invalid
+
                 db.add(
                     OAuthIdentity(
                         provider="google",
@@ -1311,24 +1372,10 @@ def create_app(
         payload: PasswordForgotRequest, request: Request
     ) -> JSONResponse:
         """Mail a reset link when the account exists. Always 202
-        ``{"sent": true}``: the mail goes out as a background task so
-        response time does not reveal whether the email is registered."""
-        email = payload.email.lower()
-        task: BackgroundTask | None = None
-        async with request.app.state.session_factory() as db:
-            result = await db.execute(select(User).where(User.email == email))
-            user = result.scalar_one_or_none()
-            if (
-                user is not None
-                and not await has_recent_token(db, user)
-                and not await reset_limit_reached(db, user)
-            ):
-                if not mail_budget.spend():
-                    log.warning("daily mail budget exhausted; password reset mail not sent")
-                    return JSONResponse(status_code=202, content={"sent": True})
-                raw_token = await issue_reset_token(db, user)
-                await db.commit()
-                task = BackgroundTask(_send_reset_email_quietly, user.email, raw_token)
+        ``{"sent": true}``: the lookup, the token checks, the token itself and
+        the mail all happen in a background task, so neither the work nor the
+        response time reveals whether the email is registered."""
+        task = BackgroundTask(_reset_password_mail_quietly, payload.email.lower())
         return JSONResponse(status_code=202, content={"sent": True}, background=task)
 
     @app.post("/v1/auth/password/reset", tags=["auth"])

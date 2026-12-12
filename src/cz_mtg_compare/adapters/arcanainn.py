@@ -16,15 +16,8 @@ SHOP_BASE = "https://arcanainn.ro"
 SUGGEST_ENDPOINT = f"{SHOP_BASE}/search/suggest.json"
 # Shopify predictive search caps results at 10 per request.
 MAX_RESULTS = 10
-# CNB quoted 4.577 CZK/RON on 2026-11-26. Used only when CNB data lacks RON.
-DEFAULT_RON_TO_CZK = 4.6
 
 _TITLE_RE = re.compile(r"^(.*?)\s+\d+[A-Za-z]?(?:\s+Foil)?\s*$")
-
-
-def _resolve_static_ron(rate: float) -> float:
-    # fx.py returns 1.0 for currencies it does not know; never trust that for RON.
-    return DEFAULT_RON_TO_CZK if rate == 1.0 else rate
 
 
 class ArcanaInnAdapter(ShopAdapter):
@@ -36,15 +29,13 @@ class ArcanaInnAdapter(ShopAdapter):
 
     def __init__(self, *, ron_to_czk: float | None = None) -> None:
         self._ron_to_czk_override = ron_to_czk
-        self._ron_to_czk = _resolve_static_ron(
-            fx.rate_to_czk_nolive("RON", override=ron_to_czk)
-        )
+        self._ron_to_czk = fx.rate_to_czk_nolive("RON", override=ron_to_czk)
 
     async def search(self, query: SearchQuery) -> list[Offer]:
         ron_to_czk = (
             self._ron_to_czk
             if self._ron_to_czk_override is not None
-            else _resolve_static_ron(await fx.rate_to_czk("RON"))
+            else await fx.rate_to_czk("RON")
         )
         client = await get_client()
         async with host_slot("arcanainn.ro"):

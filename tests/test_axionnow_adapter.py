@@ -6,8 +6,8 @@ import httpx
 import pytest
 import respx
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.axionnow import (
-    DEFAULT_GBP_TO_CZK,
     AxionNowAdapter,
 )
 from cz_mtg_compare.models import Condition, SearchQuery
@@ -184,4 +184,4 @@ def test_invalid_gbp_env_falls_back(
 ):
     monkeypatch.setenv("CZ_MTG_GBP_TO_CZK", "not-a-number")
     adapter = AxionNowAdapter()
-    assert adapter._gbp_to_czk == DEFAULT_GBP_TO_CZK  # noqa: SLF001
+    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]  # noqa: SLF001

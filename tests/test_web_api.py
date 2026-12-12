@@ -318,3 +318,35 @@ def test_openapi_schema_lists_all_v1_routes():
         "/v1/cards/lookup",
         "/v1/decklists/optimize",
     }.issubset(paths)
+
+
+def test_request_naming_a_paused_shop_does_not_crash(client_factory):
+    """An old shared link may name a shop that is no longer configured
+    (bazaarofmagic, spellenwinkel). It is ignored: no adapter matches."""
+    tol = StubAdapter("tolarie", offers=[make_offer(shop="tolarie", price=80)])
+    client = client_factory(_service(tol))
+
+    only_paused = client.get(
+        "/v1/cards/search", params=[("name", "Lightning Bolt"), ("shops", "bazaarofmagic")]
+    )
+    assert only_paused.status_code == 200
+    assert only_paused.json() == []
+
+    mixed = client.get(
+        "/v1/cards/search",
+        params=[("name", "Lightning Bolt"), ("shops", "bazaarofmagic"), ("shops", "tolarie")],
+    )
+    assert mixed.status_code == 200
+    assert [o["shop"] for o in mixed.json()] == ["tolarie"]
+
+    compare = client.get(
+        "/v1/cards/compare", params=[("name", "Lightning Bolt"), ("shops", "bazaarofmagic")]
+    )
+    assert compare.status_code == 200
+    assert compare.json()["status"] == "no_shops"
+
+    optimize = client.post(
+        "/v1/decklists/optimize",
+        json={"decklist": "4 Lightning Bolt", "shops": ["bazaarofmagic"]},
+    )
+    assert optimize.status_code == 200

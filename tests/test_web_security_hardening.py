@@ -151,11 +151,11 @@ async def test_security_headers_and_cache_control_rules():
 
     async with _client(SecurityHeadersMiddleware(app)) as c:
         for path in ("/v1/cards/compare", "/v1/cards/search", "/v1/quota", "/v1/auth/me",
-                     "/v1/account/searches", "/v1/decklists/check"):
+                     "/v1/account/searches", "/v1/decklists/check", "/v1/config"):
             r = await c.get(path)
             assert r.headers["cache-control"] == "no-store", path
             assert r.headers["x-content-type-options"] == "nosniff"
-        for path in ("/v1/config", "/v1/health", "/v1/cards/lookup", "/other"):
+        for path in ("/v1/health", "/v1/cards/lookup", "/other"):
             r = await c.get(path)
             assert "cache-control" not in r.headers, path
             assert r.headers["x-content-type-options"] == "nosniff"

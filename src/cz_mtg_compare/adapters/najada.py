@@ -20,7 +20,6 @@ ENDPOINT = f"{API_BASE}/najada2/catalog/mtg-singles/"
 PAGE_LIMIT = 100  # API supports up to 100; covers most queries.
 
 AUTH_LOGIN_URL = f"{API_BASE}/auth/token/login/"
-AUTH_LOGOUT_URL = f"{API_BASE}/auth/token/logout/"
 CART_ITEMS_URL = f"{API_BASE}/najada2/own-cart-items/"
 
 
@@ -195,7 +194,8 @@ class NajadaAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("najada")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "najada")
         if creds is None:
             raise CredentialError(
                 "najada credentials not configured "
@@ -218,17 +218,6 @@ class NajadaAdapter(ShopAdapter):
         if not token:
             raise CredentialError("najada login response missing auth_token")
         self._auth_token = token
-
-    async def logout(self) -> None:
-        token = self._auth_token
-        if token is None:
-            return
-        client = await get_client()
-        async with host_slot("wizardshop.cz"):
-            resp = await client.post(AUTH_LOGOUT_URL, headers=self._auth_headers(token))
-        self._auth_token = None
-        if resp.status_code not in (200, 204):
-            resp.raise_for_status()
 
     async def _authed_request(
         self,

@@ -23,6 +23,8 @@ META_PATHS = frozenset({
     "/v1/shops",
     "/v1/shops/catalog",
     "/v1/shops/capabilities",
+    "/v1/billing/plans",
+    "/v1/billing/subscription",
 })
 
 
@@ -89,10 +91,16 @@ class RateLimitMiddleware:
         # roomier search limit in its own bucket.
         if method == "GET" and path == "/v1/auth/csrf":
             return "csrf", self.settings.search_per_minute
-        if method == "GET" and path == "/v1/auth/oauth/google/start":
+        # /v1/billing/webhook is deliberately unlimited: Stripe signs it and
+        # retries failed deliveries, and a 429 would only delay the retries.
+        if method == "GET" and path in {
+            "/v1/auth/oauth/google/start",
+            "/v1/auth/oauth/google/callback",
+        }:
             return "auth", self.settings.auth_per_minute
         if method == "POST" and path in {
             "/v1/auth/login",
+            "/v1/auth/logout",
             "/v1/auth/signup",
             "/v1/auth/verify/request",
             "/v1/auth/verify/confirm",

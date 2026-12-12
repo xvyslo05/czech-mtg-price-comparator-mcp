@@ -1,6 +1,6 @@
 # cz-mtg-compare-mcp
 
-A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and twelve additional European shop ids (18 enabled by default), plus one opt-in id (Cardmarket) and two ids disabled by default (Magic Madhouse and JK Entertainment; 21 shop ids total). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
+A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and fourteen other European shop ids, plus the opt-in Cardmarket (21 shop ids total). 15 are enabled by default; five are disabled by default (Magic Madhouse, JK Entertainment, Bazaar of Magic, Spellenwinkel and Play-in). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
 
 ```
 You:    Find me the cheapest in-stock Lightning Bolt across the Czech shops.
@@ -39,7 +39,7 @@ Claude: (calls search_card)
 
 This is an MCP server. MCP is the protocol Claude Desktop (and other clients) use to call external tools. Once configured, Claude can:
 
-- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, the Netherlands, Italy, Romania, Austria, and Denmark.
+- **Search a single card** across six Czech shops plus shops in the UK, Poland, France, Germany, Italy, Romania, Austria, and Denmark.
 - **Optimize a Commander/Standard/Modern decklist** — paste the list in chat, get back either the cheapest cross-shop split (default) or a plan that consolidates into the fewest distinct shops (`strategy="fewest_shops"`, within a 10% price tolerance), plus each shop's solo total.
 - **Resolve card names** through Scryfall (canonical name, set/collector#, oracle text, multilingual printed names).
 - **Fall back to Cardmarket** for European pricing when CZ shops don't carry a card (optional, requires API credentials).
@@ -63,16 +63,16 @@ It does **not** place orders or send notifications — cart contents must still 
 | `mtgspot.pl`         | JSON API (`gateway.mtgspot.pl`)        | name, edition, condition, language, foil, stock count, price (PLN→CZK) |
 | `boutique.magiccorporation.com` | HTML scrape (Laravel variant forms) | name, edition, NM condition, language (VO/VF), foil, stock count, price (EUR→CZK) |
 | `jk-entertainment.de` | HTML scrape (Shopware GA4 dataLayer + aligned product DOM) — **disabled by default** (shop dropped MTG singles) | name, edition, condition, language, foil, stock count, price (EUR→CZK); default variant per listing |
-| `bazaarofmagic.eu`   | HTML scrape (Bazaar Games singles tiles) + optional JSON-LD detail | name, edition, NM condition, foil, binary stock, price (EUR→CZK) |
-| `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; currently no MTG singles catalog, so searches legitimately return no offers |
+| `bazaarofmagic.eu`   | HTML scrape (Bazaar Games singles tiles) + optional JSON-LD detail | name, edition, NM condition, foil, binary stock, price (EUR→CZK). **Disabled by default** since 2026-12-11 (Cloudflare answers 429 to our honest `User-Agent` after the first request) |
+| `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; no MTG singles catalog, so searches legitimately return no offers. **Disabled by default** since 2026-12-11 (same 429 finding) |
 | `trader-online.de`   | HTML scrape (OXID single-card tiles)    | name, edition, set code, NM-default condition, language, foil, binary stock, price (EUR→CZK); buylist rows excluded |
 | `magicmadhouse.co.uk` | BigCommerce BODL JSON island + optional variant enrichment — **disabled by default** (Cloudflare blocks the client's TLS fingerprint, every search errors) | name, edition, set code, condition when enriched, language, foil, stock, price (GBP→CZK). See [Limitations](#limitations) |
-| `magicstore.it`      | HTML scrape (custom-PHP result rows)    | Italian name and edition, NM-default condition, foil, stock count, price (EUR→CZK) |
+| `magicstore.it`      | WooCommerce: HTML site search (matches the English name) + Store API variations | English and Italian name, edition, condition, language, foil, stock count, price (EUR→CZK); rewritten 2026-12-11 for the shop's new site |
 | `arcanainn.ro`       | Shopify JSON (`suggest.json`)          | name, edition, foil, binary stock, price (RON→CZK); NM assumed |
 | `shop.threeforonetrading.com` | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, condition, foil, boolean stock, price (EUR→CZK); the shop rate-limits product fetches (HTTP 429) |
 | `faraos.dk`          | JSON API (`shopws.faraos.dk`)          | name, edition, condition, foil, stock, price (DKK→CZK) |
 | `manaleak.com`       | HTML scrape (OpenCart) + bounded detail-page fetches | name, edition, condition, foil, stock, price (GBP→CZK) |
-| `play-in.com`        | Next.js server action + detail pages | name, edition, condition, language, foil, stock, price (EUR→CZK) |
+| `play-in.com`        | Next.js server action + detail pages | name, edition, condition, language, foil, stock, price (EUR→CZK). **Disabled by default** since 2026-12-12 (the shop's terms of sale, section 19.1, restrict automated access) |
 | `cardmarket.com`     | OAuth1 API (opt-in, **untested live**) | aggregate priceGuide (TREND/AVG/LOW + foil), EUR→CZK — see [Cardmarket section](#optional-enable-cardmarket) |
 
 ---
@@ -412,7 +412,7 @@ CZ_MTG_<SHOP>_USER   # username or email (depending on shop)
 CZ_MTG_<SHOP>_PASS   # password
 ```
 
-Shop ids match those used everywhere else (`najada`, `tolarie`, …). Example using the uvx setup:
+Shop ids match those used everywhere else (`najada`, `tolarie`, …); the variables are read for any shop id, but only the account-capable shops use them. `CZ_MTG_<SHOP>_PASSWORD` is never read; the web startup guard refuses it anyway. Example using the uvx setup:
 
 ```json
 {
@@ -512,7 +512,7 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT` | How much extra (in %) the `fewest_shops` strategy may pay vs. the cheapest-split total in exchange for consolidating into fewer shops. Integer percent; invalid / non-positive values are ignored | `10` |
 | `CZ_MTG_SHOP_FAILURE_THRESHOLD` | Consecutive shop-fault searches (transport errors, HTTP 5xx/429) after which a shop's circuit breaker opens and the shop is skipped. Positive integer; an invalid value fails startup | `3` |
 | `CZ_MTG_SHOP_COOLDOWN_S` | Seconds an open shop stays skipped before one trial request probes it again. Positive number; an invalid value fails startup | `900` |
-| `CZ_MTG_HOST_MIN_INTERVAL` | Minimum seconds between two request starts per shop host, as `host=seconds,host=seconds` (e.g. `axionnow.com=1,untap.cz=0`); a leading `www.` is ignored and `0` turns pacing off for a host. Overrides the defaults: `0.5` s for `axionnow.com` and `shop.threeforonetrading.com`, `0.25` s for `gateway.mtgspot.pl` and `untap.cz`, none elsewhere. An invalid value fails startup | see description |
+| `CZ_MTG_HOST_MIN_INTERVAL` | Minimum seconds between two request starts per shop host, as `host=seconds,host=seconds` (e.g. `axionnow.com=1,untap.cz=0`); a leading `www.` is ignored and `0` turns pacing off for a host. Overrides the defaults: `0.5` s for `axionnow.com`, `shop.threeforonetrading.com` and `magicstore.it`, `0.25` s for `gateway.mtgspot.pl` and `untap.cz`, none elsewhere. An invalid value fails startup | see description |
 | `CZ_MTG_NAJADA_USER` / `CZ_MTG_NAJADA_PASS`         | Najada (`wizardshop.cz`) account credentials for login + cart. Literal or `op://...` 1Password reference. See [Account features](#optional-account-features-login--cart) | unset (login disabled for najada) |
 | `CZ_MTG_BLACKLOTUS_USER` / `CZ_MTG_BLACKLOTUS_PASS` | Blacklotus account credentials for login + cart | unset (login disabled for blacklotus) |
 | `CZ_MTG_UNTAP_USER` / `CZ_MTG_UNTAP_PASS`           | Untap (Prestashop) account credentials for login + cart | unset (login disabled for untap) |
@@ -520,13 +520,13 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_CERNYRYTIR_USER` / `CZ_MTG_CERNYRYTIR_PASS` | Černý rytíř account credentials. Currently unused: login/cart is disabled for cernyrytir | unset |
 | `CZ_MTG_RISHADA_USER` / `CZ_MTG_RISHADA_PASS`       | Rishada account credentials for login + cart | unset (login disabled for rishada) |
 | `CZ_MTG_DATABASE_URL`         | SQLAlchemy URL for the web app's database. Production runs SQLite on one VPS, e.g. `sqlite+aiosqlite:////var/lib/cardtutor/app.db` (WAL mode, 5 s busy timeout and `synchronous=NORMAL` are set on connect). Postgres (`postgresql+asyncpg://user:pass@host/dbname`) stays supported but is unverified. The MCP server doesn't use this. **Required in production** (see the startup guard below) | `sqlite+aiosqlite:///:memory:` (dev / tests only) |
-| `CZ_MTG_CONTACT`              | URL or e-mail put into the default `User-Agent` (`CardTutor/<version> (+<contact>)`) sent to shops and Scryfall (four adapters, `traderonline`, `magicmadhouse`, `bazaargames` and `magicstore`, send a browser `User-Agent` instead). A value with control characters is ignored | project homepage from `pyproject.toml` |
+| `CZ_MTG_CONTACT`              | URL or e-mail put into the default `User-Agent` (`CardTutor/<version> (+<contact>)`) sent to every shop and Scryfall (no adapter pretends to be a browser). A value with control characters is ignored | project homepage from `pyproject.toml` |
 | `CZ_MTG_DATABASE_ECHO`        | Log all SQL emitted by the web app's engine (debug) | `false` |
 | `CZ_MTG_SESSION_COOKIE_NAME`  | Cookie name carrying the opaque session id (the database stores only its SHA-256; existing session ids are rehashed by migration `0009`, and with the switch to `__Host-` names on Secure cookies users sign in once more). An explicit value always wins | `__Host-cz_session` with Secure cookies and no `CZ_MTG_COOKIE_DOMAIN`, else `cz_session` |
 | `CZ_MTG_CSRF_COOKIE_NAME`     | Cookie name carrying the CSRF token (readable by JS by design). An explicit value always wins | `__Host-cz_csrf` with Secure cookies and no `CZ_MTG_COOKIE_DOMAIN`, else `cz_csrf` |
 | `CZ_MTG_SESSION_TTL_SECONDS`  | Session lifetime in seconds; invalid / non-positive values fall back to the default | `2592000` (30 days) |
 | `CZ_MTG_ANON_SESSION_TTL_SECONDS` | Lifetime of sessions without a user (anonymous visitors, OAuth start); the cookie `Max-Age` matches. Login and signup rotate to a full-length session. Positive integer; an invalid value fails startup | `7200` (2 h) |
-| `CZ_MTG_COOKIE_SECURE`        | Whether session/CSRF cookies require HTTPS. Set to `false` for local dev over plain HTTP | `true` |
+| `CZ_MTG_COOKIE_SECURE`        | Whether session/CSRF cookies require HTTPS. Set to `false` for local dev over plain HTTP. Only `1`, `true`, `yes`, `on` (any case) count as true: any other set value, including a typo, turns it off | `true` |
 | `CZ_MTG_COOKIE_SAMESITE`      | SameSite flag for both cookies. One of `lax`, `strict`, `none`   | `lax` |
 | `CZ_MTG_COOKIE_DOMAIN`        | Cookie Domain attribute. Leave unset for host-only cookies       | unset |
 | `CZ_MTG_EMAIL_VERIFY_TTL_SECONDS` | Email-verification token lifetime in seconds. Invalid / non-positive values fall back to the default | `86400` (24h) |
@@ -538,11 +538,11 @@ Sessions live in-process for the lifetime of the MCP server. If the cached token
 | `CZ_MTG_SMTP_FROM`            | `From` address of outbound mail                                  | unset |
 | `CZ_MTG_SMTP_SECURITY`        | `starttls`, `ssl` (implicit TLS) or `none`; other values raise at startup | `starttls` |
 | `CZ_MTG_TRUSTED_PROXIES`      | `cz-mtg-compare-web` only: comma-separated IPs/CIDRs whose `X-Forwarded-For` is trusted for the client address (rate limits). Use `*` only if the app port is not publicly reachable; the proxy must overwrite the header | `127.0.0.1` |
-| `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail, Google's OAuth redirect URI and Stripe Checkout/Portal return URLs | `http://localhost:8080` |
+| `CZ_MTG_PUBLIC_BASE_URL`      | Origin used when building links in outbound mail, Google's OAuth redirect URI and Stripe Checkout/Portal return URLs. Required for the web app: it refuses to start when unset (no default; `http://localhost:8080` is only the mail-link fallback when settings objects are injected) | unset |
 | `CZ_MTG_RATE_SEARCH_PER_MINUTE` | Web API: per-client-host, per-process limit shared by search / compare / lookup / autocomplete / prints. `GET /v1/auth/csrf` (fetched before every write by the web client) has its own bucket with this limit. `POST /v1/decklists/check` has its own bucket with the `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` limit. Positive integer; invalid values raise at startup | `60` |
-| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / account delete / billing checkout and portal / feedback, plus the Google sign-in start route `GET /v1/auth/oauth/google/start` | `10` |
-| `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit for `/v1/decklists/optimize` | `3` |
-| `CZ_MTG_RATE_META_PER_MINUTE` | Web API: limit shared by the cheap read routes `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities` (`/v1/health` is unlimited). Positive integer; invalid values raise at startup | `120` |
+| `CZ_MTG_RATE_AUTH_PER_MINUTE` | Web API: limit shared by login / signup / email verification / password forgot, reset, change / logout / account delete / email verification request and confirm / billing checkout, checkout confirm and portal / feedback, plus the Google sign-in start and callback routes (`GET /v1/auth/oauth/google/start`, `.../callback`); `POST /v1/billing/webhook` is unlimited (Stripe signs it) | `10` |
+| `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | Web API: limit shared by `/v1/decklists/optimize` and `/optimize/stream` (bucket `optimize`); `POST /v1/decklists/check` has its own bucket with the same limit | `3` |
+| `CZ_MTG_RATE_META_PER_MINUTE` | Web API: limit shared by the cheap read routes `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription` (`/v1/health` is unlimited). Positive integer; invalid values raise at startup | `120` |
 | `CZ_MTG_MAX_BODY_BYTES`       | Web API: largest accepted request body; bigger ones get `413 {"detail": "request too large"}` (checked via `Content-Length` and while a chunked body streams). Positive integer; invalid values raise at startup | `524288` |
 | `CZ_MTG_RATE_MAX_KEYS`        | Web API: max distinct client keys tracked by the limiter; when full, the least recently used key is evicted (a new client is never rejected for it) | `10000` |
 | `CZ_MTG_QUOTA_ENABLED`        | Web API: daily search quota master switch (`false`/`0`/`no`/`off` disable; then no quota counting, no shop restriction and no card cap, but bulk endpoints still need a login (`401`) and a verified e-mail (`402 plan_required`)) | `true` |
@@ -651,10 +651,8 @@ Three ways, in increasing scope:
    Czech adapters                                    European adapters
    tolarie · najada · blacklotus                     axionnow · mtgspot
    cernyrytir · rishada · untap                      magiccorporation
-                                                     bazaarofmagic · spellenwinkel
                                                      traderonline · magicstore
                                                      arcanainn · threeforone · faraos · manaleak
-                                                     playin
            │                                                 │
            └────────────────────────┬────────────────────────┘
                                     │
@@ -682,10 +680,14 @@ Three ways, in increasing scope:
 - Black Lotus also sells other card games (Flesh and Blood, Lorcana, Star Wars: Unlimited, Pokémon...). Items whose listing description names a non-Magic game are dropped. Items that name no game and whose SKU does not look like an MTG one (MTG SKUs start with a year) are kept only if the detail page's `item_category` is Magic; if that check cannot run or fails they are dropped. Items without a game in the description and with a year-style SKU (or no SKU) are kept as MTG.
 - **Soft deadline**: a shop that needs several requests (untap and Černý rytíř page through results, Manaleak and Three for One Trading fetch product pages) stops starting new requests 10 s after its search began (`adapters/base.py` `SOFT_DEADLINE_S`, well below the 20 s per-shop timeout) and answers with the offers it already has; unfinished detail fetches are cancelled and those offers keep their listing data (Manaleak: condition unknown). A slow shop thus returns partial results instead of timing out and losing everything.
 - **Off-site links**: Black Lotus and Bazaar Games take product links from shop HTML; a link that is not https on the shop's own domain is never fetched server-side, the offer keeps the shop's own URL instead, and detail fetches do not follow redirects.
-- Per-shop results are cached in-memory for 10 minutes (LRU eviction not yet, just TTL). A result the soft deadline cut short (a page not fetched, product fetches dropped) is cached for only 60 seconds, so the next search can complete it.
+- **Offer sanity check** (after every adapter call, cached or not): offers with a price of 0 or less are dropped, and so are offers whose `url` is not `https` on the shop's own host (or a subdomain of it; a leading `www.` is ignored). A warning with the count is logged.
+- **Bounded detail fetches**: Black Lotus fetches at most 8 detail pages per search (offers without a verified SKU first) and stops at the soft deadline; offers beyond the cap keep their listing data, unverified ones that were not fetched are dropped. Bazaar Games and Magic Madhouse enrichment also stops at the soft deadline and keeps the listing data. Magic Store bounds its Scryfall name lookup to 6 s and falls back to the typed name. A failing later Faraos sub-page keeps the other pages' offers.
+- Rishada: when a login fails during a search, the shop is searched anonymously and the login is not retried for 10 minutes.
+- Scryfall lookups: a misspelt name is stored on disk only under the card's canonical name (the typo maps to it in a bounded in-memory table), and a failed printed-names lookup is remembered for 5 minutes. After a failed CNB rate fetch, stale or static rates are used for at most 1 hour before a retry.
+- Per-shop results are cached in-memory for 10 minutes (at most 5,000 entries; when full the oldest entries are evicted first). A result the soft deadline cut short (a page not fetched, product fetches dropped) is cached for only 60 seconds, so the next search can complete it.
 - One shop failing or timing out **never** kills the query — partial results come back, and the failed shop's error is surfaced through `list_shops`.
 
-The decklist optimizer is a thin layer on top: it parses the deck, fans out one `search_card` per unique card (still capped per-host, so 100 cards → 100 sequential-per-host searches but parallel across shops), then computes one of two shopping plans:
+The decklist optimizer is a thin layer on top: it parses the deck, fans out one `search_card` per unique card (`CZ_MTG_OPTIMIZE_CONCURRENCY`, default 6, cards at a time; each card's per-host requests are still capped per host and paced, and shops run in parallel), then computes one of two shopping plans:
 
 - **`cheapest` (default)** — per-card greedy split: buy each card from the cheapest in-stock offers across all shops, up to each offer's stock (see *Stock-aware allocation*). Minimizes total CZK; may fragment the order across many shops.
 - **`fewest_shops`** — consolidate the order into the smallest number of distinct shops, while staying within 10% of the cheapest-split total (overridable via `CZ_MTG_CONSOLIDATE_TOLERANCE_PCT`). Internally it enumerates every non-empty subset of contributing shops, allocates each card from the offers of the subset's shops first and the remainder from the other shops (overflow), filters to candidates within budget, and returns the plan with the fewest effective shops, ties broken by total.
@@ -728,7 +730,7 @@ Claude will pass the flag through automatically.
 
 ## HTTP API (experimental)
 
-A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. **Read-only and unauthenticated for now** — cart and login endpoints will land with the credential vault (workstream C); per-user API keys land with G1/G2. See also [`docs/web-search-contract.md`](docs/web-search-contract.md) (response shapes, multi-face names, autocomplete) and [`docs/local-web.md`](docs/local-web.md) (local development, request limits). Run anywhere you'd run the MCP server.
+A FastAPI surface ships alongside the MCP server for the upcoming web-app work tracked in issue #9. Card search, shop lists and Scryfall lookups are public. Accounts (e-mail + password, Google sign-in), daily search quotas, bulk list search, billing and feedback require a session cookie (`401` / `402` otherwise, see below); the shop cart and credential vault are not exposed over HTTP yet. See also [`docs/web-search-contract.md`](docs/web-search-contract.md) (response shapes, multi-face names, autocomplete) and [`docs/local-web.md`](docs/local-web.md) (local development, request limits). Run anywhere you'd run the MCP server.
 
 ```bash
 pip install "cz-mtg-compare-mcp[web]"
@@ -745,14 +747,16 @@ Available endpoints (v1):
 |--------|----------------------------|----------------------------------------------------------------|
 | GET    | `/v1/health`               | Liveness probe                                                 |
 | GET    | `/v1/shops`                | Configured shops + last-call status (mirrors `list_shops`)     |
-| GET    | `/v1/shops/catalog`        | Static catalog: label, country, currency, home URL, enabled    |
+| GET    | `/v1/shops/catalog`        | Static catalog: label, country, currency, home URL, enabled, `notice` (`long_term_unavailable` for a paused shop) |
+| GET    | `/v1/config`               | Feature availability (`beta`, `auth`, `feedback`, `billing`, `search`), never secrets |
 | GET    | `/v1/shops/capabilities`   | Per-shop login/cart/watchlist flags + credential presence      |
 | GET    | `/v1/cards/search`         | `?name=&edition=&in_stock_only=&shops=...&exclude_shops=...`   |
 | GET    | `/v1/cards/compare`        | Same filters as search; returns offers plus per-shop status (incl. failed shops). `requested_name` is the name as typed; `query.name` is the name sent to shops: when the typed name resolves on Scryfall (exact, or a fuzzy hit that contains the typed name or is >= 0.7 similar; e.g. `lightnig bolt` -> `Lightning Bolt`, `Æther Vial` -> `Aether Vial`) shops are searched under the confirmed shop-listed name and offers are filtered to that card, otherwise the typed name is used unfiltered. Tokens, emblems, vanguards, planes and similar non-game objects never count as a resolved card. Both lookups share one 5 s deadline; a Scryfall failure is not an error (typed name, no filter) and pauses lookups for 45 s. The typed spelling is kept when it only differs from the canonical name by case or accents. The quota key and search history use the resolved name |
 | GET    | `/v1/cards/autocomplete`   | `?q=` (2–120 chars) — up to 10 Scryfall card-name suggestions  |
-| GET    | `/v1/cards/lookup`         | `?name=&exact=` (Scryfall)                                     |
+| GET    | `/v1/cards/lookup`         | `?name=&exact=` (Scryfall); `502 {"detail": "Lookup unavailable"}` on Scryfall errors or backoff. Card routes reject a `name` over 120 characters with `422` |
 | GET    | `/v1/cards/prints`         | `?name=` (exact card name) — paper printings, one per set, newest first, with image URLs (Scryfall; cached 7 days) |
 | POST   | `/v1/decklists/optimize`   | Bulk search. JSON body — `{decklist, strategy, shops, exclude_shops, min_condition, ...}`; needs login (`401`), a plan with bulk searches and a list within the plan's card cap (`402` `plan_required` / `bulk_too_large` / `quota_exceeded`) |
+| POST   | `/v1/decklists/check`      | Verify the card names of a bulk list against Scryfall; same access as the bulk search, never charged, never `502` (unverifiable names come back `ok` with the typed name) |
 | POST   | `/v1/decklists/optimize/stream` | Same request, auth, quota and rate limit as `/v1/decklists/optimize`, answered as `application/x-ndjson`: `start`, one `card` event (`done`, `total`, `name`, `offers`) per finished card, then `result` (`data`, `quota`, `charged`) or `error`. Denials are plain JSON before the stream. Disconnecting cancels the shop searches and charges nothing. Reverse proxies must not buffer it (`X-Accel-Buffering: no` is set); see [`docs/web-search-contract.md`](docs/web-search-contract.md) |
 | GET    | `/v1/quota`                | Caller's daily search allowance (`plan`, `shops`, `limit`, `used`, `remaining`, `resets_at`, `decklists` incl. `max_cards`; `decklists.limit/used/remaining` mirror the one shared counter). With `CZ_MTG_QUOTA_ENABLED=false` it still reports the caller's real `plan`, `authenticated` and `email_verified`, while `limit`, `remaining`, `shops` and `decklists.limit/remaining/max_cards` are `null` (unrestricted) |
 | GET    | `/v1/account/searches`     | Logged-in user's search history (charged first search per card per day) |
@@ -761,6 +765,7 @@ Available endpoints (v1):
 | POST   | `/v1/billing/checkout`     | `{plan}` (`premium`) → Stripe Checkout `{url}` (verified email required) |
 | POST   | `/v1/billing/checkout/confirm` | `{session_id}` → sync right after Checkout                 |
 | POST   | `/v1/billing/portal`       | Stripe Customer Portal `{url}` (cancel, card, invoices) |
+| POST   | `/v1/billing/dev/cancel`   | Local development only (registered with `CZ_MTG_BILLING_DEV_FAKE`): cancel the fake subscription |
 | POST   | `/v1/billing/webhook`      | Stripe webhook (CSRF-exempt, signature-verified)               |
 | POST   | `/v1/feedback`             | `{category: bug\|idea\|shop\|other, message (10–4000), email?, page?, website?}` → `201 {ok}`; works without login, CSRF-protected, shares the `auth` rate limit; non-empty `website` (honeypot) is dropped silently |
 | GET    | `/v1/auth/csrf`            | Mint or refresh the CSRF token; sets the session + CSRF cookies |
@@ -818,7 +823,7 @@ Server-side the middleware also checks the header against the session row's stor
 
 ### Email / password auth
 
-- Passwords are hashed with **argon2id** (library defaults — time_cost=2, memory_cost=64 MiB, parallelism=1). Plaintext never touches the DB or logs. Hashes are re-upgraded on successful login when argon2's recommended parameters move forward.
+- Passwords are hashed with **argon2id** (parameters pinned in `web/passwords.py`: time_cost=3, memory_cost=65536 KiB = 64 MiB, parallelism=4, 32-byte hash, 16-byte salt). Plaintext never touches the DB or logs. Hashes are re-upgraded on successful login when argon2's recommended parameters move forward.
 - Emails are normalised to lowercase before storage AND lookup, so `Alice@Example.com` and `alice@example.com` can't both register.
 - The login endpoint returns a **single** generic 401 for both "unknown email" and "wrong password" — it is not a user-enumeration oracle.
 - Sessions are rotated on every successful login and signup: the caller's previous session row is deleted in the same transaction. Failed logins leave it untouched. Login runs one argon2 verification against a dummy hash for unknown emails, so timing does not reveal registration.
@@ -839,7 +844,7 @@ from cz_mtg_compare.web.app import create_app
 app = create_app(mailer=MyResendMailer())
 ```
 
-Set `CZ_MTG_PUBLIC_BASE_URL` to your deployed origin (e.g. `https://card-compare.cz`) so the link in the email points at the right host. Defaults to `http://localhost:8080`.
+Set `CZ_MTG_PUBLIC_BASE_URL` to your deployed origin (e.g. `https://card-compare.cz`) so the link in the email points at the right host. The web app refuses to start without it (the mail-link fallback `http://localhost:8080` is only reachable when settings objects are injected, e.g. in tests).
 
 ### Google OAuth
 
@@ -850,9 +855,10 @@ Users can sign in with Google in addition to email + password. The flow is the s
 3. Server exchanges the code, validates Google's ID token signature against Google's JWKS, then:
    - **Already linked** (matching `oauth_identities(provider="google", provider_user_id=sub)` row) → log the same user back in.
    - **No link, but `User.email == google.email` AND Google says `email_verified: true`** → attach a new `oauth_identities` row; flip `user.email_verified` if it wasn't already. If that account has a password (verified or not) the password is cleared and all its sessions and outstanding tokens are deleted first, so whoever registered the address cannot keep access; the owner can set a new password via reset.
-   - **No link, email matches but Google says `email_verified: false`** → reject with a specific 400 (the user must log in with password first and link Google from settings). This is the only non-generic auth error in the codebase, on purpose — the alternative (silent reject) is worse UX, and the one bit of information leaked ("an account with this email exists") is the same bit `POST /v1/auth/signup` already returns via 409.
+   - **No link, email matches but Google says `email_verified: false`** → rejected before any lookup with the generic `400 invalid oauth callback`: a profile that does not vouch for its address never creates an account, links an identity or logs anyone in. (Google ID tokens must also carry `exp` and `iat`.)
+   - **Linked account, different Google subject**: an account that already has a Google identity is never linked to a second Google subject; the callback answers the generic `400 invalid oauth callback`.
    - **No link, no email match** → create a fresh user (`password_hash=null`, `email_verified` inherited from Google's claim) + identity row.
-4. Server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to `CZ_MTG_PUBLIC_BASE_URL`.
+4. Server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
 
 The `state` parameter is single-use: the server clears it the moment the callback fires, regardless of outcome. A replay (correct state or not) lands on a fresh 400.
 
@@ -867,7 +873,7 @@ The `state` parameter is single-use: the server clears it the moment the callbac
 4. Copy the **Client ID** and **Client secret** into your deployment's env (`CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`, `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET`). Set `CZ_MTG_PUBLIC_BASE_URL` to the matching origin.
 
 Caveats:
-- `/v1/decklists/optimize` runs inline in the handler today (use `/v1/decklists/optimize/stream` for per-card progress). A 100-card list can fan out to roughly 1,800 top-level requests across the 18 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
+- `/v1/decklists/optimize` runs inline in the handler today (use `/v1/decklists/optimize/stream` for per-card progress). A 100-card list can fan out to roughly 1,600 top-level requests across the 15 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
 - Rate limits are per process and per client host (see `CZ_MTG_RATE_*` in the [Configuration reference](#configuration-reference)); they reset on restart and are not shared across workers. Multi-instance deployments need a shared limiter (G2).
 - GitHub OAuth is **not** wired yet — that's B1 PR6, and most of the schema (`oauth_identities` keyed by `(provider, provider_user_id)`) is reused verbatim.
 - No "unlink Google" endpoint yet — that needs the settings page (B2). Workaround for now: delete the row from `oauth_identities` directly.
@@ -896,12 +902,14 @@ Caveats:
 - **Trader-Online is results-page-only.** Condition is absent from tiles and defaults to NM; stock is binary. The mixed search also contains `/card-purchase/` buylist prices, which the adapter explicitly rejects before parsing offers.
 - **Shop health as of 2026-11-26** (see `docs/adapter-plans/adapter-health-audit-2026-11-26.md`):
   - **Magic Madhouse is blocked by a Cloudflare challenge keyed on the client's TLS fingerprint.** The adapter returns an error and no bypass is implemented (`docs/adapter-plans/uk-magic-madhouse.md` §14). The aggregator isolates the failure and `list_shops` surfaces it; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `MagicMadhouseAdapter()` back to `build_default_adapters`), so `list_shops` shows it as disabled.
+  - **Paused since 2026-12-11 (adapters kept; re-enable by adding them back to `build_default_adapters`):** Bazaar of Magic and Spellenwinkel answer the first request with 200 and every next one with 429, because Cloudflare rate-limits non-browser agents and we always send the honest `User-Agent`. The web shows Bazaar of Magic greyed out as long-term unavailable (`notice` in `GET /v1/shops/catalog`). Magic Madhouse is unchanged (still off; it answers 403 whatever the `User-Agent`).
+  - **Play-in is disabled by default since 2026-12-12** (adapter kept; re-enable by adding `PlayinAdapter()` back to `build_default_adapters`): the shop's terms of sale (section 19.1) restrict automated access and stock monitoring, so the project does not query it. The web hides it (no catalog notice).
   - **JK Entertainment appears to have dropped MTG singles** and currently returns no results; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `JkEntertainmentAdapter()` back to `build_default_adapters`).
   - **Axion Now and Three for One Trading sometimes answer product fetches with HTTP 429.** Partial results are returned; when every fetch fails the shop is reported as an error.
   - **tolarie** parser updated for the shop's new markup; **untap** now follows result pagination (up to 6 pages, so common cards can cost up to 6 requests).
   - **Not added because of anti-bot walls:** Chaos Cards (UK) and Outpost (BE) — see `docs/adapter-plans/uk-chaos-cards.md` and `be-outpost.md`; wider survey in `docs/adapter-plans/europe-gap-survey-2026-11-wave2.md`.
 - **Magic Madhouse defaults to BODL “from” prices** (when reachable). The one-request default reports `condition=?` and usually binary-like stock derived from the listing/dispatch text. Construct the adapter with `enrich_variants=True` to resolve exact per-condition price and stock for at most five name-matched option products; failures gracefully retain the BODL offer. Cross-game search crowding can still make ambiguous names incomplete.
-- **Magic Store returns Italian-localized names and fuzzy server matches.** The adapter intentionally skips the English client-side name filter, so raw comparison can include fuzzy results and English decklist matching remains weak. Edition filters match the Italian storefront label, all offers default to NM, and only the single server-returned page is parsed (the captured single-card pages contained 30–78 rows).
+- **Magic Store (rewritten 2026-12-11 for the shop's WooCommerce site).** Singles carry an Italian title; the adapter matches the English name the site shows in each result row against Scryfall's English and printed names, then reads price, stock, condition, language and foil of every variation from the WooCommerce Store API (one request for all matched printings). Older sets carry Italian set names, so edition filters must match the shop's label. Altered and signed variations are skipped. A search costs 2 requests (up to 3 result pages and 3 variation pages).
 - **Account features cover five of twenty-one shop ids, with four of them fully cartable.** Full login + cart: `najada` (Djoser/DRF API), `blacklotus` (Shoptet), `tolarie` (Django + jQuery `getJSON` per-product URLs), `rishada` (custom-PHP form POST — `act=20005` against `/`). Login only: `untap` — cart works against Prestashop but doesn't persist between logins (see Known limitations). **Černý rytíř login/cart is disabled** (`supports_login = supports_cart = False`): the new site authenticates through Keycloak (browser PKCE flow), which is not ported. The remaining European shop ids and Cardmarket are read-only.
 - **No automated checkout.** The cart tools stop at "items are in the cart" — finalizing the order, shipping, and payment still happen manually on the shop's website. This is intentional.
 
@@ -1013,7 +1021,7 @@ src/cz_mtg_compare/
                        rate (24h memory+disk cache) → static default
   adapters/
     base.py            ShopAdapter ABC + account capability flags
-    tolarie.py         (Django; login implemented, cart pending)
+    tolarie.py         (Django; login and cart implemented)
     najada.py          (JSON API on wizardshop.cz; login + cart implemented)
     blacklotus.py      (Shoptet HTML + detail-page enrichment)
     cernyrytir.py      (JSON API on eshop-api.cernyrytir.eu; legacy PHP/login/cart code removed)
@@ -1026,7 +1034,7 @@ src/cz_mtg_compare/
     bazaargames.py     (shared Bazaar of Magic / Spellenwinkel HTML adapter)
     traderonline.py    (OXID HTML tiles; buylist rows excluded)
     magicmadhouse.py   (BigCommerce BODL JSON + optional variant enrichment)
-    magicstore.py      (custom-PHP rows; Italian-localized names)
+    magicstore.py      (WooCommerce search page + Store API variations)
     arcanainn.py       (Shopify suggest JSON; RON)
     threeforone.py     (Shopify suggest + product .js; rate-limited)
     faraos.py          (Danish JSON API; DKK)

@@ -15,12 +15,6 @@ from ..normalize import strip_card_suffixes
 from .base import ShopAdapter
 
 BASE = "https://trader-online.de"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0.0.0 Safari/537.36"
-)
 
 _PRODUCT_CODE_RE = re.compile(r"([A-Z0-9]{2,4})-([A-Z]{2})\d+", re.IGNORECASE)
 _CENTS_RE = re.compile(r"(\d{1,2})")
@@ -59,7 +53,6 @@ class TraderOnlineAdapter(ShopAdapter):
         async with host_slot("trader-online.de"):
             response = await client.get(
                 self._search_url(query),
-                headers={"User-Agent": BROWSER_USER_AGENT},
             )
         response.raise_for_status()
         return self._parse(response.text, query, eur_to_czk)

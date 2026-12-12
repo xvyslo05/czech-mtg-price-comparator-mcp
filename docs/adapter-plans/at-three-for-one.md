@@ -1,7 +1,7 @@
 # Three for One Trading (AT, EUR, Shopify) - adapter contract
 
 Adapter: `src/cz_mtg_compare/adapters/threeforone.py` (`ThreeForOneAdapter`, shop_id `threeforone`).
-Fixtures: `tests/fixtures/threeforone_*` (captured 2026-11-26 with the project UA).
+Fixtures: `tests/fixtures/threeforone_*` (captured 2026-11-26 with the then project UA `cz-mtg-compare-mcp/0.1`; the current agent is `CardTutor/<version> (+<contact>)`).
 
 ## Endpoints
 
@@ -47,4 +47,4 @@ Variant shapes seen: `Regular / NM|EX|GD|LP|PL` (option1 finish, option2 conditi
 - Language is only known for rows whose title/tags carry it; foreign-language rows use a title suffix only (`- German`).
 - `set_code` not exposed (titles carry set names only), so it stays None.
 - Vintage / high-end focus; modern staples are sparse. Many duplicate single-copy listings per card (separate handles).
-- Condition `HP`/`MP` tokens parsed but `MP` is not in normalize map (-> UNKNOWN); not seen in captures.
+- Condition `HP`/`MP` tokens parsed but `MP` is in the normalize map (`mp` -> PL); not seen in captures.

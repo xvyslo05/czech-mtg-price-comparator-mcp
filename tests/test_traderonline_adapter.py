@@ -5,8 +5,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.traderonline import (
-    DEFAULT_EUR_TO_CZK,
     TraderOnlineAdapter,
 )
 from cz_mtg_compare.models import Condition, SearchQuery
@@ -160,4 +160,4 @@ async def test_edition_filter(load_fixture, adapter):
 def test_invalid_shared_eur_env_falls_back(monkeypatch):
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "invalid")
     adapter = TraderOnlineAdapter()
-    assert adapter._eur_to_czk == DEFAULT_EUR_TO_CZK  # noqa: SLF001
+    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]  # noqa: SLF001

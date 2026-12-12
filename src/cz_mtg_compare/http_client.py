@@ -80,6 +80,8 @@ def _load_host_intervals() -> dict[str, float]:
         "shop.threeforonetrading.com": 0.5,
         "gateway.mtgspot.pl": 0.25,
         "untap.cz": 0.25,
+        # ~1 MB search pages: keep the request rate low.
+        "magicstore.it": 0.5,
     }
     return {**defaults, **_parse_host_intervals(os.environ.get(HOST_MIN_INTERVAL_ENV, ""))}
 
@@ -170,16 +172,21 @@ async def close_client() -> None:
 
 
 def is_same_site(url: str, host: str) -> bool:
-    """Whether ``url`` is an https URL on the shop ``host`` or a subdomain of its
-    registrable domain (the last two labels: fine for the .cz/.eu/.com shops here).
-    Shop-supplied hrefs must pass this before being fetched server-side."""
-    parts = urlsplit(url)
-    hostname = (parts.hostname or "").casefold()
-    host = host.casefold()
-    if parts.scheme != "https" or not hostname or not host:
+    """Whether ``url`` is an https URL on the shop ``host`` or a subdomain of it
+    (a leading ``www.`` is ignored on both sides). Deliberately no "last two
+    labels" shortcut: that is wrong for suffixes like ``co.uk``. Shop-supplied
+    hrefs must pass this before being fetched server-side or shown as links."""
+    try:
+        # urlsplit itself raises ValueError on a malformed host ("https://[x]/");
+        # a bad shop href must be a "no", never an exception for the caller.
+        parts = urlsplit(url)
+        hostname = normalize_host(parts.hostname or "")
+    except ValueError:
         return False
-    registrable = ".".join(host.split(".")[-2:])
-    return hostname == host or hostname == registrable or hostname.endswith("." + registrable)
+    allowed = normalize_host(host)
+    if parts.scheme != "https" or not hostname or not allowed:
+        return False
+    return hostname == allowed or hostname.endswith("." + allowed)
 
 
 def _host_sem(host: str) -> asyncio.Semaphore:

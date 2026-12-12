@@ -188,9 +188,3 @@ async def send_verification_email(
     await mailer.send_verification_email(
         to=to, verification_url=build_verification_url(raw_token, base_url=base_url)
     )
-
-
-def constant_time_compare(a: str, b: str) -> bool:
-    """Re-export of hmac.compare_digest for callers that want one
-    obvious import path for constant-time comparisons."""
-    return hmac.compare_digest(a, b)

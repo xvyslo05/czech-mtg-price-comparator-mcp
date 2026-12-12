@@ -242,7 +242,8 @@ class TolarieAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("tolarie")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "tolarie")
         if creds is None:
             raise CredentialError(
                 "tolarie credentials not configured "

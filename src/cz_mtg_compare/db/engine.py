@@ -52,8 +52,9 @@ async def get_session(
 ) -> AsyncIterator[AsyncSession]:
     """Yield a session, committing on success or rolling back on error.
 
-    Wired into FastAPI via ``Depends`` once endpoints need DB access; for
-    now no endpoint uses it — PR1 of B1 is foundation only.
+    A FastAPI-``Depends``-style helper that no route uses: the routes and
+    middlewares open sessions from ``app.state.session_factory`` themselves.
+    Kept (and tested) as the commit/rollback reference.
     """
     session = session_factory()
     try:

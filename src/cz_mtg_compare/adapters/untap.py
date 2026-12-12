@@ -12,7 +12,7 @@ from selectolax.parser import HTMLParser, Node
 from ..credentials import CredentialError, credentials_for
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
-from ..normalize import normalize_condition, parse_price_czk
+from ..normalize import parse_price_czk
 from .base import Deadline, ShopAdapter
 
 BASE = "https://untap.cz"
@@ -255,7 +255,8 @@ class UntapAdapter(ShopAdapter):
             await self._login_locked()
 
     async def _login_locked(self) -> None:
-        creds = credentials_for("untap")
+        # ``op read`` may shell out for seconds: keep it off the event loop.
+        creds = await asyncio.to_thread(credentials_for, "untap")
         if creds is None:
             raise CredentialError(
                 "untap credentials not configured "

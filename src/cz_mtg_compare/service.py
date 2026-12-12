@@ -145,6 +145,14 @@ class CardCompareService:
         self.scryfall = scryfall or ScryfallClient()
         self._scryfall_down_until = 0.0
 
+    def scryfall_backing_off(self) -> bool:
+        """True while Scryfall lookups are skipped after a recent failure."""
+        return time.monotonic() < self._scryfall_down_until
+
+    def start_scryfall_backoff(self) -> None:
+        """Skip Scryfall lookups for ``SCRYFALL_BACKOFF_S`` seconds."""
+        self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+
     async def search_card(
         self,
         name: str,
@@ -156,6 +164,7 @@ class CardCompareService:
         card: CardInfo | None = _UNSET,
     ) -> list[Offer]:
         # An explicit empty list historically meant "all shops" on this path.
+        edition = (edition or "").strip() or None  # blank means no edition
         result = await self.compare_card(
             name,
             card=card,
@@ -190,6 +199,7 @@ class CardCompareService:
         ``card`` is an already resolved result of :meth:`resolve_card` (``None``
         = unresolved); left out, the name is resolved here.
         """
+        edition = (edition or "").strip() or None  # blank means no edition
         if card is _UNSET:
             card = await self.resolve_card(name)
         query_name = name
@@ -354,12 +364,7 @@ class CardCompareService:
         """Names an offer may carry for the resolved card, or ``None`` to skip filtering."""
         if card is None or not card.name:
             return None
-        targets = self._card_names(card)
-        try:
-            targets |= await self.scryfall.printed_names(card.name)
-        except Exception as exc:
-            log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
-        return sorted(targets)
+        return sorted(self._card_names(card) | await self._printed_names(card))
 
     async def _printed_names(self, card: CardInfo) -> set[str]:
         """Printed names of ``card`` in other languages; empty on failure or while Scryfall is backing off."""
@@ -448,31 +453,46 @@ class CardCompareService:
                 log.warning("scryfall cache read failed, names searched as typed: %s", type(exc).__name__)
                 return {}
 
-        async def resolve() -> dict[str, ResolvedName]:
+        # Filled by resolve() as results arrive, so a timeout keeps what is done.
+        cards: dict[str, CardInfo] = {}
+        resolved: dict[str, ResolvedName] = {}
+
+        async def exact_into_cards(name: str) -> None:
+            card = await self._exact_game_card(name)
+            if card is not None:
+                cards[name.lower()] = card
+
+        async def resolve() -> None:
+            # Disk hits first, so a timeout during the collection request
+            # still keeps them (a cancelled exact_many attaches no partial).
+            cards.update(self.scryfall.exact_cached(lookups))
             try:
-                cards = dict(await self.scryfall.exact_many(lookups))
+                cards.update(await self.scryfall.exact_many(lookups))
                 collection_ok = True
             except Exception as exc:
                 # Keep what the cache and finished batches gave.
-                cards = dict(getattr(exc, "partial", {}))
+                cards.update(getattr(exc, "partial", {}))
                 collection_ok = False
                 self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
                 log.warning("scryfall collection lookup failed, unresolved names searched as typed: %s", type(exc).__name__)
             if collection_ok:
                 misses = [n for n in lookups if n.lower() not in cards][:DECKLIST_RESOLVE_FALLBACK_BUDGET]
-                found = await asyncio.gather(*(self._exact_game_card(n) for n in misses))
-                cards.update({n.lower(): c for n, c in zip(misses, found) if c is not None})
+                await asyncio.gather(*(exact_into_cards(n) for n in misses))
 
-            resolved = self._resolved_names(cards, lookups)
+            resolved.update(self._resolved_names(cards, lookups))
             if collection_ok:
                 resolved.update(await self._shorthand_names([n for n in lookups if n.lower() not in resolved]))
-            return resolved
 
         try:
-            return await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
+            await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
+        except TimeoutError:
+            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            log.warning("decklist name resolution timed out, keeping the names resolved so far")
+            return {**self._resolved_names(cards, lookups), **resolved}
         except Exception as exc:
             log.warning("decklist name resolution failed, searching names as typed: %s", type(exc).__name__)
             return {}
+        return resolved
 
     def list_shops(self) -> list[ShopStatus]:
         return self.aggregator.status()
