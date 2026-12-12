@@ -149,6 +149,13 @@ class RateLimitMiddleware:
         # hit the database or the shop registry; /v1/health stays unlimited.
         if method == "GET" and path in META_PATHS:
             return "meta", self.settings.meta_per_minute
+        # Saved lists: every method on the collection and on one item shares
+        # the meta bucket (cheap indexed queries, writes capped by the
+        # per-user list limit).
+        if path == "/v1/lists" or (
+            path.startswith("/v1/lists/") and "/" not in path[len("/v1/lists/"):]
+        ):
+            return "meta", self.settings.meta_per_minute
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

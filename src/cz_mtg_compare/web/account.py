@@ -10,6 +10,7 @@ from ..db.models import (
     Feedback,
     OAuthIdentity,
     PasswordResetToken,
+    SavedList,
     SearchUsage,
     Session,
     Subscription,
@@ -31,6 +32,7 @@ async def delete_user_account(db: AsyncSession, user: User) -> None:
         PasswordResetToken,
         OAuthIdentity,
         SearchUsage,
+        SavedList,
         Subscription,
     ):
         await db.execute(delete(model).where(model.user_id == user_id))

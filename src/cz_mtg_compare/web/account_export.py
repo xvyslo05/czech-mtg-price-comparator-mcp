@@ -16,6 +16,7 @@ from ..db.models import (
     Feedback,
     OAuthIdentity,
     PasswordResetToken,
+    SavedList,
     SearchUsage,
     Session,
     Subscription,
@@ -61,6 +62,13 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
             select(SearchUsage.day, SearchUsage.kind, SearchUsage.label, SearchUsage.created_at)
             .where(SearchUsage.user_id == user_id)
             .order_by(SearchUsage.created_at)
+        )
+    ).all()
+    saved = (
+        await db.execute(
+            select(SavedList.name, SavedList.text, SavedList.created_at, SavedList.updated_at)
+            .where(SavedList.user_id == user_id)
+            .order_by(SavedList.created_at)
         )
     ).all()
     sub = (
@@ -142,6 +150,10 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
             "stripe_customer_id": sub.stripe_customer_id,
             "stripe_subscription_id": sub.stripe_subscription_id,
         },
+        "saved_lists": [
+            {"name": n, "text": t, "created_at": _ts(c), "updated_at": _ts(u)}
+            for n, t, c, u in saved
+        ],
         "feedback": [
             {
                 "created_at": _ts(c),
