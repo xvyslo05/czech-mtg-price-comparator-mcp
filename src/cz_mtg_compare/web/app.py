@@ -52,6 +52,7 @@ from ..service import (
     shop_listed_name,
 )
 from .account import delete_user_account
+from .account_export import build_account_export
 from .auth_config import AuthCookieSettings
 from .auth_schemas import (
     AccountDeleteRequest,
@@ -115,7 +116,7 @@ from .quota import (
     positive_int_env,
     register_quota_routes,
 )
-from .rate_limit import RateLimitMiddleware, RateLimitSettings
+from .rate_limit import RateLimitMiddleware, RateLimitSettings, UserWindowLimit
 from .schemas import (
     AutocompleteResponse,
     CompareResponse,
@@ -136,6 +137,8 @@ AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
 # /v1/health gives the database this long to answer ``SELECT 1``.
 HEALTH_DB_TIMEOUT_S = 2.0
+# Account data exports per user and hour.
+EXPORTS_PER_HOUR = 5
 # Whole name check (batched lookups plus per-name fallbacks).
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
@@ -239,6 +242,7 @@ def create_app(
     mail_cap = AddressMailCap()
     mail_budget = MailBudget.from_env(now_fn)
     signup_counter = DailyCounter()
+    export_limit = UserWindowLimit(EXPORTS_PER_HOUR, 3600)
     signup_per_ip = positive_int_env("CZ_MTG_SIGNUP_PER_IP_PER_DAY", 5)
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
 
@@ -958,6 +962,35 @@ def create_app(
                 ).model_dump(mode="json"),
                 headers=headers,
             )
+
+    @app.get("/v1/auth/account/export", tags=["auth"])
+    async def account_export(request: Request) -> JSONResponse:
+        """Download everything held about the signed-in account (GDPR 15, 20)."""
+        headers = {"Cache-Control": "no-store"}
+        session = request.state.session
+        if session is None or session.user_id is None:
+            return JSONResponse(
+                status_code=401, content={"detail": "authentication required"}, headers=headers
+            )
+        retry = export_limit.hit(session.user_id)
+        if retry:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests"},
+                headers={**headers, "Retry-After": str(retry)},
+            )
+        now = now_fn().astimezone(UTC)
+        async with request.app.state.session_factory() as db:
+            user = await db.get(User, session.user_id)
+            if user is None:
+                return JSONResponse(
+                    status_code=401, content={"detail": "authentication required"}, headers=headers
+                )
+            body = await build_account_export(db, user, now)
+        headers["Content-Disposition"] = (
+            f'attachment; filename="cardtutor-export-{now.date().isoformat()}.json"'
+        )
+        return JSONResponse(content=body, headers=headers)
 
     @app.post(
         "/v1/auth/signup",

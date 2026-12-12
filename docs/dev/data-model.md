@@ -126,6 +126,10 @@ A row can exist with status `none` (a customer id stored at checkout start befor
 
 No IP address or user agent is stored.
 
+### 2.9 What the account export contains
+
+`GET /v1/auth/account/export` (`web/account_export.py`, see `http-api.md`) returns one JSON object with these top-level keys, all read from the tables above for the signed-in user only: `exported_at`; `account` (`user_id`, `email`, `email_verified`, `created_at`, `updated_at` of `users`); `login_methods` (`password_set` boolean, never the hash; `oauth` list of `provider`, provider-side `email`, `linked_at` from `oauth_identities`); `sessions` (`created_at`, `last_seen_at`, `expires_at` only); `search_history` (the user's `search_usage` rows: `day`, `kind`, `text` = `label`, `searched_at`); `subscription` (`plan`, `status`, `current_period_end`, `cancel_at_period_end`, `created_at`, `updated_at`, `stripe_customer_id`, `stripe_subscription_id`; `null` without a row); `feedback` (`created_at`, `category`, `message`, `page`, `email` as submitted). `billing_events` is not exported: the table holds only processed Stripe event ids and types and has no user column. Never exported: `password_hash`, session ids and `csrf_token`, `oauth_state`, token hashes, `provider_user_id`, the `subject` and `key` of usage rows, anonymous (IP-hash) usage rows, other users' data. The export function selects explicit columns instead of whole rows, so a new sensitive column does not leak by default; a new user-referencing table or column needs a decision there (and in `account.delete_user_account`).
+
 ## 3. Migrations
 
 `migrations/versions/`, revision ids are the four-digit strings `0001` to `0009` chained by `down_revision`. All use plain `op.create_table` / `op.add_column` (no batch mode). `tests/test_db.py` runs `alembic upgrade head` and `downgrade base` on a temporary SQLite file.

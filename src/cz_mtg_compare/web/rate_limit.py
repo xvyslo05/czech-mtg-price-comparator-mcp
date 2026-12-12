@@ -63,6 +63,37 @@ class RateLimitSettings:
         )
 
 
+class UserWindowLimit:
+    """Sliding window per key (here: a user id) for routes whose budget is
+    longer than the middleware's minute and per account, not per address.
+    Same bookkeeping as ``RateLimitMiddleware``; per process, in memory."""
+
+    def __init__(self, limit: int, window_s: float, max_keys: int = 10000,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.limit = limit
+        self.window_s = window_s
+        self.max_keys = max_keys
+        self.clock = clock
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def hit(self, key: str) -> int:
+        """Count one request; 0 when allowed, else seconds until a slot frees."""
+        now = self.clock()
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            while len(self._buckets) >= self.max_keys:
+                self._buckets.popitem(last=False)
+            bucket = self._buckets[key] = deque()
+        else:
+            self._buckets.move_to_end(key)
+        while bucket and bucket[0] <= now - self.window_s:
+            bucket.popleft()
+        if len(bucket) >= self.limit:
+            return max(1, math.ceil(bucket[0] + self.window_s - now))
+        bucket.append(now)
+        return 0
+
+
 class RateLimitMiddleware:
     """Limit by ASGI client address (IPv6 collapsed to its /64, like the quota),
     never by untrusted forwarding headers."""
@@ -95,6 +126,7 @@ class RateLimitMiddleware:
         if method == "GET" and path in {
             "/v1/auth/oauth/google/start",
             "/v1/auth/oauth/google/callback",
+            "/v1/auth/account/export",
         }:
             return "auth", self.settings.auth_per_minute
         if method == "POST" and path in {
