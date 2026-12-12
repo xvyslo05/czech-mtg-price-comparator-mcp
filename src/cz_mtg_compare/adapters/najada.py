@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import math
 import asyncio
 import json
+import math
 import urllib.parse
 from typing import Any
 
@@ -225,7 +225,7 @@ class NajadaAdapter(ShopAdapter):
         url: str,
         *,
         json_body: dict[str, Any] | None = None,
-    ) -> "httpx.Response":
+    ) -> httpx.Response:
         """Make an authenticated request. On 401, drop the cached token,
         re-login, and retry the request exactly once."""
         client = await get_client()

@@ -5,9 +5,9 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable
-from urllib.parse import urlsplit
 from dataclasses import dataclass
 from time import perf_counter
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -348,7 +348,7 @@ class Aggregator:
         try:
             raw_offers, cached = await self._run_one(adapter, query)
             outcome = "cached" if cached else "success"
-        except asyncio.TimeoutError:
+        except TimeoutError:
             log.warning("adapter %s timed out", adapter.shop_id)
             status = ShopSearchResult(
                 shop=adapter.shop_id,

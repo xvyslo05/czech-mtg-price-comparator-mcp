@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-
-import os
 from importlib import metadata
 from urllib.parse import urlsplit
 
@@ -114,8 +113,8 @@ def _retry_after_s(header: str | None) -> float:
         try:
             when = parsedate_to_datetime(value)
             if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            seconds = (when - datetime.now(timezone.utc)).total_seconds()
+                when = when.replace(tzinfo=UTC)
+            seconds = (when - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError):
             return RETRY_AFTER_DEFAULT_S
     if not 0 <= seconds < float("inf"):

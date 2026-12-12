@@ -17,7 +17,12 @@ import pytest
 import sqlalchemy
 
 from cz_mtg_compare.db.models import (
-    Feedback, OAuthIdentity, PasswordResetToken, SearchUsage, Session, User,
+    Feedback,
+    OAuthIdentity,
+    PasswordResetToken,
+    SearchUsage,
+    Session,
+    User,
 )
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.maintenance import run_maintenance

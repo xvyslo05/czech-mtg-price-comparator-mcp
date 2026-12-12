@@ -13,7 +13,6 @@ from ..models import SearchResult, ShopId
 from ..optimizer import Strategy
 from ..scryfall import CardPrint
 
-
 MAX_DECKLIST_LENGTH = 100_000
 
 

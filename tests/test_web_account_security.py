@@ -3,7 +3,7 @@ login timing (B3-B8)."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import sqlalchemy
@@ -18,11 +18,11 @@ from cz_mtg_compare.db.models import (
     Session,
     User,
 )
-from cz_mtg_compare.web.sessions import hash_session_id
 from cz_mtg_compare.web import app as app_module
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.rate_limit import RateLimitSettings
+from cz_mtg_compare.web.sessions import hash_session_id
 
 PASSWORD = "longpassword"
 
@@ -149,7 +149,7 @@ def test_forgot_cooldown_issues_no_second_token_or_mail(env):
         with engine.begin() as conn:
             conn.execute(
                 sqlalchemy.update(PasswordResetToken).values(
-                    created_at=datetime.now(timezone.utc) - timedelta(seconds=300)
+                    created_at=datetime.now(UTC) - timedelta(seconds=300)
                 )
             )
         anon.post("/v1/auth/password/forgot", json={"email": "user@example.com"})
@@ -221,7 +221,7 @@ def test_reset_expired_and_unknown_tokens_identical_400(env):
         with engine.begin() as conn:
             conn.execute(
                 sqlalchemy.update(PasswordResetToken).values(
-                    expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+                    expires_at=datetime.now(UTC) - timedelta(seconds=1)
                 )
             )
         anon = TestClient(app)
@@ -239,7 +239,7 @@ def test_reset_invalidates_other_unused_tokens(env):
         with engine.begin() as conn:  # age it past the resend cooldown
             conn.execute(
                 sqlalchemy.update(PasswordResetToken).values(
-                    created_at=datetime.now(timezone.utc) - timedelta(seconds=300)
+                    created_at=datetime.now(UTC) - timedelta(seconds=300)
                 )
             )
         second = _request_reset(app, mailer)
@@ -362,8 +362,8 @@ def test_me_profile_fields(env):
             conn.execute(
                 sqlalchemy.insert(OAuthIdentity).values(
                     id="i1", provider="google", provider_user_id="s", user_id=signup["user_id"],
-                    email="user@example.com", created_at=datetime.now(timezone.utc),
-                    updated_at=datetime.now(timezone.utc),
+                    email="user@example.com", created_at=datetime.now(UTC),
+                    updated_at=datetime.now(UTC),
                 )
             )
         assert c.get("/v1/auth/me").json()["google_linked"] is True
@@ -430,8 +430,8 @@ def test_delete_account_removes_all_rows_and_other_sessions(env):
             conn.execute(
                 sqlalchemy.insert(OAuthIdentity).values(
                     id="i1", provider="google", provider_user_id="s", user_id=uid,
-                    email="user@example.com", created_at=datetime.now(timezone.utc),
-                    updated_at=datetime.now(timezone.utc),
+                    email="user@example.com", created_at=datetime.now(UTC),
+                    updated_at=datetime.now(UTC),
                 )
             )
         assert _count(engine, EmailVerificationToken, user_id=uid) == 1
@@ -560,7 +560,7 @@ def test_consume_reset_token_rejects_token_used_between_read_and_update(tmp_path
                 async with AsyncSession(engine) as b:
                     await b.execute(
                         sqlalchemy.update(PasswordResetToken).values(
-                            used_at=datetime.now(timezone.utc)
+                            used_at=datetime.now(UTC)
                         )
                     )
                     await b.commit()

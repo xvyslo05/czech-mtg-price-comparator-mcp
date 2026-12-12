@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,7 +23,7 @@ sys.modules["beta_stats"] = beta_stats
 _spec.loader.exec_module(beta_stats)
 
 PRAGUE = ZoneInfo("Europe/Prague")
-NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)  # 2026-12-06 in Prague
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)  # 2026-12-06 in Prague
 D1, D2 = date(2026, 12, 5), date(2026, 12, 6)
 EMAILS = ("alice@example.com", "bob@example.com", "carol@example.com")
 IP_A, IP_B = "ip:" + "a1" * 16, "ip:" + "b2" * 16
@@ -48,17 +48,17 @@ async def db(tmp_path):
         # bob: created 2026-12-05 23:30 UTC = 00:30 Prague on D2, unverified
         # carol: created via Google on D2, verified; dave: old account
         alice = User(id="u-alice", email=EMAILS[0], email_verified=True,
-                     created_at=datetime(2026, 12, 5, 22, 30, tzinfo=timezone.utc))
+                     created_at=datetime(2026, 12, 5, 22, 30, tzinfo=UTC))
         bob = User(id="u-bob", email=EMAILS[1], email_verified=False,
-                   created_at=datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc))
+                   created_at=datetime(2026, 12, 5, 23, 30, tzinfo=UTC))
         carol = User(id="u-carol", email=EMAILS[2], email_verified=True, password_hash=None,
-                     created_at=datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc))
+                     created_at=datetime(2026, 12, 6, 9, 0, tzinfo=UTC))
         dave = User(id="u-dave", email="dave@example.com", email_verified=True,
-                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC))
         s.add_all([alice, bob, carol, dave])
         await s.flush()
         s.add(OAuthIdentity(provider="google", provider_user_id="g1", user_id="u-carol",
-                            email=EMAILS[2], created_at=datetime(2026, 12, 6, 9, 0, 1, tzinfo=timezone.utc)))
+                            email=EMAILS[2], created_at=datetime(2026, 12, 6, 9, 0, 1, tzinfo=UTC)))
         s.add_all([
             _usage("user:u-alice", D1, "card", "lightning bolt", "u-alice", "Lightning Bolt"),
             _usage("user:u-alice", D1, "card", "counterspell", "u-alice", "Counterspell"),
@@ -72,9 +72,9 @@ async def db(tmp_path):
         ])
         s.add_all([
             Feedback(category="bug", message="x", email=EMAILS[0], user_id="u-alice",
-                     created_at=datetime(2026, 12, 5, 22, 59, tzinfo=timezone.utc)),   # D1
+                     created_at=datetime(2026, 12, 5, 22, 59, tzinfo=UTC)),   # D1
             Feedback(category="bug", message="y",
-                     created_at=datetime(2026, 12, 5, 23, 0, tzinfo=timezone.utc)),    # D2 (00:00 Prague)
+                     created_at=datetime(2026, 12, 5, 23, 0, tzinfo=UTC)),    # D2 (00:00 Prague)
         ])
         await s.commit()
     async with factory() as s:

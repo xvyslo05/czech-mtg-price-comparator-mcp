@@ -15,7 +15,7 @@ Pins:
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 import sqlalchemy
@@ -25,12 +25,12 @@ from cz_mtg_compare.db.config import DatabaseSettings
 from cz_mtg_compare.db.models import Base, EmailVerificationToken, User
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
-from cz_mtg_compare.web.rate_limit import RateLimitSettings
 from cz_mtg_compare.web.email_verification import (
     build_verification_url,
     consume_token,
     issue_token,
 )
+from cz_mtg_compare.web.rate_limit import RateLimitSettings
 
 
 class _RecordingMailer:
@@ -166,7 +166,7 @@ async def test_consume_rejects_unknown_token(db_session):
 
 
 async def test_consume_rejects_expired_token(db_session):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     user = User(email="expired@example.com")
     db_session.add(user)
@@ -181,7 +181,7 @@ async def test_consume_rejects_expired_token(db_session):
             )
         )
     ).scalar_one()
-    row.expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    row.expires_at = datetime(2000, 1, 1, tzinfo=UTC)
     await db_session.commit()
 
     assert await consume_token(db_session, raw) is None

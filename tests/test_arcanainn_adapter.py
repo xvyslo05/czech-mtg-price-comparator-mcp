@@ -118,7 +118,7 @@ async def test_non_mtg_or_non_singles_skipped(load_fixture, adapter):
 
 @pytest.mark.asyncio
 async def test_default_rate_when_fx_unknown():
-    assert ArcanaInnAdapter()._ron_to_czk == fx.STATIC_DEFAULTS["RON"]  # noqa: SLF001
+    assert ArcanaInnAdapter()._ron_to_czk == fx.STATIC_DEFAULTS["RON"]
 
 
 @pytest.mark.asyncio

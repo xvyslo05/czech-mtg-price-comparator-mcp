@@ -74,10 +74,10 @@ def test_cardmarket_rate_precedence_keeps_mkm_compatibility(
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "26.0")
     monkeypatch.setenv("MKM_EUR_TO_CZK", "27.0")
 
-    assert CardmarketAdapter()._eur_to_czk == 27.0  # noqa: SLF001
-    assert CardmarketAdapter(eur_to_czk=28.0)._eur_to_czk == 28.0  # noqa: SLF001
+    assert CardmarketAdapter()._eur_to_czk == 27.0
+    assert CardmarketAdapter(eur_to_czk=28.0)._eur_to_czk == 28.0
     monkeypatch.setenv("MKM_EUR_TO_CZK", "invalid")
-    assert CardmarketAdapter()._eur_to_czk == 26.0  # noqa: SLF001
+    assert CardmarketAdapter()._eur_to_czk == 26.0
 
 
 @pytest.mark.asyncio
@@ -122,7 +122,7 @@ def test_parse_find_payload_emits_offers(adapter: CardmarketAdapter):
             }
         ]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     # Expect non-foil + foil offer.
     assert len(offers) == 2
     non_foil = next(o for o in offers if not o.foil)
@@ -147,19 +147,19 @@ def test_parse_find_payload_filters_by_name(adapter: CardmarketAdapter):
             {"name": "Lightning Strike", "priceGuide": {"TREND": 0.3}, "expansionName": "M19"},
         ]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     assert all("lightning bolt" in o.card_name.lower() for o in offers)
     assert all(o.card_name == "Lightning Bolt" for o in offers)
 
 
 def test_parse_find_payload_skips_when_no_price(adapter: CardmarketAdapter):
     payload = {"product": [{"name": "Lightning Bolt", "priceGuide": {}}]}
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     assert offers == []
 
 
 def test_parse_find_payload_handles_missing_product_key(adapter: CardmarketAdapter):
-    offers = adapter._parse_find_payload({}, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload({}, SearchQuery(name="Lightning Bolt"))
     assert offers == []
 
 
@@ -173,7 +173,7 @@ def test_parse_find_payload_falls_back_to_low_when_trend_missing(adapter: Cardma
             }
         ]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     assert len(offers) == 1
     # 0.20 EUR * 25 = 5 CZK
     assert offers[0].price_czk == 5.0
@@ -187,7 +187,7 @@ def test_parse_find_payload_truncates_to_max_results(fake_creds: MkmCredentials)
             for i in range(10)
         ]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     # Only 2 products considered; non-foil only (no foil price), so up to 2 offers.
     assert len(offers) == 2
 
@@ -203,6 +203,6 @@ def test_parse_find_payload_filters_by_set_code(adapter: CardmarketAdapter):
     }
     offers = adapter._parse_find_payload(
         payload, SearchQuery(name="Lightning Bolt", edition="LEB")
-    )  # noqa: SLF001
+    )
     assert len(offers) == 1
     assert offers[0].set_code == "LEB"

@@ -11,7 +11,10 @@ import httpx
 import pytest
 import respx
 
-from cz_mtg_compare.web.billing_provider import BillingProviderError, BillingSignatureError
+from cz_mtg_compare.web.billing_provider import (
+    BillingProviderError,
+    BillingSignatureError,
+)
 from cz_mtg_compare.web.plans import PREMIUM
 from cz_mtg_compare.web.stripe_client import (
     STRIPE_API_VERSION,

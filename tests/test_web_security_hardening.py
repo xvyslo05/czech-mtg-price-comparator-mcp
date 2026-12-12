@@ -420,7 +420,7 @@ def _client_with(http, clock):
 
 async def _validate(client, kid):
     with pytest.raises(OAuthExchangeError, match="id_token validation failed"):
-        await client._validate_id_token(_token(kid))  # noqa: SLF001
+        await client._validate_id_token(_token(kid))
 
 
 async def test_jwks_cached_for_an_hour_then_refetched():
@@ -462,7 +462,7 @@ async def test_jwks_fetch_failure_is_oauth_error():
             raise httpx.ConnectError("down")
 
     with pytest.raises(OAuthExchangeError, match="could not load Google JWKS"):
-        await _client_with(Boom(), _Clock())._validate_id_token(_token("a"))  # noqa: SLF001
+        await _client_with(Boom(), _Clock())._validate_id_token(_token("a"))
 
 
 def test_web_entry_point_hides_server_header(monkeypatch):

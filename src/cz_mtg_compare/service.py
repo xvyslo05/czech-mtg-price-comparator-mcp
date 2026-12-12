@@ -22,8 +22,8 @@ from typing import Any
 from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
-from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .editions import edition_matches, edition_tokens
+from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .name_match import normalize_name, offer_matches, unresolved_offer_matches
 from .optimizer import (
     DecklistOptimization,
@@ -33,7 +33,6 @@ from .optimizer import (
     Strategy,
 )
 from .scryfall import CardInfo, ScryfallClient
-
 
 log = logging.getLogger(__name__)
 

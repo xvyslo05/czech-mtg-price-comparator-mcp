@@ -1,21 +1,26 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import threading
-import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Iterable, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from .aggregator import Aggregator
-from .decklist import DeckSection, DecklistEntry, DecklistParseResult, parse_decklist
-from .models import Condition, Offer, SearchQuery, ShopId
+from .decklist import DecklistEntry, DecklistParseResult, DeckSection, parse_decklist
 from .filters import is_tournament_illegal
-from .name_match import normalize_name, offer_matches, strip_decorations, unresolved_match_kind
+from .models import Condition, Offer, SearchQuery, ShopId
+from .name_match import (
+    normalize_name,
+    offer_matches,
+    strip_decorations,
+    unresolved_match_kind,
+)
 
 log = logging.getLogger(__name__)
 

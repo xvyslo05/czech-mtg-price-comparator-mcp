@@ -146,7 +146,7 @@ class UnhandledErrorMiddleware:
             await self.app(scope, receive, tracking_send)
         except ClientDisconnect:
             raise
-        except Exception as exc:  # noqa: BLE001 — last line of defence
+        except Exception as exc:
             log.error("unhandled exception: %s", type(exc).__name__)
             if started:
                 raise

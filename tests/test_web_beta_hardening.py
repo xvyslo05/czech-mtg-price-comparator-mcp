@@ -14,7 +14,10 @@ from cz_mtg_compare import cache as cache_mod
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.cache import TTLCache
 from cz_mtg_compare.db.config import DatabaseSettings
-from cz_mtg_compare.db.engine import create_engine_from_settings, session_factory_from_engine
+from cz_mtg_compare.db.engine import (
+    create_engine_from_settings,
+    session_factory_from_engine,
+)
 from cz_mtg_compare.db.models import (
     EmailVerificationToken,
     PasswordResetToken,
@@ -28,13 +31,11 @@ from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.mailer import SmtpMailer
 from cz_mtg_compare.web.quota import QuotaService, QuotaSettings
-
-from ._web_env import Env
 from cz_mtg_compare.web.rate_limit import RateLimitMiddleware, RateLimitSettings
 from cz_mtg_compare.web.sessions import hash_session_id
 
 from ._factories import StubAdapter
-from ._web_env import utc
+from ._web_env import Env, utc
 
 
 @pytest.fixture(autouse=True)

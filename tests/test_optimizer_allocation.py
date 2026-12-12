@@ -15,7 +15,9 @@ from cz_mtg_compare.optimizer import (
 )
 from cz_mtg_compare.service import CardCompareService
 
-from ._factories import FakeScryfall as _FakeScryfall, StubAdapter, fake_card as _card
+from ._factories import FakeScryfall as _FakeScryfall
+from ._factories import StubAdapter
+from ._factories import fake_card as _card
 
 
 class LooseOffer(Offer):

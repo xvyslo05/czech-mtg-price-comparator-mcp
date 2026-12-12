@@ -40,9 +40,9 @@ def isolated_fx_cache(
     monkeypatch.setenv("CZ_MTG_FX_CACHE", str(tmp_path))
     for env_var in (*fx.ENV_VARS.values(), "MKM_EUR_TO_CZK"):
         monkeypatch.delenv(env_var, raising=False)
-    fx._reset_cache()  # noqa: SLF001
+    fx._reset_cache()
     yield
-    fx._reset_cache()  # noqa: SLF001
+    fx._reset_cache()
 
 
 @pytest.fixture
@@ -121,7 +121,7 @@ async def test_disk_cache_round_trip_and_stale_offline_reuse(
     payload["fetched_at"] = 0
     cache_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    fx._reset_cache()  # noqa: SLF001
+    fx._reset_cache()
     offline_client = _install_client(monkeypatch, [OSError("offline")])
     assert await fx.rate_to_czk("GBP") == pytest.approx(28.347)
     assert offline_client.calls == 1
@@ -160,7 +160,7 @@ def test_concurrent_cold_cache_is_safe_across_sequential_event_loops(
     caplog.set_level("WARNING", logger=fx.__name__)
 
     first = asyncio.run(resolve_concurrently())
-    fx._reset_cache()  # noqa: SLF001 - force a cold cache on the next loop
+    fx._reset_cache()
     (tmp_path / "rates.json").unlink()
     second = asyncio.run(resolve_concurrently())
 
@@ -206,7 +206,7 @@ async def test_memory_and_disk_cache_respect_24_hour_ttl(
     assert await fx.rate_to_czk("EUR") == pytest.approx(24.185)
     clock["monotonic"] += fx.CACHE_TTL_SECONDS - 1
     clock["wall"] += fx.CACHE_TTL_SECONDS - 1
-    fx._reset_cache()  # noqa: SLF001 - simulate a process restart
+    fx._reset_cache()
     assert await fx.rate_to_czk("EUR") == pytest.approx(24.185)
     assert client.calls == 1
 

@@ -14,9 +14,9 @@ Exercises:
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -32,7 +32,6 @@ from cz_mtg_compare.db.engine import (
 )
 from cz_mtg_compare.db.models import Base, User
 from cz_mtg_compare.web.app import create_app
-
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

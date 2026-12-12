@@ -531,12 +531,10 @@ async def test_tolarie_clear_cart_visits_del_buy_per_item(
 # --- rishada cart ------------------------------------------------------------
 
 
-from cz_mtg_compare.adapters.rishada import (  # noqa: E402
-    BASE as RISHADA_BASE,
-    CART_URL as RISHADA_CART_URL,
-    LOGIN_URL as RISHADA_LOGIN_URL,
-    RishadaAdapter,
-)
+from cz_mtg_compare.adapters.rishada import BASE as RISHADA_BASE  # noqa: E402
+from cz_mtg_compare.adapters.rishada import CART_URL as RISHADA_CART_URL
+from cz_mtg_compare.adapters.rishada import LOGIN_URL as RISHADA_LOGIN_URL
+from cz_mtg_compare.adapters.rishada import RishadaAdapter
 
 # Minimal post-login homepage: no ``id="login-form"`` → ``_login_locked`` accepts it.
 _RISHADA_LOGGED_IN_HOME = '<html><body><div>Uživatel: <span>bob</span></div></body></html>'

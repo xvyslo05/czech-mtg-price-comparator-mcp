@@ -31,7 +31,7 @@ class MkmCredentials:
     api_base: str = DEFAULT_API_BASE
 
     @classmethod
-    def from_env(cls) -> "MkmCredentials | None":
+    def from_env(cls) -> MkmCredentials | None:
         keys = ("MKM_APP_TOKEN", "MKM_APP_SECRET", "MKM_ACCESS_TOKEN", "MKM_ACCESS_TOKEN_SECRET")
         values = [os.environ.get(k) for k in keys]
         if not all(values):

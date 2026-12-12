@@ -7,7 +7,6 @@ import pytest
 
 from cz_mtg_compare.scryfall import ScryfallClient
 
-
 SAMPLE_PAYLOAD = {
     "object": "card",
     "id": "abc",
@@ -33,7 +32,7 @@ SAMPLE_PAYLOAD = {
 @pytest.mark.asyncio
 async def test_resolve_uses_cache_when_present(tmp_path: Path):
     client = ScryfallClient(cache_dir=tmp_path)
-    cache_path = client._cache_path("fuzzy", "Lightning Bolt")  # noqa: SLF001
+    cache_path = client._cache_path("fuzzy", "Lightning Bolt")
     cache_path.write_text(json.dumps(SAMPLE_PAYLOAD), encoding="utf-8")
 
     info = await client.resolve("Lightning Bolt")
@@ -49,7 +48,7 @@ async def test_resolve_uses_cache_when_present(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_resolve_returns_none_for_cached_404(tmp_path: Path):
     client = ScryfallClient(cache_dir=tmp_path)
-    cache_path = client._cache_path("fuzzy", "Definitely Not A Card")  # noqa: SLF001
+    cache_path = client._cache_path("fuzzy", "Definitely Not A Card")
     cache_path.write_text(json.dumps({"__not_found__": True}), encoding="utf-8")
 
     assert await client.resolve("Definitely Not A Card") is None
@@ -64,7 +63,7 @@ async def test_resolve_handles_double_faced_card_image(tmp_path: Path):
         {"image_uris": {"normal": "https://example.com/face2.jpg"}},
     ]
     client = ScryfallClient(cache_dir=tmp_path)
-    cache_path = client._cache_path("fuzzy", "Delver of Secrets")  # noqa: SLF001
+    cache_path = client._cache_path("fuzzy", "Delver of Secrets")
     cache_path.write_text(json.dumps(payload), encoding="utf-8")
 
     info = await client.resolve("Delver of Secrets")
@@ -81,10 +80,10 @@ async def test_fuzzy_and_exact_use_separate_cache_keys(tmp_path: Path):
     exact_payload = dict(SAMPLE_PAYLOAD)
     exact_payload["name"] = "Lightning Bolt EXACT"
 
-    client._cache_path("fuzzy", "Lightning Bolt").write_text(  # noqa: SLF001
+    client._cache_path("fuzzy", "Lightning Bolt").write_text(
         json.dumps(fuzzy_payload), encoding="utf-8"
     )
-    client._cache_path("exact", "Lightning Bolt").write_text(  # noqa: SLF001
+    client._cache_path("exact", "Lightning Bolt").write_text(
         json.dumps(exact_payload), encoding="utf-8"
     )
 
@@ -99,7 +98,7 @@ async def test_resolve_handles_corrupted_cache_file(tmp_path: Path):
     """Garbage in the cache file must not crash; we just treat it as a miss."""
     client = ScryfallClient(cache_dir=tmp_path)
     # Pre-populate the negative-cache slot for the same name so we don't hit network.
-    cache_path = client._cache_path("fuzzy", "Lightning Bolt")  # noqa: SLF001
+    cache_path = client._cache_path("fuzzy", "Lightning Bolt")
     cache_path.write_text("not json {{{", encoding="utf-8")
     # Reading should return None (cache miss treatment) without raising.
     # Then write a negative-cache so the subsequent resolve() doesn't go to network.
@@ -124,7 +123,7 @@ async def test_scryfall_live_fuzzy_lookup(tmp_path: Path):
     assert info.name == "Lightning Bolt"
     assert info.oracle_id is not None
     # Cache should now contain it.
-    cached_path = client._cache_path("fuzzy", "lightning bolt")  # noqa: SLF001
+    cached_path = client._cache_path("fuzzy", "lightning bolt")
     assert cached_path.exists()
 
 
@@ -134,7 +133,7 @@ async def test_scryfall_live_unknown_card_caches_negative(tmp_path: Path):
     client = ScryfallClient(cache_dir=tmp_path)
     info = await client.resolve("definitely-not-a-real-card-xyz123")
     assert info is None
-    cached = client._cache_path("fuzzy", "definitely-not-a-real-card-xyz123")  # noqa: SLF001
+    cached = client._cache_path("fuzzy", "definitely-not-a-real-card-xyz123")
     assert cached.exists()
     import json as _j
     assert _j.loads(cached.read_text())["__not_found__"] is True

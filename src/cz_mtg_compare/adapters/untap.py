@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import math
 import asyncio
+import math
 import re
 import urllib.parse
 from html import unescape
@@ -334,7 +334,7 @@ class UntapAdapter(ShopAdapter):
         await self._ensure_auth()
         client = await get_client()
 
-        async def _post_once() -> "httpx.Response":
+        async def _post_once() -> httpx.Response:
             token = await self._ensure_token()
             payload = {
                 "token": token,

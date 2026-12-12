@@ -19,11 +19,10 @@ from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
 from cz_mtg_compare.adapters.bazaargames import BazaarGamesAdapter
 from cz_mtg_compare.adapters.blacklotus import (
     CART_ADD_URL,
-    LOGIN_URL as BL_LOGIN_URL,
     BlackLotusAdapter,
 )
+from cz_mtg_compare.adapters.blacklotus import LOGIN_URL as BL_LOGIN_URL
 from cz_mtg_compare.adapters.cernyrytir import CernyRytirAdapter
-from cz_mtg_compare.adapters.rishada import LOGIN_URL as RI_LOGIN_URL, RishadaAdapter
 from cz_mtg_compare.adapters.faraos import FaraosAdapter
 from cz_mtg_compare.adapters.jkentertainment import JkEntertainmentAdapter
 from cz_mtg_compare.adapters.magiccorporation import MagicCorporationAdapter
@@ -32,14 +31,16 @@ from cz_mtg_compare.adapters.magicstore import MagicStoreAdapter
 from cz_mtg_compare.adapters.manaleak import ManaleakAdapter
 from cz_mtg_compare.adapters.mtgspot import MtgspotAdapter
 from cz_mtg_compare.adapters.playin import PlayinAdapter
+from cz_mtg_compare.adapters.rishada import LOGIN_URL as RI_LOGIN_URL
+from cz_mtg_compare.adapters.rishada import RishadaAdapter
 from cz_mtg_compare.adapters.threeforone import ThreeForOneAdapter
 from cz_mtg_compare.adapters.traderonline import TraderOnlineAdapter
 from cz_mtg_compare.adapters.untap import (
     ACCOUNT_URL,
     CART_URL,
-    LOGIN_URL as UT_LOGIN_URL,
     UntapAdapter,
 )
+from cz_mtg_compare.adapters.untap import LOGIN_URL as UT_LOGIN_URL
 from cz_mtg_compare.models import SearchQuery
 
 

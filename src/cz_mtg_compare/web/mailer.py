@@ -16,7 +16,7 @@ import os
 import smtplib
 import ssl
 from collections.abc import Callable
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from typing import Protocol
 
@@ -58,7 +58,7 @@ class MailBudget:
 
     def __init__(self, limit: int = 500, clock: Callable[[], datetime] | None = None) -> None:
         self.limit = limit
-        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.clock = clock or (lambda: datetime.now(UTC))
         self._day: date | None = None
         self._spent = 0
 
@@ -74,7 +74,7 @@ class MailBudget:
         return cls(limit, clock)
 
     def _roll(self) -> None:
-        today = self.clock().astimezone(timezone.utc).date()
+        today = self.clock().astimezone(UTC).date()
         if self._day != today:
             self._day, self._spent = today, 0
 

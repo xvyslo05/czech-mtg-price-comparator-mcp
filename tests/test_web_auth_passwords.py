@@ -31,7 +31,6 @@ from cz_mtg_compare.web.passwords import (
     verify_password,
 )
 
-
 # --- passwords module ---------------------------------------------------
 
 

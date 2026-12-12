@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -89,11 +89,11 @@ def test_retry_after_seconds_date_cap_and_missing():
     assert _retry_after_s(None) == 5.0
     assert _retry_after_s("") == 5.0
     assert _retry_after_s("garbage") == 5.0
-    soon = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=10), usegmt=True)
+    soon = format_datetime(datetime.now(UTC) + timedelta(seconds=10), usegmt=True)
     assert 8.0 <= _retry_after_s(soon) <= 10.0
-    far = format_datetime(datetime.now(timezone.utc) + timedelta(hours=2), usegmt=True)
+    far = format_datetime(datetime.now(UTC) + timedelta(hours=2), usegmt=True)
     assert _retry_after_s(far) == 30.0
-    past = format_datetime(datetime.now(timezone.utc) - timedelta(hours=1), usegmt=True)
+    past = format_datetime(datetime.now(UTC) - timedelta(hours=1), usegmt=True)
     assert _retry_after_s(past) == 0.0
 
 
@@ -133,7 +133,16 @@ _ADAPTERS = Path(http_client.__file__).parent / "adapters"
 
 def _adapter_constants():
     """(host_slot key as the adapter passes it, URL it really requests)."""
-    from cz_mtg_compare.adapters import axionnow, blacklotus, cernyrytir, manaleak, mtgspot, playin, threeforone, untap
+    from cz_mtg_compare.adapters import (
+        axionnow,
+        blacklotus,
+        cernyrytir,
+        manaleak,
+        mtgspot,
+        playin,
+        threeforone,
+        untap,
+    )
 
     return [
         ("axionnow.com", axionnow.SHOP_BASE),

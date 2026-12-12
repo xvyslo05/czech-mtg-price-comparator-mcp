@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -16,9 +16,9 @@ from fastapi.testclient import TestClient
 from cz_mtg_compare import http_client
 from cz_mtg_compare.db.config import DatabaseSettings
 from cz_mtg_compare.db.models import Base, Feedback
+from cz_mtg_compare.web import feedback as feedback_module
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
-from cz_mtg_compare.web import feedback as feedback_module
 from cz_mtg_compare.web.feedback import FeedbackSettings, build_issue
 from cz_mtg_compare.web.rate_limit import RateLimitSettings
 
@@ -302,7 +302,7 @@ def test_account_deletion_anonymizes_feedback(client, env):
 
 class _Now:
     def __init__(self) -> None:
-        self.now = datetime(2026, 12, 2, 23, 59, tzinfo=timezone.utc)
+        self.now = datetime(2026, 12, 2, 23, 59, tzinfo=UTC)
 
     def __call__(self) -> datetime:
         return self.now

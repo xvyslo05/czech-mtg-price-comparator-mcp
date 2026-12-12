@@ -19,8 +19,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from authlib.integrations.httpx_client import AsyncOAuth2Client
 import httpx
+from authlib.integrations.httpx_client import AsyncOAuth2Client
 from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
@@ -29,7 +29,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import OAuthIdentity
-
 from .oauth_config import GoogleOAuthSettings
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -125,7 +124,7 @@ class AuthlibGoogleOAuthClient:
                 token = await client.fetch_token(
                     GOOGLE_TOKEN_URL, code=code, grant_type="authorization_code"
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise OAuthExchangeError("token exchange failed") from exc
 
         id_token = token.get("id_token")

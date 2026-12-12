@@ -72,6 +72,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "respx>=0.21",
     "build>=1.2",
+    "ruff==0.17.7",
     "twine>=5.0",
     "fastapi>=0.110",
     "sqlalchemy[asyncio]>=2.0",
@@ -109,3 +110,14 @@ markers = [
 ]
 testpaths = ["tests"]
 addopts = "-m 'not live'"
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# Explicit rule set; ruff is pinned in the dev extra and in CI, so new rules
+# never appear without a deliberate change here. See docs/dev/testing.md.
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "BLE", "SIM", "C4", "PIE", "RET", "RUF"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Header", "fastapi.Body", "fastapi.Path", "fastapi.Cookie"]

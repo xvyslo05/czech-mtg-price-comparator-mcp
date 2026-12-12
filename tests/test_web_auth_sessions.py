@@ -14,7 +14,7 @@ Covers:
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 import sqlalchemy
@@ -69,11 +69,11 @@ def _insert_user_and_session(sync_url: str, *, user_id: str | None = None) -> di
     test can prove the middleware reads a pre-existing cookie."""
     import hashlib
     import secrets
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     sid = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(hours=1)
 
     eng = sqlalchemy.create_engine(sync_url)
@@ -104,7 +104,7 @@ def test_csrf_endpoint_creates_anonymous_session_and_sets_cookies(client, app_an
     r = client.get("/v1/auth/csrf")
     assert r.status_code == 200
     body = r.json()
-    assert "csrf_token" in body and body["csrf_token"]
+    assert body.get("csrf_token")
 
     cookies = r.cookies
     auth = app_and_url[2]
@@ -204,7 +204,9 @@ def test_post_with_session_and_no_csrf_is_rejected(client):
     # Strip the CSRF cookie so the request has only the session cookie.
     csrf_name = client.app.user_middleware  # noqa: F841 — placeholder, see next line
     # Easier: just delete the csrf cookie from the jar directly.
-    from cz_mtg_compare.web.auth_config import AuthCookieSettings  # local import to avoid top-of-file churn
+    from cz_mtg_compare.web.auth_config import (
+        AuthCookieSettings,  # local import to avoid top-of-file churn
+    )
 
     auth = AuthCookieSettings(secure=False)
     client.cookies.delete(auth.csrf_cookie)

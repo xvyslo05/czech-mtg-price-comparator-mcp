@@ -14,14 +14,14 @@ import hmac
 import ipaddress
 import json
 import logging
-import os
 import math
+import os
 import secrets
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
 from typing import Any, Generic, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -343,7 +343,7 @@ class QuotaService:
 
     def _resets_at(self, day: date) -> datetime:
         midnight = datetime.combine(day + timedelta(days=1), time.min, tzinfo=self.settings.tz)
-        return midnight.astimezone(timezone.utc)
+        return midnight.astimezone(UTC)
 
     def _status(self, caller: Caller, kind: str, used: int) -> QuotaStatus:
         limit = caller.limit(kind)
@@ -698,15 +698,15 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
                 "limit": None,
                 "used": 0,
                 "remaining": None,
-                "resets_at": quota._resets_at(caller.day).strftime("%Y-%m-%dT%H:%M:%SZ"),  # noqa: SLF001
+                "resets_at": quota._resets_at(caller.day).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "shops": None,
                 "decklists": {"limit": None, "used": 0, "remaining": None, "max_cards": None},
             }
             return JSONResponse(content=body, headers=no_store)
         try:
             caller = await quota.resolve(request)
-            async with quota._factory(request)() as db:  # noqa: SLF001
-                used = await quota._used(db, caller)  # noqa: SLF001
+            async with quota._factory(request)() as db:
+                used = await quota._used(db, caller)
         except (QuotaUnavailable, SQLAlchemyError) as exc:
             log.warning("quota status failed: %s", type(exc).__name__)
             return JSONResponse(
@@ -715,7 +715,7 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
                 headers=no_store,
             )
         limit = caller.limit("card")
-        body = _json_status(quota._status(caller, "card", used))  # noqa: SLF001
+        body = _json_status(quota._status(caller, "card", used))
         # Legacy shape: mirrors the unified counter (bulk and card uses share it).
         # Plans without bulk search (max_cards 0) report no bulk allowance at all.
         bulk = caller.plan.bulk_max_cards > 0
@@ -741,7 +741,7 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
         if not quota.enabled:
             return JSONResponse(content={"searches": []}, headers=no_store)
         try:
-            async with quota._factory(request)() as db:  # noqa: SLF001
+            async with quota._factory(request)() as db:
                 rows = (
                     await db.execute(
                         select(SearchUsage.label, SearchUsage.created_at, SearchUsage.kind)
@@ -760,12 +760,12 @@ def register_quota_routes(app: FastAPI, quota: QuotaService) -> None:
         searches = []
         for label, created_at, kind in rows:
             if created_at.tzinfo is None:
-                created_at = created_at.replace(tzinfo=timezone.utc)
+                created_at = created_at.replace(tzinfo=UTC)
             searches.append(
                 {
                     "name": label,
                     "kind": kind,
-                    "searched_at": created_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "searched_at": created_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
                 }
             )
         return JSONResponse(content={"searches": searches}, headers=no_store)

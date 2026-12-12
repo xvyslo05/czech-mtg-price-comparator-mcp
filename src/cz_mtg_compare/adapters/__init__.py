@@ -1,9 +1,9 @@
 import logging
 import os
 
-from .base import ShopAdapter
 from .arcanainn import ArcanaInnAdapter
 from .axionnow import AxionNowAdapter
+from .base import ShopAdapter
 from .bazaargames import BazaarGamesAdapter
 from .blacklotus import BlackLotusAdapter
 from .cardmarket import CardmarketAdapter, MkmCredentials
@@ -24,7 +24,7 @@ from .traderonline import TraderOnlineAdapter
 from .untap import UntapAdapter
 
 __all__ = [
-    "ShopAdapter",
+    "DISABLED_SHOPS_ENV",
     "ArcanaInnAdapter",
     "AxionNowAdapter",
     "BazaarGamesAdapter",
@@ -42,12 +42,12 @@ __all__ = [
     "NajadaAdapter",
     "PlayinAdapter",
     "RishadaAdapter",
+    "ShopAdapter",
     "ThreeForOneAdapter",
     "TolarieAdapter",
     "TraderOnlineAdapter",
     "UntapAdapter",
     "build_default_adapters",
-    "DISABLED_SHOPS_ENV",
 ]
 
 DISABLED_SHOPS_ENV = "CZ_MTG_DISABLED_SHOPS"

@@ -11,7 +11,7 @@ from cz_mtg_compare.service import CardCompareService
 from cz_mtg_compare.web.quota import QuotaSettings, canonical_ip, card_key
 
 from ._factories import StubAdapter, make_offer
-from ._web_env import Env, Clock, _EchoAdapter, utc
+from ._web_env import Clock, Env, _EchoAdapter, utc
 
 U = SearchUsage.__table__
 COMPARE = "/v1/cards/compare"

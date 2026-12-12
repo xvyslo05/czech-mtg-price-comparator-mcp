@@ -9,7 +9,14 @@ import httpx
 import pytest
 import respx
 
-from cz_mtg_compare.adapters import base, blacklotus, cernyrytir, faraos, magicstore, rishada
+from cz_mtg_compare.adapters import (
+    base,
+    blacklotus,
+    cernyrytir,
+    faraos,
+    magicstore,
+    rishada,
+)
 from cz_mtg_compare.adapters.base import Deadline
 from cz_mtg_compare.adapters.blacklotus import BlackLotusAdapter
 from cz_mtg_compare.adapters.cardmarket import CardmarketAdapter
@@ -74,7 +81,7 @@ async def test_blacklotus_detail_fetches_are_capped(monkeypatch):
 
     monkeypatch.setattr(blacklotus, "get_client", _get_client)
     offers = _bl_offers(blacklotus.MAX_DETAIL_FETCHES + 5)
-    await BlackLotusAdapter()._enrich_offers(offers)  # noqa: SLF001
+    await BlackLotusAdapter()._enrich_offers(offers)
     assert len(client.urls) == blacklotus.MAX_DETAIL_FETCHES
     assert len(offers) == blacklotus.MAX_DETAIL_FETCHES + 5  # un-enriched ones are kept
     assert sum(o.condition is not Condition.UNKNOWN for o in offers) == blacklotus.MAX_DETAIL_FETCHES
@@ -94,7 +101,7 @@ async def test_blacklotus_stops_detail_fetches_after_deadline(monkeypatch):
 
     monkeypatch.setattr(blacklotus, "get_client", _get_client)
     offers = _bl_offers(5)
-    await BlackLotusAdapter()._enrich_offers(offers, None, Deadline())  # noqa: SLF001
+    await BlackLotusAdapter()._enrich_offers(offers, None, Deadline())
     assert len(client.urls) == 1  # the first fetch spent the budget, no new one starts
     assert len(offers) == 5
     assert offers[0].condition is not Condition.UNKNOWN  # already fetched: kept
@@ -116,7 +123,7 @@ async def test_magicstore_known_names_times_out_to_literal_name(monkeypatch):
     monkeypatch.setattr(magicstore, "SCRYFALL_TIMEOUT_S", 0.05)
     adapter = MagicStoreAdapter(eur_to_czk=25.0, scryfall=_SlowScryfall())  # type: ignore[arg-type]
     start = time.monotonic()
-    keys, canonical = await adapter._known_names(SearchQuery(name="Sol Ring"))  # noqa: SLF001
+    keys, canonical = await adapter._known_names(SearchQuery(name="Sol Ring"))
     assert time.monotonic() - start < 2
     assert keys == {"sol ring"} and canonical == "Sol Ring"
 
@@ -170,7 +177,7 @@ def test_cardmarket_filters_by_name_before_slicing():
         "product": [product("Bolt Token"), product("Bolt Sticker"), product("Lightning Bolt"),
                     product("Lightning Bolt (Foil)"), product("Lightning Bolt (3rd)")]
     }
-    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))  # noqa: SLF001
+    offers = adapter._parse_find_payload(payload, SearchQuery(name="Lightning Bolt"))
     assert [o.card_name for o in offers] == ["Lightning Bolt", "Lightning Bolt (Foil)"]
 
 
@@ -215,7 +222,7 @@ async def test_rishada_credentials_resolved_off_the_event_loop(monkeypatch):
 
     def fake(shop_id):
         seen.append(threading.get_ident())
-        return None
+        return
 
     monkeypatch.setattr(rishada, "credentials_for", fake)
     with pytest.raises(rishada.CredentialError):
@@ -242,7 +249,7 @@ async def test_rishada_failed_login_is_remembered_and_search_goes_anonymous(rish
     assert len(logins) == 1  # the second search did not retry the login
 
     # after the retry window the login is attempted again
-    adapter._login_retry_at = time.monotonic() - 1  # noqa: SLF001
+    adapter._login_retry_at = time.monotonic() - 1
     async with respx.mock() as mock:
         mock.get(url__startswith=f"{rishada.BASE}/kusovky/").mock(return_value=httpx.Response(200, text=html))
         await adapter.search(SearchQuery(name="Lightning Bolt", in_stock_only=False))
@@ -275,7 +282,7 @@ async def test_bazaargames_detail_fetches_stop_after_deadline(monkeypatch, load_
         SearchQuery(name="Lightning Bolt", in_stock_only=False),
     )
     assert len(offers) > 1
-    await adapter._enrich_offers(offers, 25.0, Deadline())  # noqa: SLF001
+    await adapter._enrich_offers(offers, 25.0, Deadline())
     assert len(client.urls) == 1
 
 
@@ -293,7 +300,7 @@ async def test_magicmadhouse_enrichment_past_deadline_keeps_listing_offers(monke
 
     monkeypatch.setattr(MagicMadhouseAdapter, "_enrich_product", fake_enrich)
     monkeypatch.setattr(base, "SOFT_DEADLINE_S", 0.0)
-    out = await adapter._enrich_offers([(offer, {"has_options": True})], 30.0, Deadline())  # noqa: SLF001
+    out = await adapter._enrich_offers([(offer, {"has_options": True})], 30.0, Deadline())
     assert out == [offer] and not called
 
 
@@ -327,6 +334,6 @@ async def test_blacklotus_cap_prefers_unverified_offers() -> None:
     import unittest.mock as mock
 
     with mock.patch.object(bl, "get_client", fake_get_client):
-        await adapter._enrich_offers(plain + unverified, unverified)  # noqa: SLF001
+        await adapter._enrich_offers(plain + unverified, unverified)
     assert {u.url for u in unverified} <= set(fetched)
     assert len(fetched) == bl.MAX_DETAIL_FETCHES

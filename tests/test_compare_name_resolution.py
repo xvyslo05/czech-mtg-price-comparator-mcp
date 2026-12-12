@@ -5,11 +5,15 @@ import asyncio
 
 import pytest
 
+from cz_mtg_compare import service as service_mod
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.name_match import normalize_name
 from cz_mtg_compare.scryfall import CardInfo
-from cz_mtg_compare import service as service_mod
-from cz_mtg_compare.service import CardCompareService, is_game_card, is_plausible_suggestion
+from cz_mtg_compare.service import (
+    CardCompareService,
+    is_game_card,
+    is_plausible_suggestion,
+)
 from cz_mtg_compare.web.quota import QuotaSettings
 
 from ._factories import StubAdapter, make_offer

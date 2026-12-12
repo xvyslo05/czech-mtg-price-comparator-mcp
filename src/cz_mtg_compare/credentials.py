@@ -54,7 +54,7 @@ def _resolve_value(raw: str, *, var_name: str) -> str:
                 "isn't installed or isn't on PATH"
             )
         try:
-            result = subprocess.run(  # noqa: S603 — argv is fully controlled
+            result = subprocess.run(
                 ["op", "read", "--no-newline", raw],
                 check=True,
                 capture_output=True,

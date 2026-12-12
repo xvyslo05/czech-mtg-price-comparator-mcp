@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from .plans import Plan
@@ -99,7 +99,7 @@ class DevBillingProvider:
     name = "dev"
 
     def __init__(self, clock: Callable[[], datetime] | None = None) -> None:
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._checkouts: dict[str, CheckoutState] = {}
         self._subscriptions: dict[str, SubscriptionState] = {}
 
