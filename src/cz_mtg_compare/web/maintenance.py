@@ -21,6 +21,7 @@ from ..db.models import (
     Session,
     User,
 )
+from ..scryfall import prune_cache
 from .account import delete_user_account
 from .quota import QuotaService
 
@@ -69,6 +70,10 @@ async def run_maintenance(factory, quota: QuotaService) -> None:
         log.warning("maintenance skipped: %s", type(exc).__name__)
     if quota.enabled:
         await quota.cleanup_anonymous(factory)
+    try:
+        await asyncio.to_thread(prune_cache)
+    except Exception as exc:  # noqa: BLE001 — housekeeping must never raise
+        log.warning("scryfall cache prune failed: %s", type(exc).__name__)
 
 
 async def maintenance_loop(factory, quota: QuotaService) -> None:

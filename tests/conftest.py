@@ -34,6 +34,13 @@ def _isolate_fx_cache(tmp_path, monkeypatch):
     _fx._reset_cache()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_scryfall_cache(tmp_path, monkeypatch):
+    """The daily maintenance prunes the default Scryfall cache directory;
+    tests must never touch the developer's real one."""
+    monkeypatch.setenv("CZ_MTG_SCRYFALL_CACHE", str(tmp_path / "scryfall-default"))
+
+
 class _OfflineScryfall:
     """Default Scryfall client for services built without one: knows no card,
     so every name stays unresolved and tests never touch the network or the
