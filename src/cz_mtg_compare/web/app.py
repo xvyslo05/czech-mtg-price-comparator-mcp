@@ -29,14 +29,15 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from starlette.background import BackgroundTask
 
 from .. import http_client
 from ..adapters.base import AccountFeatureNotSupported
 from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
-from ..db.models import OAuthIdentity, Session, User
+from ..db.models import Feedback, OAuthIdentity, SearchUsage, Session, User
 from ..decklist import DecklistError, parse_decklist
 from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
@@ -135,7 +136,7 @@ log = logging.getLogger(__name__)
 # clean 422 before reaching the service layer.
 AUTOCOMPLETE_MIN_LENGTH = 2
 AUTOCOMPLETE_LIMIT = 10
-# /v1/health gives the database this long to answer ``SELECT 1``.
+# /v1/health gives the database this long to answer a one-row read.
 HEALTH_DB_TIMEOUT_S = 2.0
 # Account data exports per user and hour.
 EXPORTS_PER_HOUR = 5
@@ -261,6 +262,16 @@ def create_app(
             if old is not None:
                 await delete_session(db, old)
 
+    async def _settle(db: Any, *, commit: bool = False) -> bool:
+        """Flush or commit; False (rolled back) when a concurrent request won a
+        unique constraint, e.g. two callbacks creating the same new user."""
+        try:
+            await (db.commit() if commit else db.flush())
+        except IntegrityError:
+            await db.rollback()
+            return False
+        return True
+
     async def _reset_password_mail_quietly(email: str) -> None:
         # Runs after the response, so known and unknown addresses cost the
         # caller the same; must never raise or log the URL or the address.
@@ -292,7 +303,7 @@ def create_app(
         engine = create_engine_from_settings(settings)
         app.state.db_engine = engine
         app.state.session_factory = session_factory_from_engine(engine)
-        await run_maintenance(app.state.session_factory, quota)
+        await run_maintenance(app.state.session_factory, quota, prune=False)
         maintenance = asyncio.create_task(
             maintenance_loop(app.state.session_factory, quota)
         )
@@ -367,11 +378,13 @@ def create_app(
     @app.get("/v1/health", tags=["meta"])
     async def health() -> JSONResponse:
         """Liveness plus a database round trip, so uptime monitoring sees a
-        broken database. The body never carries error detail."""
+        broken database. A real table read, not ``SELECT 1``: SQLite answers that
+        without touching the file, so a missing schema or a corrupt file would
+        pass. The body never carries error detail."""
         try:
             async with asyncio.timeout(HEALTH_DB_TIMEOUT_S):
                 async with app.state.session_factory() as db:
-                    await db.execute(text("SELECT 1"))
+                    await db.execute(select(User.id).limit(1))
         except Exception as exc:  # noqa: BLE001 - any failure means unavailable
             log.warning("health check failed: %s", type(exc).__name__)
             return JSONResponse(status_code=503, content={"status": "unavailable"})
@@ -972,6 +985,12 @@ def create_app(
             return JSONResponse(
                 status_code=401, content={"detail": "authentication required"}, headers=headers
             )
+        # A lax cookie rides along on a top-level GET from another site; refuse
+        # before the budget is counted. No header (non-browser client) is fine.
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+            return JSONResponse(
+                status_code=403, content={"detail": "cross-site request"}, headers=headers
+            )
         retry = export_limit.hit(session.user_id)
         if retry:
             return JSONResponse(
@@ -1296,27 +1315,25 @@ def create_app(
 
         generic_invalid = to_site("failed")
 
-        if error == "access_denied":
-            return to_site("cancelled")
-        if error is not None or not code or not state:
-            return generic_invalid
-
         cur_session = request.state.session
-        if cur_session is None or not cur_session.oauth_state:
-            return generic_invalid
-
         factory = request.app.state.session_factory
 
         # Single-use: snapshot the expected state and clear the row
-        # BEFORE comparing. Even a failed attempt burns the slot, so an
-        # attacker who can replay the callback URL or brute-force the
+        # BEFORE looking at anything else. Every callback burns the slot, so
+        # an attacker who can replay the callback URL or brute-force the
         # state value can't keep trying.
-        expected_state = cur_session.oauth_state
-        async with factory() as db:
-            row = await db.get(type(cur_session), cur_session.id)
-            if row is not None:
-                row.oauth_state = None
-                await db.commit()
+        expected_state = cur_session.oauth_state if cur_session is not None else None
+        if expected_state:
+            async with factory() as db:
+                row = await db.get(type(cur_session), cur_session.id)
+                if row is not None:
+                    row.oauth_state = None
+                    await db.commit()
+
+        if error == "access_denied":
+            return to_site("cancelled")
+        if error is not None or not code or not state or not expected_state:
+            return generic_invalid
 
         # Constant-time compare mirrors the CSRF middleware's pattern.
         import hmac as _hmac
@@ -1365,7 +1382,8 @@ def create_app(
                         password_hash=None,
                     )
                     db.add(user)
-                    await db.flush()
+                    if not await _settle(db):
+                        return generic_invalid
                 elif user.password_hash is not None or not user.email_verified:
                     # The address was registered with a password (verified or
                     # not): whoever did that may not own it, and a squatter's
@@ -1380,6 +1398,17 @@ def create_app(
                     # Identities linked to the squatted account are theirs too.
                     await db.execute(
                         delete(OAuthIdentity).where(OAuthIdentity.user_id == user.id)
+                    )
+                    # The previous holder's history must not become the owner's:
+                    # drop their searches and detach their feedback the way
+                    # delete_user_account does. The subscription row is kept on
+                    # purpose: an unverified account cannot check out, and a
+                    # verified one keeps its billing relationship.
+                    await db.execute(delete(SearchUsage).where(SearchUsage.user_id == user.id))
+                    await db.execute(
+                        update(Feedback)
+                        .where(Feedback.user_id == user.id)
+                        .values(user_id=None, email=None)
                     )
 
                 # A verified, password-less account that already has a Google
@@ -1396,7 +1425,8 @@ def create_app(
                         email=info.email,
                     )
                 )
-                await db.flush()
+                if not await _settle(db):
+                    return generic_invalid
 
             # Rotate session: drop the old anon row, mint a fresh one
             # bound to this user. Same pattern as the email/password
@@ -1405,7 +1435,8 @@ def create_app(
             if old is not None:
                 await delete_session(db, old)
             new_session = await create_session(db, auth, user_id=user.id)
-            await db.commit()
+            if not await _settle(db, commit=True):
+                return generic_invalid
 
             session_id = new_session.raw_id
             csrf_token = new_session.csrf_token

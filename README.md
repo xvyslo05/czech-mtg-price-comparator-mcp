@@ -864,7 +864,7 @@ Users can sign in with Google in addition to email + password. The flow is the s
 4. On any failure the browser is sent (`303`) to `/auth.html?oauth_error=<reason>` on the same origin instead of a JSON body: `cancelled` (consent declined, `error=access_denied`), `failed` (anything else) or `link_refused` (the account already has another Google identity).
 5. On success the server rotates the session (drops the anonymous pre-flow row, mints an authenticated one), sets cookies, redirects back to the origin of the effective `CZ_MTG_OAUTH_GOOGLE_REDIRECT_URI` (which defaults to `CZ_MTG_PUBLIC_BASE_URL` plus the callback path).
 
-The `state` parameter is single-use: the server clears it the moment the callback fires, regardless of outcome. A replay (correct state or not) ends on `/auth.html?oauth_error=failed`.
+The `state` parameter is single-use: the server clears it the moment the callback fires, whatever the outcome (also for `error=` and a missing `code`). A replay (correct state or not) ends on `/auth.html?oauth_error=failed`.
 
 #### Google Cloud Console — one-time setup
 

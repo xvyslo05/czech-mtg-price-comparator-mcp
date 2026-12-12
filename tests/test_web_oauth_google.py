@@ -30,7 +30,7 @@ import sqlalchemy
 from fastapi.testclient import TestClient
 
 from cz_mtg_compare.db.config import DatabaseSettings
-from cz_mtg_compare.db.models import Base
+from cz_mtg_compare.db.models import Base, User
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.oauth_config import GoogleOAuthSettings
@@ -802,3 +802,81 @@ def test_second_google_account_cannot_take_over_a_google_only_account(app_factor
         _assert_site(r, "link_refused")
         assert client.get("/v1/auth/whoami").json()["authenticated"] is False
     assert _row_count(sync_url, "oauth_identities") == 1
+
+
+def test_takeover_detaches_feedback_and_deletes_search_history(app_factory):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-owner", email="legacy@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    squatter = _insert_user(sync_url, email="legacy@example.com", email_verified=False)
+    bystander = _insert_user(sync_url, email="other@example.com", email_verified=True)
+    now = datetime.now(UTC)
+    eng = sqlalchemy.create_engine(sync_url)
+    with eng.begin() as conn:
+        for uid, n in ((squatter, "s"), (bystander, "b")):
+            conn.execute(
+                sqlalchemy.text(
+                    "INSERT INTO search_usage (id, subject, user_id, day, kind, key, label, created_at) "
+                    "VALUES (:id, :sub, :u, :d, 'card', 'k', 'Sol Ring', :n)"
+                ),
+                {"id": f"su-{n}", "sub": f"user:{uid}", "u": uid, "d": now.date(), "n": now},
+            )
+            conn.execute(
+                sqlalchemy.text(
+                    "INSERT INTO feedback (id, user_id, email, category, message, created_at) "
+                    "VALUES (:id, :u, 'fb@example.com', 'idea', 'hello', :n)"
+                ),
+                {"id": f"fb-{n}", "u": uid, "n": now},
+            )
+    with TestClient(app):
+        _, r = _google_signin(app, stub)
+        assert r.status_code == 302
+    with eng.connect() as conn:
+        usage = conn.execute(sqlalchemy.text("SELECT user_id FROM search_usage")).scalars().all()
+        fb = {
+            row.id: (row.user_id, row.email)
+            for row in conn.execute(sqlalchemy.text("SELECT id, user_id, email FROM feedback"))
+        }
+    eng.dispose()
+    assert usage == [bystander]
+    assert fb["fb-s"] == (None, None)
+    assert fb["fb-b"] == (bystander, "fb@example.com")
+
+
+@pytest.mark.parametrize("params", [{"error": "access_denied"}, {"error": "server_error"}, {"code": "x"}])
+def test_every_callback_burns_the_state(app_factory, params):
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-1", email="new@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    with TestClient(app, follow_redirects=False) as client:
+        client.get("/v1/auth/oauth/google/start")
+        state = stub.auth_url_calls[0]["state"]
+        client.get("/v1/auth/oauth/google/callback", params=params)
+        replay = client.get("/v1/auth/oauth/google/callback", params={"code": "x", "state": state})
+    _assert_site(replay, "failed")
+    assert _row_count(sync_url, "users") == 0
+
+
+def test_concurrent_callback_for_a_new_user_redirects_failed(app_factory, monkeypatch):
+    """The unique-email race: the insert loses against another callback."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    stub = _RecordingGoogleOAuthClient(
+        info=GoogleUserInfo(provider_user_id="goog-1", email="new@example.com", email_verified=True)
+    )
+    app, sync_url, _, _ = app_factory(oauth_client=stub)
+    real_flush = AsyncSession.flush
+
+    async def losing_flush(self, *args, **kwargs):
+        if any(isinstance(o, User) for o in self.new):
+            raise IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed: users.email"))
+        return await real_flush(self, *args, **kwargs)
+
+    with TestClient(app):
+        monkeypatch.setattr(AsyncSession, "flush", losing_flush)
+        _, r = _google_signin(app, stub)
+    _assert_site(r, "failed")
+    assert _row_count(sync_url, "users") == 0

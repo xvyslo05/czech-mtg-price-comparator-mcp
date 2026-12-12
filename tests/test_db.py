@@ -442,7 +442,7 @@ def test_lifespan_creates_and_disposes_engine():
     app = create_app(db_settings=DatabaseSettings(url="sqlite+aiosqlite:///:memory:"))
 
     with TestClient(app) as client:
-        assert client.get("/v1/health").status_code == 200
+        assert client.get("/v1/config").status_code == 200  # (health needs the schema)
         assert hasattr(app.state, "session_factory")
         assert hasattr(app.state, "db_engine")
         engine_after_start = app.state.db_engine

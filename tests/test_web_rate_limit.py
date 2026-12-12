@@ -113,3 +113,20 @@ async def test_check_path_has_its_own_bucket(limiter):
     # Neither the optimize nor the search budget was touched.
     assert (await request(app, "/v1/decklists/optimize", method="POST")).status_code == 200
     assert (await request(app, "/v1/cards/search")).status_code == 200
+
+
+def test_user_window_limit_expires_and_evicts():
+    from cz_mtg_compare.web.rate_limit import UserWindowLimit
+
+    now = [0.0]
+    lim = UserWindowLimit(2, 100, max_keys=2, clock=lambda: now[0])
+    assert lim.hit("a") == 0
+    now[0] = 10
+    assert lim.hit("a") == 0
+    assert lim.hit("a") == 90  # first hit leaves the window at t=100
+    assert lim.hit("b") == 0  # other keys are independent
+    now[0] = 100
+    assert lim.hit("a") == 0  # the first hit expired
+    # LRU: "b" is the least recently used of {a, b}; "c" evicts it and "b" starts fresh
+    assert lim.hit("c") == 0
+    assert lim.hit("b") == 0 and lim.hit("b") == 0 and lim.hit("b") == 100

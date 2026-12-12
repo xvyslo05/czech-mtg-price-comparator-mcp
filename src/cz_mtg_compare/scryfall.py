@@ -33,6 +33,10 @@ EXACT_CACHE_TTL_S = 30 * 24 * 3600
 PRINTED_NAMES_CACHE_TTL_S = 30 * 24 * 3600
 # Legacy ``fuzzy-*`` files (older versions) are only removed by the prune.
 LEGACY_CACHE_TTL_S = 30 * 24 * 3600
+# The prune keeps ``exact-*`` far longer than they are read as fresh:
+# ``exact_cached`` serves stale cards while Scryfall is down, so deleting them
+# 30 days after the fetch would leave that fallback about a day of reach.
+EXACT_PRUNE_AFTER_S = 365 * 24 * 3600
 # Not-found results live in memory only: a disk file per distinct name would let
 # anonymous clients grow the cache directory without bound.
 MISS_CACHE_MAX = 5000
@@ -52,8 +56,8 @@ def _default_cache_dir() -> Path:
     return Path.home() / ".cache" / "cz-mtg-compare" / "scryfall"
 
 
-_CACHE_MAX_AGE_S = {
-    "exact": EXACT_CACHE_TTL_S,
+_PRUNE_AFTER_S = {
+    "exact": EXACT_PRUNE_AFTER_S,
     "printed-names": PRINTED_NAMES_CACHE_TTL_S,
     "prints": PRINTS_CACHE_TTL_S,
     "fuzzy": LEGACY_CACHE_TTL_S,
@@ -63,7 +67,8 @@ _CACHE_FILE_RE = re.compile(r"(exact|printed-names|prints|fuzzy)-.*-[0-9a-f]{16}
 
 
 def prune_cache(cache_dir: Path | None = None) -> int:
-    """Delete cache files older than their max age; returns how many went.
+    """Delete cache files past their prune age; returns how many went. That is
+    the read max age, except ``exact-*`` (``EXACT_PRUNE_AFTER_S``).
 
     Only regular files in ``cache_dir`` (not subdirectories, not symlinks)
     whose names match the cache naming scheme are considered. Never raises:
@@ -86,7 +91,7 @@ def prune_cache(cache_dir: Path | None = None) -> int:
         try:
             if path.is_symlink() or not path.is_file():
                 continue
-            if now - path.stat().st_mtime > _CACHE_MAX_AGE_S[match.group(1)]:
+            if now - path.stat().st_mtime > _PRUNE_AFTER_S[match.group(1)]:
                 path.unlink()
                 removed += 1
         except OSError as e:

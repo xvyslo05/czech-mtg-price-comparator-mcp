@@ -65,8 +65,20 @@ def client_factory():
     return _make
 
 
-def test_health(client_factory):
-    with client_factory(_service(StubAdapter("tolarie", offers=[]))) as client:  # lifespan: DB
+def test_health(tmp_path):
+    import sqlalchemy
+
+    from cz_mtg_compare.db.config import DatabaseSettings
+    from cz_mtg_compare.db.models import Base
+
+    engine = sqlalchemy.create_engine(f"sqlite:///{tmp_path / 'ok.db'}")
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    app = create_app(
+        _service(StubAdapter("tolarie", offers=[])),
+        db_settings=DatabaseSettings(url=f"sqlite+aiosqlite:///{tmp_path / 'ok.db'}"),
+    )
+    with TestClient(app) as client:  # lifespan: DB
         r = client.get("/v1/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
@@ -86,6 +98,16 @@ class _HangingSession:
 
     async def __aexit__(self, *exc):
         return False
+
+
+def test_health_is_503_for_an_empty_database_file(tmp_path):
+    """A file without the schema: SELECT 1 would pass, a real table read does not."""
+    from cz_mtg_compare.db.config import DatabaseSettings
+
+    app = create_app(db_settings=DatabaseSettings(url=f"sqlite+aiosqlite:///{tmp_path / 'empty.db'}"))
+    with TestClient(app) as client:
+        r = client.get("/v1/health")
+    assert (r.status_code, r.json()) == (503, {"status": "unavailable"})
 
 
 @pytest.mark.parametrize("session_cls", [_BrokenSession, _HangingSession])

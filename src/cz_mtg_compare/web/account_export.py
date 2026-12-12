@@ -8,12 +8,14 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import (
+    EmailVerificationToken,
     Feedback,
     OAuthIdentity,
+    PasswordResetToken,
     SearchUsage,
     Session,
     Subscription,
@@ -37,7 +39,12 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
     user_id = user.id
     identities = (
         await db.execute(
-            select(OAuthIdentity.provider, OAuthIdentity.email, OAuthIdentity.created_at)
+            select(
+                OAuthIdentity.provider,
+                OAuthIdentity.provider_user_id,
+                OAuthIdentity.email,
+                OAuthIdentity.created_at,
+            )
             .where(OAuthIdentity.user_id == user_id)
             .order_by(OAuthIdentity.created_at)
         )
@@ -59,6 +66,15 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
     sub = (
         await db.execute(select(Subscription).where(Subscription.user_id == user_id))
     ).scalar_one_or_none()
+    # Anonymous feedback is linked to the account by e-mail only when the
+    # address is verified; otherwise registering someone else's address would
+    # expose their feedback.
+    mine = Feedback.user_id == user_id
+    if user.email_verified:
+        mine = or_(
+            mine,
+            (Feedback.user_id.is_(None)) & (func.lower(Feedback.email) == user.email.lower()),
+        )
     feedback = (
         await db.execute(
             select(
@@ -67,11 +83,26 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
                 Feedback.message,
                 Feedback.page,
                 Feedback.email,
+                Feedback.github_issue_url,
+                Feedback.user_id,
             )
-            .where(Feedback.user_id == user_id)
+            .where(mine)
             .order_by(Feedback.created_at)
         )
     ).all()
+    email_tokens = []
+    for kind, model in (("verify", EmailVerificationToken), ("reset", PasswordResetToken)):
+        rows = (
+            await db.execute(
+                select(model.created_at, model.expires_at, model.used_at)
+                .where(model.user_id == user_id)
+                .order_by(model.created_at)
+            )
+        ).all()
+        email_tokens += [
+            {"kind": kind, "created_at": _ts(c), "expires_at": _ts(x), "used_at": _ts(u)}
+            for c, x, u in rows
+        ]
     # BillingEvent (processed Stripe webhook ids) has no user column, so
     # there is nothing of it to export.
     return {
@@ -86,13 +117,15 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
         "login_methods": {
             "password_set": user.password_hash is not None,
             "oauth": [
-                {"provider": p, "email": e, "linked_at": _ts(c)} for p, e, c in identities
+                {"provider": p, "provider_user_id": pid, "email": e, "linked_at": _ts(c)}
+                for p, pid, e, c in identities
             ],
         },
         "sessions": [
             {"created_at": _ts(c), "last_seen_at": _ts(s), "expires_at": _ts(x)}
             for c, s, x in sessions
         ],
+        "email_tokens": email_tokens,
         "search_history": [
             {"day": _day(d), "kind": k, "text": label, "searched_at": _ts(c)}
             for d, k, label, c in searches
@@ -110,7 +143,15 @@ async def build_account_export(db: AsyncSession, user: User, now: datetime) -> d
             "stripe_subscription_id": sub.stripe_subscription_id,
         },
         "feedback": [
-            {"created_at": _ts(c), "category": cat, "message": m, "page": p, "email": e}
-            for c, cat, m, p, e in feedback
+            {
+                "created_at": _ts(c),
+                "category": cat,
+                "message": m,
+                "page": p,
+                "email": e,
+                "published_url": url,
+                "linked_by": "account" if uid else "email",
+            }
+            for c, cat, m, p, e, url, uid in feedback
         ],
     }

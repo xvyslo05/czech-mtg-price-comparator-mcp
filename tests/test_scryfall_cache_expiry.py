@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 import respx
 
-from cz_mtg_compare import scryfall
 from cz_mtg_compare.scryfall import ScryfallClient, prune_cache
 
 NAMED = "https://api.scryfall.com/cards/named"
@@ -64,7 +63,8 @@ def test_exact_cached_returns_stale_files(tmp_path: Path):
     client = ScryfallClient(cache_dir=tmp_path)
     path = client._cache_path("exact", "Sol Ring")
     path.write_text(json.dumps(_card()), encoding="utf-8")
-    _age(path, 400 * DAY)
+    _age(path, 200 * DAY)  # stale, but the prune still keeps it (365 days)
+    assert prune_cache(tmp_path) == 0
     assert client.exact_cached(["Sol Ring"])["sol ring"].name == "Sol Ring"
     assert client._read_exact_cache(["Sol Ring"])[1] == ["Sol Ring"]  # but not fresh
 
@@ -99,7 +99,8 @@ async def test_prints_stale_after_seven_days(tmp_path: Path):
 def test_prune_deletes_only_old_cache_files(tmp_path: Path):
     client = ScryfallClient(cache_dir=tmp_path)
     plan = {
-        ("exact", "Old Card", 31 * DAY): True,
+        ("exact", "Old Card", 366 * DAY): True,
+        ("exact", "Stale Card", 31 * DAY): False,  # unread as fresh, kept for exact_cached
         ("exact", "New Card", 29 * DAY): False,
         ("printed-names", "Old Card", 31 * DAY): True,
         ("printed-names", "New Card", 1 * DAY): False,
@@ -126,6 +127,32 @@ def test_prune_deletes_only_old_cache_files(tmp_path: Path):
     for (mode, name, _age_s), gone in plan.items():
         assert client._cache_path(mode, name).exists() is (not gone)
     assert stray.exists() and near_miss.exists() and subdir.is_dir()
+
+
+def test_prune_skips_symlinks_and_survives_a_failing_file(tmp_path: Path, monkeypatch):
+    client = ScryfallClient(cache_dir=tmp_path)
+    target = tmp_path / "target.txt"
+    target.write_text("x", encoding="utf-8")
+    _age(target, 500 * DAY)
+    link = client._cache_path("prints", "Linked")
+    link.symlink_to(target)
+    broken = client._cache_path("prints", "Broken")
+    broken.write_text("{}", encoding="utf-8")
+    _age(broken, 500 * DAY)
+    good = client._cache_path("prints", "Good")
+    good.write_text("{}", encoding="utf-8")
+    _age(good, 500 * DAY)
+
+    real_unlink = Path.unlink
+
+    def flaky(self, *args, **kwargs):
+        if self == broken:
+            raise OSError("busy")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    assert prune_cache(tmp_path) == 1  # only the good one
+    assert link.is_symlink() and target.exists() and broken.exists() and not good.exists()
 
 
 def test_prune_never_raises(tmp_path: Path):
@@ -163,4 +190,24 @@ async def test_maintenance_prunes_cache_and_survives_failure(tmp_path, monkeypat
 
     monkeypatch.setattr(maintenance, "prune_cache", boom)
     await maintenance.run_maintenance(factory, quota)  # must not raise
-    assert scryfall.EXACT_CACHE_TTL_S == 30 * DAY
+
+
+async def test_startup_pass_does_not_prune(monkeypatch):
+    import datetime as dt
+    from types import SimpleNamespace
+
+    import sqlalchemy.exc
+
+    from cz_mtg_compare.web import maintenance
+
+    calls = []
+    monkeypatch.setattr(maintenance, "prune_cache", lambda: calls.append(1))
+
+    def factory():
+        raise sqlalchemy.exc.SQLAlchemyError("db down")
+
+    quota = SimpleNamespace(
+        clock=lambda: dt.datetime.now(dt.UTC), settings=SimpleNamespace(tz=dt.UTC), enabled=False
+    )
+    await maintenance.run_maintenance(factory, quota, prune=False)
+    assert calls == []
