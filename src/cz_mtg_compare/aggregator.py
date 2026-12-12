@@ -172,6 +172,8 @@ class Aggregator:
         shops: Iterable[ShopId] | None = None,
         exclude_shops: Iterable[ShopId] | None = None,
         extra_names: Iterable[str] = (),
+        *,
+        cache_only: Iterable[ShopId] = (),
     ) -> SearchResult:
         """Search selected shops and return query-scoped status from this call.
 
@@ -188,10 +190,16 @@ class Aggregator:
         the merged result is empty (a failed part is not shown as "no hits");
         with offers from the other parts it is ``success``. ``query`` (and
         so the echoed name) is left untouched.
+
+        ``cache_only`` shops are answered from the cache when every sub-query
+        is cached, and otherwise not asked at all: they get an ``error`` row
+        with code ``timeout`` (the decklist optimizer passes shops that timed
+        out repeatedly in the same list). The breaker is not touched.
         """
         started = perf_counter()
         target_ids = set(shops) if shops is not None else None
         deny_ids = set(exclude_shops) if exclude_shops is not None else set()
+        cache_only_ids = set(cache_only)
         adapters = [
             a for a in self._adapters
             if (target_ids is None or a.shop_id in target_ids)
@@ -212,7 +220,10 @@ class Aggregator:
             if extra.lower().strip() not in {q.name.lower().strip() for q in queries}:
                 queries.append(query.model_copy(update={"name": extra}))
         responses = await asyncio.gather(
-            *(self._search_shop(adapter, queries) for adapter in adapters)
+            *(
+                self._search_shop(adapter, queries, cache_only=adapter.shop_id in cache_only_ids)
+                for adapter in adapters
+            )
         )
         offers: list[Offer] = []
         shop_results: list[ShopSearchResult] = []
@@ -291,7 +302,7 @@ class Aggregator:
             breaker.opened_at = self._time()
 
     async def _search_shop(
-        self, adapter: ShopAdapter, queries: list[SearchQuery]
+        self, adapter: ShopAdapter, queries: list[SearchQuery], *, cache_only: bool = False
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         """One logical shop search (all sub-queries) = one breaker outcome.
 
@@ -303,6 +314,15 @@ class Aggregator:
         outcomes: list[str] = []
         mode = "pass"
         if not all(self._cache.get(self._cache_key(adapter, q)) is not None for q in queries):
+            if cache_only:
+                status = ShopSearchResult(
+                    shop=adapter.shop_id,
+                    status="error",
+                    offer_count=0,
+                    duration_ms=0,
+                    error=SearchError(code="timeout", message="Shop skipped after repeated timeouts"),
+                )
+                return adapter, status, [], 0, "Timeout: Shop skipped after repeated timeouts"
             mode = self._admit(adapter.shop_id)
             if mode == "skip":
                 status = ShopSearchResult(

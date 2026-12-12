@@ -1,6 +1,8 @@
 """Unresolved bulk names (tokens, short names, Scryfall outage) and per-shop run status."""
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -90,8 +92,10 @@ class _FailsFor(StubAdapter):
     def __init__(self, shop, fail_names):
         super().__init__(shop, offers=[make_offer(shop=shop, name="A"), make_offer(shop=shop, name="B")])
         self._fail = fail_names
+        self.asked: list[str] = []
 
     async def search(self, query: SearchQuery):
+        self.asked.append(query.name)
         if query.name in self._fail:
             raise httpx.ConnectError("down")
         return [o for o in await super().search(query) if o.card_name == query.name]
@@ -114,6 +118,83 @@ async def test_shop_status_unavailable_when_breaker_skipped_the_shop():
     status = {s.shop: s for s in result.shop_status}
     assert status["najada"].status == "unavailable" and status["najada"].failed_cards == 2
     assert status["tolarie"].status == "success"
+
+
+class _SlowFor(StubAdapter):
+    """Sleeps past the patched per-shop timeout for the named queries."""
+
+    def __init__(self, shop, slow_names):
+        super().__init__(shop, offers=[make_offer(shop=shop, name=n, url=f"https://example.com/{shop}/{n}") for n in "ABCDEF"])
+        self._slow = slow_names
+        self.asked: list[str] = []
+
+    async def search(self, query: SearchQuery):
+        self.asked.append(query.name)
+        if query.name in self._slow:
+            await asyncio.sleep(1)
+        return [o for o in await super().search(query) if o.card_name == query.name]
+
+
+DECK = "\n".join(f"1 {n}" for n in "ABCDEF")
+
+
+async def test_slow_shop_is_skipped_for_the_rest_of_the_list(monkeypatch):
+    import cz_mtg_compare.aggregator as agg_mod
+
+    monkeypatch.setattr(agg_mod, "PER_SHOP_TIMEOUT_S", 0.05)
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")  # cards in deck order
+    slow = _SlowFor("najada", set("ABCDEF"))
+    fast = _SlowFor("tolarie", set())
+    result = await DecklistOptimizer(Aggregator([fast, slow])).optimize(DECK)
+    assert slow.asked == ["A", "B"]  # SLOW_SHOP_TIMEOUTS = 2, then never asked again
+    assert fast.asked == list("ABCDEF")
+    status = {s.shop: s for s in result.shop_status}
+    assert status["najada"].status == "error" and status["najada"].failed_cards == 6
+    assert status["tolarie"].status == "success"
+    assert result.unique_cards == 6 and not result.cheapest_split_missing
+
+
+async def test_one_timeout_or_other_errors_keep_the_shop_in_the_list(monkeypatch):
+    import cz_mtg_compare.aggregator as agg_mod
+
+    monkeypatch.setattr(agg_mod, "PER_SHOP_TIMEOUT_S", 0.05)
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")
+    once = _SlowFor("najada", {"B"})
+    failing = _FailsFor("tolarie", set("ABCDEF"))  # connection errors are not timeouts
+    result = await DecklistOptimizer(Aggregator([once, failing], failure_threshold=99)).optimize(DECK)
+    assert once.asked == list("ABCDEF")
+    assert failing.asked == list("ABCDEF")
+    status = {s.shop: s for s in result.shop_status}
+    assert status["najada"].failed_cards == 1
+    assert status["tolarie"].failed_cards == 6
+
+
+async def test_slow_shop_still_answers_from_the_cache(monkeypatch):
+    import cz_mtg_compare.aggregator as agg_mod
+
+    monkeypatch.setattr(agg_mod, "PER_SHOP_TIMEOUT_S", 0.05)
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")
+    slow = _SlowFor("najada", {"A", "B"})
+    agg = Aggregator([_SlowFor("tolarie", set()), slow])
+    for name in "CDEF":  # earlier searches (other users) filled the shared cache
+        await agg.search_with_status(SearchQuery(name=name, in_stock_only=True), shops=["najada"])
+    result = await DecklistOptimizer(agg).optimize(DECK)
+    assert slow.asked == ["C", "D", "E", "F", "A", "B"]
+    status = {s.shop: s for s in result.shop_status}
+    assert status["najada"].failed_cards == 2
+    bundle = next(b for b in result.per_shop_bundles if b.shop == "najada")
+    assert bundle.covered_cards == 4
+
+
+async def test_slow_shop_cutoff_with_an_allow_list_of_only_that_shop(monkeypatch):
+    import cz_mtg_compare.aggregator as agg_mod
+
+    monkeypatch.setattr(agg_mod, "PER_SHOP_TIMEOUT_S", 0.05)
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")
+    slow = _SlowFor("najada", set("ABCDEF"))
+    result = await DecklistOptimizer(Aggregator([_SlowFor("tolarie", set()), slow])).optimize(DECK, shops=["najada"])
+    assert slow.asked == ["A", "B"]
+    assert [(s.shop, s.failed_cards) for s in result.shop_status] == [("najada", 6)]
 
 
 async def test_shop_status_respects_shop_filters_and_empty_list_means_all():

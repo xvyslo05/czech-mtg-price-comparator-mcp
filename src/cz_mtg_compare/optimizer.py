@@ -37,6 +37,14 @@ Strategy = Literal["cheapest", "fewest_shops"]
 MAX_CONCURRENT_CARDS = 6
 OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
 
+# A shop that hits the aggregator's per-shop timeout for this many cards of one
+# optimization is not asked about the remaining cards of that run: only cached
+# answers are used, the other cards count as timed out. Each card waits for its
+# slowest shop, so one shop answering in 20 s held a 92-card list for about
+# five minutes (measured 2026-12-12). The circuit breaker does not cover this:
+# a timeout is neutral there.
+SLOW_SHOP_TIMEOUTS = 2
+
 
 def _max_concurrent_cards() -> int:
     raw = os.environ.get(OPTIMIZE_CONCURRENCY_ENV)
@@ -498,6 +506,8 @@ class DecklistOptimizer:
         deny_filter = list(exclude_shops) if exclude_shops is not None else None
         shop_order: list[ShopId] = []  # shops in order of first answer
         shop_failures: dict[ShopId, list[str]] = {}  # failed cards, error codes
+        shop_timeouts: dict[ShopId, int] = {}  # cards that hit the per-shop timeout
+        slow_shops: list[ShopId] = []  # skipped for the rest of this run
 
         async def _search(entry: DecklistEntry) -> tuple[DecklistEntry, list[Offer]]:
             nonlocal done
@@ -507,6 +517,7 @@ class DecklistOptimizer:
                 async with sem:
                     if card is not None and card.more_targets is not None:
                         more = asyncio.ensure_future(card.more_targets())
+                    skipped = list(slow_shops)
                     result = await self._aggregator.search_with_status(
                         SearchQuery(
                             name=card.search_name if card else entry.name,
@@ -516,6 +527,7 @@ class DecklistOptimizer:
                         shops=shop_filter,
                         exclude_shops=deny_filter,
                         extra_names=card.extra_names if card else (),
+                        cache_only=skipped,
                     )
                 offers = result.offers
                 for shop_result in result.shops:
@@ -523,7 +535,18 @@ class DecklistOptimizer:
                     if shop_result.shop not in shop_order:
                         shop_order.append(shop_result.shop)
                     if shop_result.status == "error":
-                        codes.append(shop_result.error.code if shop_result.error else "error")
+                        code = shop_result.error.code if shop_result.error else "error"
+                        codes.append(code)
+                        if code == "timeout":
+                            count = shop_timeouts.get(shop_result.shop, 0) + 1
+                            shop_timeouts[shop_result.shop] = count
+                            if count >= SLOW_SHOP_TIMEOUTS and shop_result.shop not in slow_shops:
+                                slow_shops.append(shop_result.shop)
+                                log.info(
+                                    "optimizer: %s timed out %d times, skipped for the rest of this list",
+                                    shop_result.shop,
+                                    count,
+                                )
                 if card is None:
                     # Unresolved (Scryfall unknown, non-game or down): keep only
                     # offers that plainly carry the typed name, never tokens.
