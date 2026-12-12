@@ -17,7 +17,6 @@ from ..normalize import normalize_condition
 from .base import ShopAdapter
 
 BASE = "https://www.jk-entertainment.de"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 
 _DATA_LAYER_RE = re.compile(
     r"var\s+onEventDataLayer\s*=\s*JSON\.parse\('(.*?)'\);",

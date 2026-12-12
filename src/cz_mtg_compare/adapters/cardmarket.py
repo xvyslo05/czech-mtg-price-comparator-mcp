@@ -19,7 +19,6 @@ from .base import ShopAdapter
 log = logging.getLogger(__name__)
 
 DEFAULT_API_BASE = "https://api.cardmarket.com/ws/v2.0/output.json"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 MTG_GAME_ID = 1
 
 

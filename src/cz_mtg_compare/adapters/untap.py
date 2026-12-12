@@ -12,7 +12,7 @@ from selectolax.parser import HTMLParser, Node
 from ..credentials import CredentialError, credentials_for
 from ..http_client import get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
-from ..normalize import normalize_condition, parse_price_czk
+from ..normalize import parse_price_czk
 from .base import Deadline, ShopAdapter
 
 BASE = "https://untap.cz"

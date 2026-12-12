@@ -8,8 +8,8 @@ import httpx
 import pytest
 import respx
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.magicstore import (
-    DEFAULT_EUR_TO_CZK,
     MagicStoreAdapter,
 )
 from cz_mtg_compare.http_client import USER_AGENT
@@ -472,4 +472,4 @@ async def test_parse_contract_on_empty_and_garbage(adapter, mock):
 def test_invalid_shared_eur_env_falls_back(monkeypatch):
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "invalid")
     adapter = MagicStoreAdapter()
-    assert adapter._eur_to_czk == DEFAULT_EUR_TO_CZK  # noqa: SLF001
+    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]  # noqa: SLF001

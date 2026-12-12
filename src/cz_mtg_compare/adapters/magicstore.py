@@ -42,7 +42,6 @@ from .base import Deadline, ShopAdapter
 BASE = "https://www.magicstore.it"
 HOST = "www.magicstore.it"
 VARIATIONS_URL = f"{BASE}/wp-json/wc/store/v1/products"
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 
 MAX_SEARCH_PAGES = 3
 MAX_VARIATION_PAGES = 3

@@ -4,8 +4,8 @@ import httpx
 import pytest
 import respx
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.magicmadhouse import (
-    DEFAULT_GBP_TO_CZK,
     MagicMadhouseAdapter,
 )
 from cz_mtg_compare.http_client import USER_AGENT
@@ -239,4 +239,4 @@ async def test_partial_variant_failure_keeps_bodl_fallback(
 def test_invalid_shared_gbp_env_falls_back(monkeypatch):
     monkeypatch.setenv("CZ_MTG_GBP_TO_CZK", "invalid")
     adapter = MagicMadhouseAdapter()
-    assert adapter._gbp_to_czk == DEFAULT_GBP_TO_CZK  # noqa: SLF001
+    assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]  # noqa: SLF001

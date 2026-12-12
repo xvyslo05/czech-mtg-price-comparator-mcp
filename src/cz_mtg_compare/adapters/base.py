@@ -128,9 +128,6 @@ class ShopAdapter(ABC):
     async def login(self) -> None:
         raise AccountFeatureNotSupported(self.shop_id, "login")
 
-    async def logout(self) -> None:
-        raise AccountFeatureNotSupported(self.shop_id, "logout")
-
     async def add_to_cart(self, shop_ref: str, count: int = 1) -> dict[str, Any]:
         raise AccountFeatureNotSupported(self.shop_id, "add_to_cart")
 

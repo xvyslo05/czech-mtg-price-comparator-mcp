@@ -200,8 +200,6 @@ AXION = "https://axionnow.com"
 
 
 def _axion_suggest(*handles: str) -> str:
-    import json
-
     return json.dumps({"resources": {"results": {"products": [
         {"type": "singles", "tags": ["Magic"], "title": f"Lightning Bolt ({i}) - CLB", "handle": h}
         for i, h in enumerate(handles, start=400)

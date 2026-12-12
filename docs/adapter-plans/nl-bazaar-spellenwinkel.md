@@ -385,6 +385,7 @@ User-Agent instead of a browser one (owner decision). Checked live with that
 User-Agent: the first request answers 200, every next one 429 (Cloudflare
 rate-limits non-browser agents). Both ids are therefore removed from
 `build_default_adapters` (adapter kept). Bazaar of Magic is shown in the web
-filter as long-term unavailable (`notice` in the shop catalog) while the owner
-asks the shop to allow us; Spellenwinkel has no Magic singles catalog (§10) and
+filter as long-term unavailable (`notice` in the shop catalog) while it is not
+supported for now and the shop is not being contacted (owner decision
+2026-12-12); Spellenwinkel has no Magic singles catalog (§10) and
 always returns 0 offers, so it is simply hidden.

@@ -16,12 +16,9 @@ import respx
 from cz_mtg_compare import credentials
 from cz_mtg_compare.adapters.arcanainn import ArcanaInnAdapter
 from cz_mtg_compare.adapters.axionnow import AxionNowAdapter
-from cz_mtg_compare.adapters.base import AccountFeatureNotSupported
 from cz_mtg_compare.adapters.bazaargames import BazaarGamesAdapter
 from cz_mtg_compare.adapters.blacklotus import (
     CART_ADD_URL,
-    CART_CONTENT_URL,
-    CART_DELETE_URL,
     LOGIN_URL as BL_LOGIN_URL,
     BlackLotusAdapter,
 )

@@ -29,7 +29,7 @@ import sqlalchemy
 from fastapi.testclient import TestClient
 
 from cz_mtg_compare.db.config import DatabaseSettings
-from cz_mtg_compare.db.models import Base, OAuthIdentity, Session as SessionRow, User
+from cz_mtg_compare.db.models import Base
 from cz_mtg_compare.web.app import create_app
 from cz_mtg_compare.web.auth_config import AuthCookieSettings
 from cz_mtg_compare.web.oauth_config import GoogleOAuthSettings

@@ -67,7 +67,6 @@ Note that an exact hit that is a token (non-game layout) ends the lookup with `N
 | `prints(name)` | `GET /cards/search?q=!"<name>" game:paper&unique=prints&order=released&dir=desc`, up to `PRINTS_MAX_PAGES` (3) | disk `prints-...` fresh for `PRINTS_CACHE_TTL_S` (7 days, judged by file mtime); an empty result is not written to disk, only remembered in the memory miss cache | bounded by `PRINTS_TIMEOUT_S` (8.0 s); one `CardPrint` per set, keeping the lowest collector number (`_collector_key`); a name containing a backslash returns `[]` without a request; a name containing `"` is resolved exactly first and queried by `oracleid:<id> game:paper` |
 | `autocomplete(query, limit=10)` | `GET /cards/autocomplete` | none | returns at most `limit` names |
 | `popular_containing(text)` | `GET /cards/search?q=name:"<text>" game:paper&order=edhrec&unique=cards` | none | own timeout `POPULAR_TIMEOUT_S` (8.0); quotes and backslashes stripped from the text first |
-| `resolve_many(names, exact=)` | many `resolve` calls | | helper |
 
 Throttling and concurrency: every call first `await self._throttle()` (a lock held while sleeping so that request starts are at least `MIN_REQUEST_INTERVAL_S` = 0.1 s apart per client), then runs inside `host_slot("api.scryfall.com")` (3 concurrent). Scryfall asks consumers to stay at or below 10 requests per second (comment at `MIN_REQUEST_INTERVAL_S`).
 

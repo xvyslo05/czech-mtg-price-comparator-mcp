@@ -14,7 +14,6 @@ from cz_mtg_compare import credentials
 from cz_mtg_compare.adapters.base import AccountFeatureNotSupported, ShopAdapter
 from cz_mtg_compare.adapters.najada import (
     AUTH_LOGIN_URL,
-    AUTH_LOGOUT_URL,
     CART_ITEMS_URL,
     NajadaAdapter,
 )
@@ -267,23 +266,6 @@ async def test_najada_view_cart_raises_when_relogin_also_401(
         mock.get(CART_ITEMS_URL).mock(return_value=httpx.Response(401, json={"detail": "expired"}))
         with pytest.raises(credentials.CredentialError, match="even after re-login"):
             await adapter.view_cart()
-
-
-@pytest.mark.asyncio
-async def test_najada_logout_clears_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CZ_MTG_NAJADA_USER", "alice@example.com")
-    monkeypatch.setenv("CZ_MTG_NAJADA_PASS", "secret")
-    adapter = NajadaAdapter()
-
-    async with respx.mock(assert_all_called=True) as mock:
-        mock.post(AUTH_LOGIN_URL).mock(
-            return_value=httpx.Response(200, json={"auth_token": "tok-logout"})
-        )
-        mock.post(AUTH_LOGOUT_URL).mock(return_value=httpx.Response(204))
-        await adapter.login()
-        await adapter.logout()
-
-    assert adapter._auth_token is None
 
 
 # --- Tolarie login + product ID capture -------------------------------------

@@ -4,8 +4,8 @@ import re
 
 import pytest
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.magiccorporation import (
-    DEFAULT_EUR_TO_CZK,
     MagicCorporationAdapter,
 )
 from cz_mtg_compare.models import Condition, SearchQuery
@@ -152,4 +152,4 @@ async def test_edition_filter_matches_set_code(
 def test_invalid_eur_env_falls_back(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CZ_MTG_EUR_TO_CZK", "invalid")
     adapter = MagicCorporationAdapter()
-    assert adapter._eur_to_czk == DEFAULT_EUR_TO_CZK  # noqa: SLF001
+    assert adapter._eur_to_czk == fx.STATIC_DEFAULTS["EUR"]  # noqa: SLF001

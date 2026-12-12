@@ -19,7 +19,6 @@ from .base import Deadline, ShopAdapter
 BASE = "https://magicmadhouse.co.uk"
 SEARCH_URL = f"{BASE}/search.php"
 PRODUCT_ATTRIBUTES_URL = f"{BASE}/remote/v1/product-attributes/{{product_id}}"
-DEFAULT_GBP_TO_CZK = fx.STATIC_DEFAULTS["GBP"]
 DEFAULT_MAX_PAGES = 1
 MAX_SEARCH_PAGES = 4
 MAX_ENRICH_PRODUCTS = 5

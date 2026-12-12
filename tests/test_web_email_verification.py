@@ -16,7 +16,6 @@ Pins:
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
 
 import pytest
 import sqlalchemy
@@ -124,7 +123,6 @@ def test_signup_sends_verification_email(client, app_and_mailer):
 
 @pytest.fixture
 async def db_session(app_and_mailer):
-    app = app_and_mailer[0]
     # Open the FastAPI app's lifespan so the engine + session_factory
     # are wired up. We can't reach into the TestClient's loop, so build
     # our own engine bound to the same URL.
@@ -133,7 +131,6 @@ async def db_session(app_and_mailer):
         session_factory_from_engine,
     )
 
-    db_settings = DatabaseSettings(url=app.state.__dict__.get("_db_url") or "")
     # Easier: pull the URL from the engine fixture path.
     _, sync_url, _, _ = app_and_mailer
     async_url = sync_url.replace("sqlite:///", "sqlite+aiosqlite:///")

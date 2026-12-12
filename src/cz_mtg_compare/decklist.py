@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from enum import Enum
 
 from pydantic import BaseModel
@@ -115,24 +114,10 @@ class DecklistEntry(BaseModel):
     raw_line: str
 
 
-@dataclass
-class ParseError:
-    line_no: int
-    line: str
-    reason: str
-
-
 class DecklistParseResult(BaseModel):
     entries: list[DecklistEntry]
     errors: list[str] = []
     total_cards: int
-
-    @property
-    def unique_names(self) -> list[str]:
-        seen: dict[str, None] = {}
-        for e in self.entries:
-            seen.setdefault(e.name.lower(), None)
-        return list(seen.keys())
 
 
 def parse_decklist(text: str) -> DecklistParseResult:

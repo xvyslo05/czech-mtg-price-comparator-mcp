@@ -55,10 +55,6 @@ def _id_of(value: Any) -> str | None:
     return None
 
 
-def _flag(value: bool) -> str:
-    return "true" if value else "false"
-
-
 class StripeBillingProvider:
     name = "stripe"
 

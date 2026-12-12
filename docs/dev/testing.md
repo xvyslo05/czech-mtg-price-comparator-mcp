@@ -8,7 +8,7 @@ Verified against commit b164c43 on 2026-12-11.
 
 ## 1. Size and layout
 
-`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q | tail -1` reports `1513/1523 tests collected (10 deselected)`: 1523 tests in total, 1513 selected by default. The 10 deselected ones are the `live` tests: 7 in `tests/test_live_smoke.py`, 1 in `tests/test_optimizer.py` (`test_optimizer_handles_full_commander_deck_live`) and 2 in `tests/test_scryfall.py`. All ten send real requests (shops or Scryfall). In a git worktree the main checkout's virtualenv imports the main checkout's installed package unless `PYTHONPATH=src` is set from the worktree; without it the collection of the newer test files fails on imports. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
+`PYTHONPATH=src .venv/bin/python -m pytest --collect-only -q | tail -1` reports `1519/1529 tests collected (10 deselected)`: 1529 tests in total, 1519 selected by default. The 10 deselected ones are the `live` tests: 7 in `tests/test_live_smoke.py`, 1 in `tests/test_optimizer.py` (`test_optimizer_handles_full_commander_deck_live`) and 2 in `tests/test_scryfall.py`. All ten send real requests (shops or Scryfall). In a git worktree the main checkout's virtualenv imports the main checkout's installed package unless `PYTHONPATH=src` is set from the worktree; without it the collection of the newer test files fails on imports. `tests/` is a package (`tests/__init__.py`), so helpers are imported relatively (`from ._factories import StubAdapter`).
 
 | Area | Files (pattern) |
 |---|---|

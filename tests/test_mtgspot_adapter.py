@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.mtgspot import (
-    DEFAULT_PLN_TO_CZK,
     MtgspotAdapter,
 )
 from cz_mtg_compare.models import Condition, SearchQuery
@@ -131,4 +131,4 @@ async def test_empty_payload(
 def test_invalid_pln_env_falls_back(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CZ_MTG_PLN_TO_CZK", "invalid")
     adapter = MtgspotAdapter()
-    assert adapter._pln_to_czk == DEFAULT_PLN_TO_CZK  # noqa: SLF001
+    assert adapter._pln_to_czk == fx.STATIC_DEFAULTS["PLN"]  # noqa: SLF001

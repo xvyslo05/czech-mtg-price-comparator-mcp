@@ -526,10 +526,3 @@ class ScryfallClient:
         resp.raise_for_status()
         data = resp.json().get("data") or []
         return [name for name in data if isinstance(name, str)][:limit]
-
-    async def resolve_many(self, names: list[str], *, exact: bool = False) -> dict[str, CardInfo | None]:
-        async def one(n: str) -> tuple[str, CardInfo | None]:
-            return n, await self.resolve(n, exact=exact)
-
-        results = await asyncio.gather(*(one(n) for n in names))
-        return dict(results)

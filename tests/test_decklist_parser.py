@@ -84,12 +84,6 @@ def test_collects_errors_for_garbage_lines():
     assert "(CMR) 263" in result.errors[0]
 
 
-def test_unique_names_dedupes_case_insensitive():
-    result = parse_decklist("4 Lightning Bolt\n2 lightning bolt\n")
-    assert result.unique_names == ["lightning bolt"]
-    assert result.total_cards == 6
-
-
 def test_rejects_oversized_decklist():
     big = "\n".join(f"1 Card{i}" for i in range(MAX_TOTAL_CARDS + 1))
     with pytest.raises(ValueError, match="exceeds"):

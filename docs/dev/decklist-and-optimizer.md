@@ -31,7 +31,7 @@ All optimize paths go through `CardCompareService.optimize_decklist`, which call
 
 ## 1. Parser (`decklist.py`)
 
-`parse_decklist(text) -> DecklistParseResult` is pure and synchronous. Result fields: `entries: list[DecklistEntry]` (`quantity`, `name`, `section: DeckSection`, `raw_line`), `errors: list[str]` (user-facing messages, never raw stack traces), `total_cards: int` (sum of quantities of the accepted entries; rejected items add nothing). `DecklistParseResult.unique_names` (lowercased distinct names) exists but the optimizer does not use it.
+`parse_decklist(text) -> DecklistParseResult` is pure and synchronous. Result fields: `entries: list[DecklistEntry]` (`quantity`, `name`, `section: DeckSection`, `raw_line`), `errors: list[str]` (user-facing messages, never raw stack traces), `total_cards: int` (sum of quantities of the accepted entries; rejected items add nothing).
 
 ### Constants and errors
 

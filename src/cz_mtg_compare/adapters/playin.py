@@ -21,7 +21,6 @@ LOCALE = "en"
 SEARCH_PAGE = f"{SHOP_BASE}/{LOCALE}/recherche"
 MAGIC_FAMILY_ID = "1"
 MAX_CARDS = 4  # card detail pages fetched per search (each is ~600 KB)
-DEFAULT_EUR_TO_CZK = fx.STATIC_DEFAULTS["EUR"]
 
 # Next.js server action behind the search page ("fetchSearchResults"). The id
 # is build-specific; on "action not found" it is re-discovered from the JS

@@ -78,7 +78,8 @@ def build_default_adapters() -> list[ShopAdapter]:
     # Disabled by default since 2026-12-11 (adapters kept, same way):
     # - BazaarGamesAdapter() for bazaarofmagic - with the honest User-Agent the
     #   first request is 200 and every next one 429 (Cloudflare rate-limits
-    #   non-browser agents); we ask the shop to allow us.
+    #   non-browser agents); not supported for now, the shop is not being
+    #   contacted (owner decision 2026-12-12).
     # - BazaarGamesAdapter() for spellenwinkel - the shop has no Magic singles
     #   catalog, it always returns 0 offers (same 429 finding as above).
     candidates: list[ShopAdapter] = [
