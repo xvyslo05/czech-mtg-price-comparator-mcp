@@ -38,10 +38,11 @@ MAX_CONCURRENT_CARDS = 6
 OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
 
 # A shop that hits the aggregator's per-shop timeout for this many cards of one
-# optimization is not asked about the remaining cards of that run (they count
-# as timed out). Each card waits for its slowest shop, so one shop answering
-# in 20 s held a 92-card list for about five minutes (measured 2026-12-12).
-# The circuit breaker does not cover this: a timeout is neutral there.
+# optimization is not asked about the remaining cards of that run: only cached
+# answers are used, the other cards count as timed out. Each card waits for its
+# slowest shop, so one shop answering in 20 s held a 92-card list for about
+# five minutes (measured 2026-12-12). The circuit breaker does not cover this:
+# a timeout is neutral there.
 SLOW_SHOP_TIMEOUTS = 2
 
 
@@ -524,12 +525,11 @@ class DecklistOptimizer:
                             include_non_playable=include_non_playable,
                         ),
                         shops=shop_filter,
-                        exclude_shops=[*(deny_filter or ()), *skipped] if skipped else deny_filter,
+                        exclude_shops=deny_filter,
                         extra_names=card.extra_names if card else (),
+                        cache_only=skipped,
                     )
                 offers = result.offers
-                for shop in skipped:
-                    shop_failures.setdefault(shop, []).append("timeout")
                 for shop_result in result.shops:
                     codes = shop_failures.setdefault(shop_result.shop, [])
                     if shop_result.shop not in shop_order:

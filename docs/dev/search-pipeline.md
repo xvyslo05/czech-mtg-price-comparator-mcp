@@ -112,7 +112,7 @@ compare_card(name, edition, in_stock_only, shops, exclude_shops, include_non_pla
 
 ## 5. Fan-out: `Aggregator.search_with_status`
 
-Selection: adapters are filtered by `shops` (allow-list; `None` means all) and then `exclude_shops` (deny-list, applied after). An empty allow-list (`shops=[]`) selects no adapter, an empty `exclude_shops` is a no-op. If no adapter remains the result is `status="no_shops"` with empty `offers` and `shops`. The list API `Aggregator.search` and `CardCompareService.search_card` treat `[]` as "all shops" instead (historical contract).
+Selection: adapters are filtered by `shops` (allow-list; `None` means all) and then `exclude_shops` (deny-list, applied after). An empty allow-list (`shops=[]`) selects no adapter, an empty `exclude_shops` is a no-op. If no adapter remains the result is `status="no_shops"` with empty `offers` and `shops`. Keyword-only `cache_only` (shop ids, default empty): such a shop is served from the cache when every sub-query is cached and otherwise gets an `error` row with code `timeout` (`Shop skipped after repeated timeouts`) without a request and without touching the breaker; the decklist optimizer passes the shops of its slow-shop cutoff (`decklist-and-optimizer.md` section 4). The list API `Aggregator.search` and `CardCompareService.search_card` treat `[]` as "all shops" instead (historical contract).
 
 Extra names: `queries = [query]` plus a copy of `query` with each distinct (case-insensitive, stripped) extra name.
 

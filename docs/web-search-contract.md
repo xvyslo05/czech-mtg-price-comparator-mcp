@@ -462,4 +462,7 @@ carries `shop_status`: one `{"shop", "status", "failed_cards"}` per shop queried
 during the run. `status` is `unavailable` when the shop's circuit breaker
 skipped it for at least one card, else `error` when it failed for at least one
 card, else `success`; `failed_cards` counts cards for which it errored or was
-unavailable. Use it to tell why totals differ between runs.
+unavailable. A shop that hit the 20 s per-shop timeout for two cards of a list
+is not asked about the cards started afterwards (only cached answers are used);
+those cards count as failed too, so `failed_cards` can include cards the shop
+was never asked about. Use it to tell why totals differ between runs.
