@@ -490,7 +490,7 @@ def create_app(
     async def lookup_card(
         name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
         exact: bool = False,
-    ) -> CardInfo | None | JSONResponse:  # noqa: RUF036 - original union order kept: reordering a FastAPI return annotation is not proven neutral
+    ) -> CardInfo | JSONResponse | None:
         if svc.scryfall_backing_off():
             # Answer from the disk cache while Scryfall backs off; only an
             # uncached name gets the 502.
