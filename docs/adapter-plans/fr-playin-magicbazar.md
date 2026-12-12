@@ -508,3 +508,10 @@ Live check 2026-11-26: "Lightning Bolt" 31 offers (cheapest 3.00 EUR FCA NM EN q
 - Terms of sale s.19.1 (see above) restrict automated access / stock monitoring: a policy decision for the project owner before enabling by default.
 - Detail pages are large (~600 KB each, up to 4 per search); Cloudflare throttled rapid recon earlier (522).
 - Condition scale has no LP tier; `Good` is mapped to GD (unobserved in captures).
+
+## Update 2026-12-12: disabled by default
+
+The owner decided not to query Play-in because of the terms of sale s.19.1
+(restrictions on automated access and stock monitoring). `PlayinAdapter()` is
+commented out of `build_default_adapters` (adapter and tests kept). The shop
+has no catalog notice, so the web hides it. Current state: `../dev/adapters.md`.

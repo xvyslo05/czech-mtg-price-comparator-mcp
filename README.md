@@ -1,6 +1,6 @@
 # cz-mtg-compare-mcp
 
-A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and fourteen other European shop ids, plus the opt-in Cardmarket (21 shop ids total). 16 are enabled by default; four are disabled by default (Magic Madhouse, JK Entertainment, Bazaar of Magic and Spellenwinkel). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
+A **Model Context Protocol** server that lets Claude (or any other MCP client) compare **Magic: The Gathering** single-card prices across six Czech shops and fourteen other European shop ids, plus the opt-in Cardmarket (21 shop ids total). 15 are enabled by default; five are disabled by default (Magic Madhouse, JK Entertainment, Bazaar of Magic, Spellenwinkel and Play-in). Ask Claude what something costs — it queries every enabled shop in parallel and returns one normalized, CZK-converted, price-sorted list.
 
 ```
 You:    Find me the cheapest in-stock Lightning Bolt across the Czech shops.
@@ -72,7 +72,7 @@ It does **not** place orders or send notifications — cart contents must still 
 | `shop.threeforonetrading.com` | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, condition, foil, boolean stock, price (EUR→CZK); the shop rate-limits product fetches (HTTP 429) |
 | `faraos.dk`          | JSON API (`shopws.faraos.dk`)          | name, edition, condition, foil, stock, price (DKK→CZK) |
 | `manaleak.com`       | HTML scrape (OpenCart) + bounded detail-page fetches | name, edition, condition, foil, stock, price (GBP→CZK) |
-| `play-in.com`        | Next.js server action + detail pages | name, edition, condition, language, foil, stock, price (EUR→CZK) |
+| `play-in.com`        | Next.js server action + detail pages | name, edition, condition, language, foil, stock, price (EUR→CZK). **Disabled by default** since 2026-12-12 (the shop's terms of sale, section 19.1, restrict automated access) |
 | `cardmarket.com`     | OAuth1 API (opt-in, **untested live**) | aggregate priceGuide (TREND/AVG/LOW + foil), EUR→CZK — see [Cardmarket section](#optional-enable-cardmarket) |
 
 ---
@@ -653,7 +653,6 @@ Three ways, in increasing scope:
    cernyrytir · rishada · untap                      magiccorporation
                                                      traderonline · magicstore
                                                      arcanainn · threeforone · faraos · manaleak
-                                                     playin
            │                                                 │
            └────────────────────────┬────────────────────────┘
                                     │
@@ -874,7 +873,7 @@ The `state` parameter is single-use: the server clears it the moment the callbac
 4. Copy the **Client ID** and **Client secret** into your deployment's env (`CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`, `CZ_MTG_OAUTH_GOOGLE_CLIENT_SECRET`). Set `CZ_MTG_PUBLIC_BASE_URL` to the matching origin.
 
 Caveats:
-- `/v1/decklists/optimize` runs inline in the handler today (use `/v1/decklists/optimize/stream` for per-card progress). A 100-card list can fan out to roughly 1,600 top-level requests across the 16 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
+- `/v1/decklists/optimize` runs inline in the handler today (use `/v1/decklists/optimize/stream` for per-card progress). A 100-card list can fan out to roughly 1,600 top-level requests across the 15 default shop ids, plus Axion Now's bounded product-variant lookups, and take several seconds. Moving to a background job queue is tracked as A4 in issue #9.
 - Rate limits are per process and per client host (see `CZ_MTG_RATE_*` in the [Configuration reference](#configuration-reference)); they reset on restart and are not shared across workers. Multi-instance deployments need a shared limiter (G2).
 - GitHub OAuth is **not** wired yet — that's B1 PR6, and most of the schema (`oauth_identities` keyed by `(provider, provider_user_id)`) is reused verbatim.
 - No "unlink Google" endpoint yet — that needs the settings page (B2). Workaround for now: delete the row from `oauth_identities` directly.
@@ -904,6 +903,7 @@ Caveats:
 - **Shop health as of 2026-11-26** (see `docs/adapter-plans/adapter-health-audit-2026-11-26.md`):
   - **Magic Madhouse is blocked by a Cloudflare challenge keyed on the client's TLS fingerprint.** The adapter returns an error and no bypass is implemented (`docs/adapter-plans/uk-magic-madhouse.md` §14). The aggregator isolates the failure and `list_shops` surfaces it; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `MagicMadhouseAdapter()` back to `build_default_adapters`), so `list_shops` shows it as disabled.
   - **Paused since 2026-12-11 (adapters kept; re-enable by adding them back to `build_default_adapters`):** Bazaar of Magic and Spellenwinkel answer the first request with 200 and every next one with 429, because Cloudflare rate-limits non-browser agents and we always send the honest `User-Agent`. The web shows Bazaar of Magic greyed out as long-term unavailable (`notice` in `GET /v1/shops/catalog`). Magic Madhouse is unchanged (still off; it answers 403 whatever the `User-Agent`).
+  - **Play-in is disabled by default since 2026-12-12** (adapter kept; re-enable by adding `PlayinAdapter()` back to `build_default_adapters`): the shop's terms of sale (section 19.1) restrict automated access and stock monitoring, so the project does not query it. The web hides it (no catalog notice).
   - **JK Entertainment appears to have dropped MTG singles** and currently returns no results; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `JkEntertainmentAdapter()` back to `build_default_adapters`).
   - **Axion Now and Three for One Trading sometimes answer product fetches with HTTP 429.** Partial results are returned; when every fetch fails the shop is reported as an error.
   - **tolarie** parser updated for the shop's new markup; **untap** now follows result pagination (up to 6 pages, so common cards can cost up to 6 requests).

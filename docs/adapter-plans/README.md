@@ -51,7 +51,7 @@ of every shop that day.
 | [at-three-for-one.md](at-three-for-one.md) | Three for One Trading (AT, EUR) - Shopify, built; HTTP 429 rate limit |
 | [dk-faraos-cigarer.md](dk-faraos-cigarer.md) | Faraos Cigarer (DK, DKK) - JSON API, built |
 | [uk-manaleak.md](uk-manaleak.md) | Manaleak (UK, GBP) - OpenCart HTML, built |
-| [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built, enabled by default (terms s.19.1; there is no `CZ_MTG_ENABLE_PLAYIN` variable) |
+| [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built; disabled by default since 2026-12-12 because of terms s.19.1 (there is no `CZ_MTG_ENABLE_PLAYIN` variable) |
 | [cz-cerny-rytir-update.md](cz-cerny-rytir-update.md) | Cerny rytir moved to a JSON API; login/cart disabled (Keycloak) |
 | [adapter-health-audit-2026-11-26.md](adapter-health-audit-2026-11-26.md) | Live health audit of existing adapters |
 | [europe-gap-survey-2026-11.md](europe-gap-survey-2026-11.md), [wave 2](europe-gap-survey-2026-11-wave2.md) | Gap surveys of further EU shops |

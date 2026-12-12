@@ -18,7 +18,6 @@ NEW_SHOPS = {
     "threeforone",
     "faraos",
     "manaleak",
-    "playin",
 }
 
 

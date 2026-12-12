@@ -103,7 +103,7 @@ Another difference: Rishada remembers a failed login during a search for `LOGIN_
 - `list_shops` shows state of this process only; right after start every shop is reported with its initial status and no offer count.
 - `shop_account_capabilities` lists only enabled adapters; a disabled shop is absent, not `false`.
 - Anything written to stdout (a stray `print`) corrupts the stdio protocol.
-- The default adapter list excludes `MagicMadhouseAdapter`, `JkEntertainmentAdapter` and the two `BazaarGamesAdapter` instances for `bazaarofmagic` and `spellenwinkel` (comments in `build_default_adapters`), so those ids exist in `ShopId` but any tool call naming them raises "not enabled" for account tools and is silently empty for searches.
+- The default adapter list excludes `MagicMadhouseAdapter`, `JkEntertainmentAdapter`, `PlayinAdapter` and the two `BazaarGamesAdapter` instances for `bazaarofmagic` and `spellenwinkel` (comments in `build_default_adapters`), so those ids exist in `ShopId` but any tool call naming them raises "not enabled" for account tools and is silently empty for searches.
 - `AccountFeatureNotSupported` and `CredentialError` are `RuntimeError`s; callers that catch `ValueError` for "bad input" will miss them.
 - Shop login state is per adapter instance in `default_service`; tests that need a clean state build their own `CardCompareService`.
 

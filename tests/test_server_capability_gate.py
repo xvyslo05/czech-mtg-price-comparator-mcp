@@ -30,7 +30,6 @@ NEW_READ_ONLY_SHOPS = [
     "threeforone",
     "faraos",
     "manaleak",
-    "playin",
 ]
 
 

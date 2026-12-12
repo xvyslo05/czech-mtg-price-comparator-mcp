@@ -426,7 +426,7 @@ Timeouts: the stream and the plain endpoint have no overall deadline. Time is bo
 - `CardPick.section` is informational: commander, sideboard and maybeboard cards are bought like main-deck cards.
 - Sorting and tie-breaking use plain floats for prices; totals are rounded only for output, with the budget computed from the rounded baseline.
 - `RunningGuard`, the attempts counter and the rate limiter are per process. Several worker processes multiply the effective limits (`docs/production.md` describes a single `uvicorn` process).
-- The `MAX_CONCURRENT_CARDS` comment in `optimizer.py` now says the requests in flight are six times the number of enabled shops (16 by default); that is why per-shop pacing exists in `http_client.py` (`EXPLORATORY-TESTING-3.md` R3-12).
+- The `MAX_CONCURRENT_CARDS` comment in `optimizer.py` now says the requests in flight are six times the number of enabled shops (15 by default); that is why per-shop pacing exists in `http_client.py` (`EXPLORATORY-TESTING-3.md` R3-12).
 
 ## 7. Documentation consistency
 

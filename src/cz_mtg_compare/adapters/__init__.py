@@ -82,6 +82,9 @@ def build_default_adapters() -> list[ShopAdapter]:
     #   contacted (owner decision 2026-12-12).
     # - BazaarGamesAdapter() for spellenwinkel - the shop has no Magic singles
     #   catalog, it always returns 0 offers (same 429 finding as above).
+    # Disabled by default since 2026-12-12 (adapter kept, same way):
+    # PlayinAdapter() - the shop's terms of sale (section 19.1) restrict
+    # automated access and stock monitoring (owner decision).
     candidates: list[ShopAdapter] = [
         TolarieAdapter(),
         NajadaAdapter(),
@@ -98,7 +101,6 @@ def build_default_adapters() -> list[ShopAdapter]:
         ThreeForOneAdapter(),
         FaraosAdapter(),
         ManaleakAdapter(),
-        PlayinAdapter(),
     ]
     creds = MkmCredentials.from_env()
     if creds is not None:
