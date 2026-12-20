@@ -60,6 +60,20 @@ jobs:
       - name: Install the project
         run: python -m pip install --no-deps -e '.[web]'
 
+      # tests/test_deploy_caddyfile.py runs the real Caddyfile in a local Caddy
+      # (client-address handling behind Cloudflare). Same repository and key as
+      # deploy/provision.sh; without caddy that one test is skipped.
+      - name: Install Caddy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+          curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+          curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+          sudo apt-get update
+          sudo apt-get install -y caddy
+          sudo systemctl disable --now caddy
+          caddy version
+
       # Live tests stay deselected through addopts in pyproject.toml.
       - name: Run tests
         run: python -m pytest -q

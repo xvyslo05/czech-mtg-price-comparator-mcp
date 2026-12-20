@@ -29,8 +29,10 @@ you choose. Substitute your own values when you type the commands.
 15. [Secrets rotation](#secrets-rotation)
 16. [Incident playbooks](#incident-playbooks)
 17. [Reverse proxy requirements](#reverse-proxy-requirements)
-18. [Running notes and product statistics](#running-notes)
-19. [Pre-launch checklist](#pre-launch-checklist)
+18. [Cloudflare in front of Caddy](#cloudflare-in-front-of-caddy)
+19. [Running notes and product statistics](#running-notes)
+20. [Account flow check on the live site](#account-flow-check-on-the-live-site)
+21. [Pre-launch checklist](#pre-launch-checklist)
 
 ## Architecture on one VPS
 
@@ -756,8 +758,63 @@ implements all of these. If you ever use another proxy, it must too.
   `scripts/deploy.sh` in the web repository does this.
 
 Caddy replaces any client-sent `X-Forwarded-For` for untrusted peers, which is
-what the rate limiter relies on. Keep `CZ_MTG_TRUSTED_PROXIES=127.0.0.1` (the
+what the rate limiter relies on (behind Cloudflare see
+[Cloudflare in front of Caddy](#cloudflare-in-front-of-caddy)). Keep `CZ_MTG_TRUSTED_PROXIES=127.0.0.1` (the
 default) with this setup, and run uvicorn bound to `127.0.0.1` only.
+
+## Cloudflare in front of Caddy
+
+Optional, and safe to switch on after launch day as well. Cloudflare proxies
+the domain (orange cloud) and Caddy stays the origin. What the repository
+already does for it, in [`deploy/caddy/Caddyfile`](../deploy/caddy/Caddyfile):
+
+- The global `servers` block trusts the Cloudflare address ranges as proxies and
+  reads the visitor's address from `CF-Connecting-IP`. Both reverse proxies then
+  send `X-Forwarded-For: {client_ip}` (a single value, replacing whatever the
+  client sent) to the backend. The backend is unchanged: it still trusts only
+  `127.0.0.1` (`CZ_MTG_TRUSTED_PROXIES`) and keys its rate limits and the
+  anonymous quota on that address.
+- A peer outside the Cloudflare ranges (a direct hit on the server, or the
+  domain not proxied yet) is taken as itself; its `CF-Connecting-IP` and
+  `X-Forwarded-For` are ignored. So the same Caddyfile is correct before and
+  after the DNS switch, and nobody can pick their own rate-limit key.
+- Without this, every visitor would arrive from a Cloudflare address and share
+  one anonymous quota and one 10 per minute `auth` bucket, so the whole beta
+  could lock itself out.
+
+Switching it on:
+
+1. In Cloudflare add the domain, move the DNS (or only the `A`/`AAAA` record of
+   the site) and switch the record to *Proxied*. Keep the mail records (SPF,
+   DKIM, DMARC, Resend) *DNS only*.
+2. SSL/TLS mode **Full (strict)**. Caddy keeps its own certificate (HTTP-01
+   passes through the proxy); *Flexible* would loop redirects.
+3. Security: *Bot Fight Mode* on, *Block AI bots* (AI Crawl Control) on.
+4. A rate limiting rule on `/v1/auth/` (for example 20 requests per minute per
+   IP) next to the application limits; they do not replace each other.
+5. Leave caching on *Standard* but add a rule that bypasses the cache for
+   `/v1/*`. The static files already revalidate (`Cache-Control: no-cache`).
+6. Check `/v1/decklists/optimize/stream`: progress must still arrive while the
+   search runs (the proxy times out a request that sends nothing for 100 s on
+   the free plan; the stream sends events well within that).
+7. Check that the app sees different addresses: sign in from two networks and
+   look at `journalctl -u cardtutor`, or run the check below.
+
+Check without Cloudflare (a local Caddy with loopback standing in for it):
+`deploy/caddy/check-client-ip.sh`. It needs `caddy` and `python3` and sends a
+forged `X-Forwarded-For` and `CF-Connecting-IP` through the real Caddyfile.
+
+The address list is a copy of <https://www.cloudflare.com/ips-v4> and
+<https://www.cloudflare.com/ips-v6>, last checked 2026-12-20. Cloudflare changes
+it rarely; compare it every few months and after any Cloudflare announcement,
+then edit the `trusted_proxies static` line and `systemctl reload caddy`. If an
+address is missing, visitors behind it share the address of that Cloudflare
+node (more shared limits, never a spoofable one). Optionally restrict ports 80
+and 443 in `ufw` to the same ranges once everything works; do that last, and
+note it blocks direct testing of the origin.
+
+The privacy policy (`soukromi.html` in the web repository) must name
+Cloudflare as a processor before the proxy is switched on.
 
 ## Running notes
 
@@ -800,6 +857,70 @@ files created by the script) and prints counts and card names only. Anonymous
 usage rows are pruned after about 2 days, so the anonymous columns only cover
 those.
 
+## Account flow check on the live site
+
+Run once after the first deploy and again after any change to mail, sessions or
+the proxy. Use two real mailboxes you can read (A and B), a normal browser
+window and a private window. Lines that can be checked on the server give the
+command; `<domain>` is the site.
+
+Sign-up and verification (mailbox A):
+
+- [ ] `https://<domain>/auth.html`: create an account with mailbox A and a
+      password of at least the minimum length. The page says a mail was sent.
+- [ ] The mail arrives within a minute, in the inbox, from the configured
+      `CZ_MTG_SMTP_FROM`. In the mail source SPF, DKIM and DMARC are `pass`.
+- [ ] The link opens the auth page (path `/verify?token=...`, not a redirect)
+      and the account becomes verified. Signing in afterwards works and the
+      account page shows the e-mail as verified.
+- [ ] Opening the same link a second time says the link is no longer valid
+      (links are single use, valid 24 h).
+- [ ] Signing up again with mailbox A is refused (`409`, "email already
+      registered": known, accepted for the beta) and creates no second account.
+
+Sign-in, session, logout:
+
+- [ ] Wrong password: a generic error, no hint whether the e-mail exists.
+- [ ] Right password: signed in, the header shows the account, a search counts
+      against the account quota (`/v1/quota`).
+- [ ] Reload and open a new tab: still signed in. Log out: the account page
+      redirects to sign-in.
+
+Forgotten password (mailbox A):
+
+- [ ] "Zapomenuté heslo" with mailbox A: the page says a mail was sent. Asking
+      for an address that has no account shows the same message and sends
+      nothing.
+- [ ] The reset mail arrives; the link (`/reset?token=...`) opens the new
+      password form. It is valid for 1 hour and single use.
+- [ ] Set a new password: the old password no longer signs in, the new one
+      does, and a session that was open in the private window is signed out.
+- [ ] Opening the reset link again, or a link older than an hour, is refused
+      ("invalid or expired token") and the page offers to ask for a new one.
+
+Data: change password, export, deletion (mailbox B):
+
+- [ ] Account page: change password with the current password; a wrong current
+      password is refused.
+- [ ] "Stáhnout moje data" downloads `cardtutor-export-<date>.json` with the
+      profile and the history; no password hash, no session ids and no token
+      values (only the dates of the mail links).
+- [ ] Delete the account with the password; afterwards the e-mail can register
+      again as a new account and the old history is gone.
+
+Server side after the run:
+
+- [ ] `journalctl -u cardtutor --since '30 min ago' | grep -i -E 'smtp|mail|error'`
+      shows no failure.
+- [ ] No verification or reset URL (token) appears in the journal or in
+      `/var/log/caddy/cardtutor.access.log` (the access log filter drops the
+      `token` query parameter): `grep -c 'token=' /var/log/caddy/cardtutor.access.log`
+      prints `0`.
+- [ ] The sign-in rate limit (10 per minute per address) holds: 11 wrong
+      passwords in a minute give `429`, and from a second network the same
+      account still gets through (each address has its own bucket; this is the
+      Cloudflare check as well).
+
 ## Pre-launch checklist
 
 Server and deploy:
@@ -819,7 +940,8 @@ Server and deploy:
       `/verify?token=x` and `/reset?token=x` show the auth page (not a redirect).
 - [ ] The stream works through Caddy: a list search shows progress while it runs.
 - [ ] Sign up with a real address: the verification mail arrives (not in spam;
-      SPF/DKIM/DMARC pass), the link verifies the account, password reset works.
+      SPF/DKIM/DMARC pass), the link verifies the account, password reset works
+      (the full list: [Account flow check](#account-flow-check-on-the-live-site)).
 - [ ] Operator details in `src/site-config.js` real (`npm run check:launch` passed
       in the web deploy), legal pages reviewed by you.
 
