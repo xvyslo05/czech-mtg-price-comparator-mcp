@@ -27,6 +27,7 @@ def make_offer(
     foil: bool = False,
     stock_qty: int = 1,
     url: str | None = None,
+    shop_ref: str | None = None,
 ) -> Offer:
     return Offer(
         shop=shop,
@@ -39,6 +40,7 @@ def make_offer(
         price_czk=price,
         stock_qty=stock_qty,
         url=url or f"https://example.com/{shop}",
+        shop_ref=shop_ref,
     )
 
 
