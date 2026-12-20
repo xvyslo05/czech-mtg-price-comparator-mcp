@@ -34,6 +34,9 @@ s = open(src).read()
 s = s.replace("{$CARDTUTOR_DOMAIN}", "http://127.0.0.1:18081")
 s = re.sub(r"\tlog \{.*?\n\t\}\n\n", "", s, flags=re.S)
 s = s.replace("127.0.0.1:8080", "127.0.0.1:18080").replace("/var/www/cardtutor/current", tmp + "/www")
+# No admin endpoint: it would clash with a Caddy that already runs on this machine.
+assert s.startswith("# Card Tutor") and "\n{\n" in s
+s = s.replace("\n{\n", "\n{\n\tadmin off\n", 1)
 open(tmp + "/untrusted.caddy", "w").write(s)
 open(tmp + "/trusted.caddy", "w").write(re.sub(r"trusted_proxies static [^\n]*", "trusted_proxies static 127.0.0.1/32", s))
 PY
