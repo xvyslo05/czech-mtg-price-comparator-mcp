@@ -5,6 +5,18 @@
 # replaces with the real domain when it writes /etc/caddy/Caddyfile. To validate
 # this file by hand:
 #   CARDTUTOR_DOMAIN=cardtutor.example caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile
+{
+	# Client address behind Cloudflare. Only a peer inside the Cloudflare ranges
+	# below may name the visitor, through CF-Connecting-IP. Any other peer (a
+	# direct hit on the server, or Cloudflare not in front yet) is taken as
+	# itself, so a client-sent CF-Connecting-IP or X-Forwarded-For is ignored.
+	# The ranges come from https://www.cloudflare.com/ips-v4 and /ips-v6 (checked
+	# 2026-12-20); they change rarely, see docs/production.md ("Cloudflare").
+	servers {
+		trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		client_ip_headers CF-Connecting-IP
+	}
+}
 
 (security_headers) {
 	header {
@@ -54,6 +66,7 @@
 		}
 		reverse_proxy 127.0.0.1:8080 {
 			flush_interval -1
+			header_up X-Forwarded-For {client_ip}
 		}
 	}
 
@@ -63,7 +76,10 @@
 		request_body {
 			max_size 512KB
 		}
-		reverse_proxy 127.0.0.1:8080
+		reverse_proxy 127.0.0.1:8080 {
+			# The backend rate-limits on this header; it trusts only this proxy.
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
 	handle {
