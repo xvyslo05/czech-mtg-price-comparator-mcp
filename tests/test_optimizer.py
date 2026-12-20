@@ -161,6 +161,34 @@ async def test_shopping_plan_groups_picks_by_shop():
 
 
 @pytest.mark.asyncio
+async def test_shopping_plan_lines_carry_the_offer_shop_ref():
+    agg = Aggregator(
+        [
+            _StubAdapter(
+                "najada",
+                {
+                    "Lightning Bolt": [
+                        make_offer(
+                            shop="najada", name="Lightning Bolt", price=35, stock_qty=9,
+                            shop_ref="3f2a9c1e-0000-4000-8000-000000000001",
+                        )
+                    ],
+                    "Counterspell": [_o("najada", "Counterspell", 30)],  # no shop_ref
+                },
+            ),
+        ]
+    )
+    result = await DecklistOptimizer(agg).optimize("4 Lightning Bolt\n2 Counterspell\n")
+
+    lines = {ln.name: ln for ln in result.shopping_plan[0].lines}
+    assert lines["Lightning Bolt"].shop_ref == "3f2a9c1e-0000-4000-8000-000000000001"
+    assert lines["Counterspell"].shop_ref is None
+    # Same reference on the pick allocation the line was built from.
+    pick = next(p for p in result.picks if p.name == "Lightning Bolt")
+    assert pick.allocations[0].offer.shop_ref == lines["Lightning Bolt"].shop_ref
+
+
+@pytest.mark.asyncio
 async def test_shopping_plan_skips_missing_cards():
     agg = Aggregator(
         [_StubAdapter("tolarie", {"Lightning Bolt": [_o("tolarie", "Lightning Bolt", 50)]})]

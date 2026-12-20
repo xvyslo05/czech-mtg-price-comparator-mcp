@@ -318,6 +318,30 @@ def test_optimize_decklist_fewest_shops_strategy(client_factory):
     assert len(body["shopping_plan"]) == 1
 
 
+def test_shop_ref_reaches_compare_offers_and_bulk_plan_lines(client_factory):
+    """A client builds the shop's own cart request from ``shop_ref``: it must be
+    on the compare offers and on every line of the bulk shopping plan."""
+    tol = StubAdapter(
+        "tolarie",
+        table={
+            "Lightning Bolt": [
+                make_offer(shop="tolarie", price=40, stock_qty=4, shop_ref="63411")
+            ]
+        },
+    )
+    client = client_factory(_service(tol))
+
+    compare = client.get("/v1/cards/compare", params={"name": "Lightning Bolt"})
+    assert compare.status_code == 200
+    assert [o["shop_ref"] for o in compare.json()["offers"]] == ["63411"]
+
+    optimize = client.post("/v1/decklists/optimize", json={"decklist": "2 Lightning Bolt"})
+    assert optimize.status_code == 200
+    body = optimize.json()
+    assert [ln["shop_ref"] for ln in body["shopping_plan"][0]["lines"]] == ["63411"]
+    assert body["picks"][0]["allocations"][0]["offer"]["shop_ref"] == "63411"
+
+
 def test_optimize_decklist_shops_filter_in_body(client_factory):
     """``shops`` in the request body restricts the per-shop bundles and picks
     to the listed shops — proves the JSON body's allow-list reaches the

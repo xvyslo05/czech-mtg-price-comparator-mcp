@@ -178,6 +178,10 @@ class ShoppingLine(BaseModel):
     # The shop's own price for foreign shops (None for CZK offers).
     unit_price_native: float | None = None
     currency: str = "CZK"
+    # The shop's own opaque product reference (``Offer.shop_ref``), None when
+    # the shop did not expose one. Lets a client add this line to the shop's
+    # cart in the user's own browser.
+    shop_ref: str | None = None
 
 
 class ShoppingGroup(BaseModel):
@@ -917,6 +921,7 @@ def _build_shopping_plan(picks: list[CardPick]) -> list[ShoppingGroup]:
                 url=a.offer.url,
                 unit_price_native=a.offer.price_native if a.offer.currency != "CZK" else None,
                 currency=a.offer.currency,
+                shop_ref=a.offer.shop_ref,
             )
             by_shop.setdefault(a.offer.shop, []).append(line)
 

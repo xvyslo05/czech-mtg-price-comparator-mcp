@@ -14,7 +14,7 @@ Source files:
 - `src/cz_mtg_compare/web/hardening.py` (`BodySizeLimitMiddleware`, `UnhandledErrorMiddleware`, `SecurityHeadersMiddleware`, `validation_error_handler`)
 - `src/cz_mtg_compare/web/client_ip.py`, `web/main.py`, `web/sessions.py`, `web/plans.py`, `web/catalog.py`
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 06a9659 (plus the `shop_ref` change of branch `feat/cart-shop-ref`) on 2026-12-20.
 
 ## Process model
 
@@ -248,7 +248,7 @@ Legacy flat list, sorted by price by the aggregator:
   "fetched_at": "2026-12-11T10:00:00Z"}]
 ```
 
-(`Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `422` (also for a name over 120 characters); `402`/`429`/`503` from the quota gate (below).
+(`shop_ref` is also on every line of a bulk `shopping_plan`, see `docs/web-search-contract.md`, "Shop references". `Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `422` (also for a name over 120 characters); `402`/`429`/`503` from the quota gate (below).
 
 ### `GET /v1/cards/compare`
 `CompareResponse` = `SearchResult` + `quota`:

@@ -14,7 +14,7 @@ Source files:
 - `src/cz_mtg_compare/web/schemas.py` (request / response models)
 - `src/cz_mtg_compare/web/quota.py`, `src/cz_mtg_compare/web/rate_limit.py` (only the calls the decklist flow makes; quota internals are documented elsewhere)
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 06a9659 (plus the `shop_ref` change of branch `feat/cart-shop-ref`) on 2026-12-20.
 
 Tests: `tests/test_decklist_parser.py`, `tests/test_decklist_names_security.py`, `tests/test_optimizer.py`, `tests/test_optimizer_allocation.py`, `tests/test_optimizer_limits.py`, `tests/test_optimizer_merge_and_native.py`, `tests/test_optimizer_progress.py`, `tests/test_optimizer_tolerance.py`, `tests/test_optimizer_unresolved_and_status.py`, `tests/test_web_decklist_check.py`, `tests/test_web_decklist_stream.py`, `tests/test_review_web.py` (name length, cap order, check fail-open, stream slot release), `tests/test_review_core.py` (decklist resolution timeout keeps resolved names) (shared fixtures: `tests/_factories.py` `StubAdapter` / `make_offer`, `tests/_web_env.py` `Env`).
 
@@ -304,7 +304,7 @@ Strategy independent. For every active shop (`aggregator.shop_ids` filtered by `
 
 ### Shopping plan
 
-`_build_shopping_plan(picks)`: one `ShoppingLine` per allocation (`quantity`, `name` (the pick's typed name), `edition`, `condition`, `foil`, `language`, `stock_exact`, `unit_price_czk`, `subtotal_czk`, `url`, `unit_price_native`, `currency`), grouped per shop into `ShoppingGroup` (`items_count`, `cards_count`, `subtotal_czk`). Lines: cheapest first, then name. Groups: descending subtotal, then card count, then shop id. Native display: `unit_price_native` is `offer.price_native` only when `offer.currency != "CZK"`, else `null`; `currency` defaults to `"CZK"`; `unit_price_czk` is always the CZK conversion used for all totals.
+`_build_shopping_plan(picks)`: one `ShoppingLine` per allocation (`quantity`, `name` (the pick's typed name), `edition`, `condition`, `foil`, `language`, `stock_exact`, `unit_price_czk`, `subtotal_czk`, `url`, `unit_price_native`, `currency`, `shop_ref` (the allocation offer's `Offer.shop_ref`, `None` when the shop has none)), grouped per shop into `ShoppingGroup` (`items_count`, `cards_count`, `subtotal_czk`). Lines: cheapest first, then name. Groups: descending subtotal, then card count, then shop id. Native display: `unit_price_native` is `offer.price_native` only when `offer.currency != "CZK"`, else `null`; `currency` defaults to `"CZK"`; `unit_price_czk` is always the CZK conversion used for all totals.
 
 ### `shop_status`
 
@@ -326,7 +326,7 @@ Per card the optimizer inspects each shop's `ShopSearchResult`; an error code is
   "consolidated_total_czk": null,
   "shopping_plan": [{"shop": "cernyrytir", "items_count": 1, "cards_count": 3, "subtotal_czk": 150.0,
     "lines": [{"quantity": 3, "name": "Lightning Bolt", "edition": "X", "condition": "NM", "foil": false, "language": null,
-               "stock_exact": true, "unit_price_czk": 50.0, "subtotal_czk": 150.0, "url": "...", "unit_price_native": null, "currency": "CZK"}]}],
+               "stock_exact": true, "unit_price_czk": 50.0, "subtotal_czk": 150.0, "url": "...", "unit_price_native": null, "currency": "CZK", "shop_ref": null}]}],
   "per_shop_bundles": [{"shop": "cernyrytir", "covered_cards": 1, "missing_cards": ["Counterspell"], "total_czk": 150.0, "coverage_pct": 50.0}],
   "shop_status": [{"shop": "cernyrytir", "status": "success", "failed_cards": 0}]
 }

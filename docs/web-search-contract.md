@@ -267,12 +267,38 @@ Each line of `shopping_plan[].lines[]` (`POST /v1/decklists/optimize` and the
   Default `"CZK"`.
 - `unit_price_native`: the unit price in `currency` as the shop shows it
   (`2.5` with `currency: "EUR"` next to `unit_price_czk: 61`). `null` for CZK offers.
+- `shop_ref`: the shop's own reference of the offer this line was built from
+  (`Offer.shop_ref`), or `null`. See [Shop references](#shop-references).
 
 Typed names that resolve to the same Scryfall card (`Delver of Secrets // Insectile
 Aberration` and `Delver of Secrets`, `Fire // Ice` and `Fire/Ice`) are one pick with
 the summed quantity under the first typed name, and `unique_cards` counts the merged
 cards. The stream still reports one `card` progress event per originally listed name
 (the `start` event's `cards`), so `done` reaches `total`.
+
+## Shop references
+
+`shop_ref` is an opaque, nullable string. It is on every offer of
+`GET /v1/cards/search` and `GET /v1/cards/compare`, on `picks[].allocations[].offer`
+of a bulk result and on every line of `shopping_plan[].lines[]`. It is the shop's
+own identifier of the product row, stable enough for a client to build the shop's
+"add to cart" request in the user's own browser. A client must treat it as opaque
+apart from the shape it validates for the shop it is used with, and must not send
+it anywhere but to that shop. `null` means the shop did not expose one for that
+offer; the offer's `url` still works.
+
+| Shop id | `shop_ref` | Shape |
+|---|---|---|
+| `tolarie` | numeric product id | digits |
+| `najada` | article UUID | UUID |
+| `blacklotus` | Shoptet `priceId`; only on rows whose listing carries a cart form | digits |
+| `rishada` | `cardid`; currently `null` for searches made without a shop login | digits |
+| `untap` | PrestaShop `id_product` | digits |
+| `cernyrytir` | `productUid` | UUID |
+
+Other shops: not specified, treat as `null` or unusable. Two offers that differ
+only in `shop_ref` are different offers (the aggregator and the optimizer keep
+them apart).
 
 ## Request limits
 

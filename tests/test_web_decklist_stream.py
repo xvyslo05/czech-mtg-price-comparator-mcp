@@ -48,7 +48,9 @@ class BlockingAdapter(StubAdapter):
 
 async def test_stream_happy_path_matches_non_stream_and_charges_once(tmp_path):
     shop = StubAdapter("cernyrytir", table={
-        "Lightning Bolt": [make_offer(shop="cernyrytir", name="Lightning Bolt")],
+        "Lightning Bolt": [
+            make_offer(shop="cernyrytir", name="Lightning Bolt", shop_ref="uid-bolt")
+        ],
         "Counterspell": [make_offer(shop="cernyrytir", name="Counterspell")],
     })
     async with Env(tmp_path, quota=settings(), adapter=shop) as env:
@@ -65,6 +67,10 @@ async def test_stream_happy_path_matches_non_stream_and_charges_once(tmp_path):
         assert {e["name"] for e in evs[1:3]} == {"Lightning Bolt", "Counterspell"}
         assert all(e["offers"] == 1 for e in evs[1:3])
         result = evs[3]
+        plan_refs = {
+            ln["name"]: ln["shop_ref"] for ln in result["data"]["shopping_plan"][0]["lines"]
+        }
+        assert plan_refs == {"Lightning Bolt": "uid-bolt", "Counterspell": None}
         assert result["data"]["shop_status"] == [
             {"shop": "cernyrytir", "status": "success", "failed_cards": 0}
         ]
