@@ -80,6 +80,8 @@ MAX_COUNTER_SUBJECTS = 100_000
 # A bulk-search slot not released after this long (a stream that never started)
 # is treated as free, so a lost release cannot lock a subject out for good.
 RUN_SLOT_MAX_AGE_S = 900.0
+# List searches running at once in the whole process.
+MAX_RUNNING_BULK = 3
 
 
 class DailyCounter:
@@ -121,7 +123,8 @@ class DailyCounter:
 
 
 class RunningGuard:
-    """At most one running bulk search per subject (per process)."""
+    """At most one running bulk search per subject and ``MAX_RUNNING_BULK`` in
+    total (per process)."""
 
     def __init__(self, clock: Callable[[], float] = monotonic) -> None:
         self.clock = clock
@@ -129,14 +132,20 @@ class RunningGuard:
         self._serial = 0
 
     def acquire(self, subject: str) -> int | None:
-        """A slot token, or None while the subject's search is still running."""
+        """A slot token, or None while the subject's search is still running or
+        every slot is taken."""
         now = self.clock()
-        held = self._slots.get(subject)
-        if held is not None and now - held[0] < RUN_SLOT_MAX_AGE_S:
+        for key, (since, _) in list(self._slots.items()):
+            if now - since >= RUN_SLOT_MAX_AGE_S:
+                del self._slots[key]
+        if subject in self._slots or len(self._slots) >= MAX_RUNNING_BULK:
             return None
         self._serial += 1
         self._slots[subject] = (now, self._serial)
         return self._serial
+
+    def holds(self, subject: str) -> bool:
+        return subject in self._slots
 
     def release(self, subject: str, token: int) -> None:
         held = self._slots.get(subject)
@@ -322,11 +331,18 @@ class QuotaService:
         self._running.release(caller.subject, token)
 
     def running_response(self, reservation: Reservation | None = None) -> JSONResponse:
-        """429 while the subject's list search runs. The attempt counted by
-        ``reserve`` is given back: a client retrying per ``Retry-After`` must
-        not burn its daily attempts while waiting."""
+        """429 for a refused run slot: the subject's list search still runs, or
+        too many run in total. The attempt counted by ``reserve`` is given back:
+        a client retrying per ``Retry-After`` must not burn its daily attempts
+        while waiting."""
         if reservation is not None:
             self._attempts.unhit(reservation.caller.subject, reservation.caller.day)
+            if not self._running.holds(reservation.caller.subject):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "too many list searches are running"},
+                    headers={"Retry-After": "15"},
+                )
         return JSONResponse(
             status_code=429,
             content={"detail": "a list search is already running", "code": "optimize_running"},

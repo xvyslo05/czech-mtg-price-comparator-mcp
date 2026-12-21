@@ -4,7 +4,7 @@ How accounts, sessions, CSRF, passwords, e-mail verification, password reset, Go
 
 Source files: `src/cz_mtg_compare/web/sessions.py`, `web/auth_config.py`, `web/auth_schemas.py`, `web/middleware.py`, `web/passwords.py`, `web/email_verification.py`, `web/password_reset.py`, `web/mailer.py`, `web/oauth_google.py`, `web/oauth_config.py`, `web/account.py`, `web/rate_limit.py`, `web/client_ip.py`, `web/hardening.py`, `web/startup_guard.py`, `web/main.py`, the auth routes and glue in `web/app.py` (`create_app`), `db/models.py` (`Session`, `User`, token and identity tables).
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 Paths below are relative to `src/cz_mtg_compare/` unless they start with `tests/`, `docs/` or `scripts/`.
 
@@ -85,7 +85,7 @@ There is no "log out everywhere" endpoint and a plain login does not revoke the 
 
 1. Pass when the method is `GET`, `HEAD` or `OPTIONS` (`SAFE_METHODS`) or the path is in `CSRF_EXEMPT_PATHS`.
 2. Pass when the request has no session cookie at all (the configured session cookie name is absent from `request.cookies`). Threat model in the class docstring: with no session there is nothing to abuse, the forged request is exactly as unauthenticated as one the attacker could send from their own browser. So `POST /v1/auth/signup`, `login` and `feedback` need no token for a cookieless caller.
-3. Otherwise the `X-CSRF-Token` header and the CSRF cookie must both be present and equal (`hmac.compare_digest`). Failures are `403 {"detail": "csrf token missing"}` or `{"detail": "csrf token mismatch"}`.
+3. Otherwise the `X-CSRF-Token` header and the CSRF cookie must both be present and equal (`hmac.compare_digest` on the encoded bytes, so a non-ASCII value is a `403`). Failures are `403 {"detail": "csrf token missing"}` or `{"detail": "csrf token mismatch"}`.
 4. When a session row was loaded, the header must also equal `session.csrf_token` (`403 {"detail": "csrf token does not match session"}`). Deleting the session row therefore kills the token immediately, even in a browser that still holds the cookie pair. When the cookie names a session that does not exist (expired or unknown), step 4 is skipped and only the cookie/header equality applies; such a request is anonymous anyway.
 
 **Exempt paths** (`CSRF_EXEMPT_PATHS`, exact string match on `request.url.path`):
@@ -122,7 +122,7 @@ All in `web/app.py` `create_app`; schemas in `web/auth_schemas.py`.
 | `GET /v1/auth/whoami` | `200 {"authenticated": bool, "user_id": str or null}` | Never `401`; an anonymous session reads as unauthenticated. Bucket `meta`. |
 | `GET /v1/auth/me` | `200 AccountProfile` (`user_id`, `email`, `email_verified`, `has_password`, `google_linked`, `created_at`) | `401 {"detail": "authentication required"}`; `no-store`. Bucket `meta`. |
 | `POST /v1/auth/signup` | `201 AuthenticatedUser` + cookies | `409 email already registered`, `429 too many signups` (+`Retry-After`), `503 signup temporarily unavailable` (mail budget). Logs the user in. |
-| `POST /v1/auth/login` | `200 AuthenticatedUser` + cookies | `401 invalid email or password`. |
+| `POST /v1/auth/login` | `200 AuthenticatedUser` + cookies | `401 invalid email or password`; `429 Too many requests` + `Retry-After` from the per-e-mail throttle (section 8.6). |
 | `POST /v1/auth/logout` | `204`, cookies cleared | Never fails. |
 | `POST /v1/auth/verify/request` | `202 {"sent": bool}` | `401`. `{"sent": false}` only for an already verified user; throttled calls answer `{"sent": true}` like real ones. |
 | `POST /v1/auth/verify/confirm` | `200 AuthenticatedUser` | `400 invalid or expired token`. CSRF-exempt, needs no session, sets no cookies. |
@@ -269,7 +269,7 @@ All are `web/quota.py` `DailyCounter` instances (per process, reset on restart; 
 | Feedback per sender | `user:<id>` or the IP subject | 5 | `CZ_MTG_FEEDBACK_PER_SENDER_PER_DAY` | UTC | `429` (see `quota-and-plans.md`). |
 | Search attempts | quota subject | 20 anonymous, 300 accounts | `CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY`, `CZ_MTG_QUOTA_ATTEMPTS_PER_DAY` | quota day | `429 attempts_exceeded` (see `quota-and-plans.md`). |
 
-Other limits listed here for completeness: password reset 5 per account per rolling 24 h and verification mail caps (section 6), mail budget 500 per UTC day (6.3), `RunningGuard` one running bulk search per subject (`quota-and-plans.md`).
+Other limits listed here for completeness: password reset 5 per account per rolling 24 h and verification mail caps (section 6), mail budget 500 per UTC day (6.3), `RunningGuard` one running bulk search per subject and 3 in total (`quota-and-plans.md`).
 
 ### 8.4 Body size and validation errors
 
@@ -283,6 +283,10 @@ Other limits listed here for completeness: password reset 5 per account per roll
 ### 8.5 Housekeeping of abusable data
 
 `web/maintenance.py` `run_maintenance` (startup, then every `MAINTENANCE_INTERVAL_S` = 86400 s): deletes sessions past `expires_at`, used or expired verification and reset tokens older than `TOKEN_RETENTION_DAYS` = 7, and accounts that are still unverified `UNVERIFIED_ACCOUNT_RETENTION_DAYS` = 7 days after creation and have no `OAuthIdentity` (via `delete_user_account`). The full retention table is in `data-model.md`.
+
+### 8.6 Login throttle
+
+After `LOGIN_FAILURES_PER_ACCOUNT` (10) wrong passwords for one e-mail within `LOGIN_WINDOW_S` (900 s), from anywhere, each client address gets one attempt per window for that e-mail, so the owner is slowed and never locked out (`app.py` `login`, keyed by the lowercased e-mail and `quota.ip_subject`). The refusal is `429 {"detail": "Too many requests"}` with `Retry-After`, decided before any database read or password work. Unknown e-mails behave the same, and a successful login clears the count. Both windows are `rate_limit.UserWindowLimit` (`full`, `hit`, `forget`), per process and bounded to 10000 keys. It sits on top of the per-address `auth` bucket (8.1).
 
 ## 9. Account deletion
 
@@ -314,6 +318,8 @@ The same address can register again afterwards (`tests/test_web_account_security
 | Generic `400` for stray `ValueError` | `_value_error_handler` | Section 8.4. |
 | Generic `500` for an unhandled exception | `hardening.UnhandledErrorMiddleware` | `{"detail": "internal error"}`, only the exception type is logged, security headers present (section 1). |
 | Shop credential flag hidden | `app.py` `shop_capabilities` drops `credentials_configured` | Whether the operator configured shop accounts is not public. |
+| Cross-site refusal | `app.py` `_refuse_cross_site` | `403` on `/v1/cards/search`, `/v1/cards/compare` and the account export when `Sec-Fetch-Site` names another site. Not global: the OAuth callback is a cross-site navigation by design. |
+| No application access log | `web/main.py` `uvicorn.run(access_log=False)` | Query strings stay out of the journal; the proxy logs requests. |
 | Startup guard | `web/startup_guard.py` | Section 11. |
 | Secret hygiene | `CZ_MTG_DATABASE_ECHO=true` is refused in production because it logs session ids; `LoggingMailer` is refused in production because it logs tokens. | Failure logs use exception type names, not messages (`log.warning("... %s", type(exc).__name__)`). |
 
@@ -347,7 +353,20 @@ The pre-launch security review (round 3 of the exploratory QA) numbered its find
 | SEC-14 | `ValueError` text of pydantic and internals returned to callers | `_value_error_handler` (only `DecklistError` text is shown) | `tests/test_web_api.py` `test_value_error_becomes_400`; `tests/test_web_decklist_check.py` `test_decklist_error_text_is_shown_other_value_errors_are_generic`; `tests/test_web_beta_hardening.py` `test_card_cap_error_has_no_config_hint`, `test_shops_endpoint_hides_exception_text` |
 | SEC-15 | Public `/docs`, `Server` header, no limit on `/v1/quota` and `/v1/auth/me`, JWKS fetched on every login, unpinned dependencies | `create_app` docs switches; `main.py` `server_header=False`; `rate_limit.META_PATHS`; `oauth_google.JWKS_TTL_SECONDS`; `requirements.lock` | `tests/test_web_security_hardening.py` `test_docs_disabled_in_production_only`, `test_web_entry_point_hides_server_header`, `test_meta_bucket_limits_listed_paths_only`, `test_jwks_cached_for_an_hour_then_refetched` |
 
-SEC-15 also named two items the review left open as known trade-offs, still true in the code: there is no login lockout (only the per-IP `auth` bucket), and signup answers `409 email already registered`, which discloses whether an address has an account. The web-side part of SEC-5 and SEC-15 (static site files) is in the web repository.
+SEC-15 also named two items the review left open as known trade-offs, still true in the code: there is no login lockout (the per-IP `auth` bucket and the per-e-mail throttle of section 8.6 slow guessing without locking the owner out), and signup answers `409 email already registered`, which discloses whether an address has an account. The web-side part of SEC-5 and SEC-15 (static site files) is in the web repository.
+
+### Review 2026-12-21
+
+Controls of the web API added after this review, all guarded by `tests/test_web_security_review.py` unless noted:
+
+| Control | Code | Tests |
+|---|---|---|
+| Card search routes refuse requests another site started | `app.py` `_refuse_cross_site` | `test_card_route_refuses_other_sites_without_cost`, `test_card_route_serves_own_site_and_headerless_clients` |
+| Per-e-mail login throttle | section 8.6 | `test_login_failures_throttle_per_address_without_lockout`, `test_user_window_limit_full_and_forget` |
+| `edition` of `/v1/cards/search` is length capped | `app.py` `search_card` | `test_search_edition_is_length_capped` |
+| Running list searches capped per process | `quota.MAX_RUNNING_BULK`, `RunningGuard` | `test_list_searches_are_capped_in_total`, `test_own_running_search_is_reported_when_the_cap_is_reached`, `test_stale_run_slots_free_the_cap` |
+| Tokens compared as bytes | `middleware.py`, `app.py` `oauth_google_callback` | `test_non_ascii_csrf_header_is_403`, `test_non_ascii_oauth_state_is_a_failed_sign_in` |
+| No uvicorn access log | `web/main.py` | `tests/test_web_client_ip.py` `test_web_entry_point_passes_trusted_proxies` |
 
 ## 13. Environment variables of this area
 

@@ -4,7 +4,7 @@ How the three subscription tiers are defined, how a caller's tier is decided, ho
 
 Source files: `src/cz_mtg_compare/web/plans.py`, `web/quota.py`, `web/billing.py`, `web/billing_provider.py`, `web/stripe_client.py`, `web/feedback.py`, `scripts/stripe_setup.py`, quota and billing wiring in `web/app.py`, `db/models.py` (`SearchUsage`, `Subscription`, `BillingEvent`, `Feedback`).
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 Paths are relative to `src/cz_mtg_compare/` unless they start with `tests/`, `docs/` or `scripts/`.
 
@@ -117,6 +117,7 @@ Rules (`web/quota.py` `QuotaService`):
 ### 3.2 Bulk specifics
 
 - `RunningGuard` (`web/quota.py`): one running bulk search per subject, per process. `acquire` returns a slot token or `None` while another search of that subject holds one younger than `RUN_SLOT_MAX_AGE_S` = 900 s (a lost release cannot lock a subject out forever); `release` only frees the slot with the same token. A refused call answers `429 {"detail": "a list search is already running", "code": "optimize_running"}` with `Retry-After: 5`, and `running_response` gives the counted attempt back (`unhit`) so a client retrying per `Retry-After` does not burn its attempts.
+- The process also runs at most `MAX_RUNNING_BULK` = 3 list searches at once. `acquire` first drops slots older than `RUN_SLOT_MAX_AGE_S`, then refuses when the subject holds one or all are taken; `holds(subject)` tells the two apart. A caller refused by the total cap gets `429 {"detail": "too many list searches are running"}` with `Retry-After: 15` and no `code` (the web shows its generic rate-limit text), and the attempt is given back too.
 - `/v1/decklists/optimize/stream` (`app.py` `optimize_decklist_stream`) calls `reserve` and `charge` itself around the NDJSON generator: the charge happens after the result is computed inside `anyio.CancelScope(shield=True)`; if the client is gone the row is refunded and no `result` event is sent; a cancelled generator refunds in its `except BaseException` branch; the running slot is released in `finally` and, through `_SlotReleasingStreamingResponse`, also when the response ends before the generator ever started (client gone before the first byte). A denial at that point becomes an `error` event (with `code` and `quota` for a `402`).
 - `Caller.limit` and `QuotaStatus` carry no bulk-specific counter; `/v1/quota` builds the legacy `decklists` object from the unified counter (`limit`, `used`, `remaining`, and `max_cards`; zeros when the plan has no bulk).
 
@@ -131,6 +132,7 @@ Rules (`web/quota.py` `QuotaService`):
 | `402` | `{"detail": "bulk search too large for this plan", "code": "bulk_too_large", "max_cards": N, "quota": {...}}` | same |
 | `429` | `{"detail": "too many searches today", "code": "attempts_exceeded"}` + `Retry-After` | attempts cap |
 | `429` | `{"detail": "a list search is already running", "code": "optimize_running"}` + `Retry-After: 5` | running guard |
+| `429` | `{"detail": "too many list searches are running"}` + `Retry-After: 15` | running guard, total cap |
 | `503` | `{"detail": "search temporarily unavailable"}` | store unreachable |
 
 `quota` is `QuotaStatus` (`web/schemas.py`): `plan`, `authenticated`, `email_verified`, `limit`, `used`, `remaining`, `resets_at`, `shops` (`null` = all). `CompareQuota` adds `charged`. Examples are in `docs/web-search-contract.md`.

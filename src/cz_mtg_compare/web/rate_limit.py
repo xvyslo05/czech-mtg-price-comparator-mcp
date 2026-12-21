@@ -96,6 +96,19 @@ class UserWindowLimit:
         bucket.append(now)
         return 0
 
+    def full(self, key: str) -> bool:
+        """Whether the key's window is used up; counts nothing."""
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            return False
+        now = self.clock()
+        while bucket and bucket[0] <= now - self.window_s:
+            bucket.popleft()
+        return len(bucket) >= self.limit
+
+    def forget(self, key: str) -> None:
+        self._buckets.pop(key, None)
+
 
 class RateLimitMiddleware:
     """Limit by ASGI client address (IPv6 collapsed to its /64, like the quota),

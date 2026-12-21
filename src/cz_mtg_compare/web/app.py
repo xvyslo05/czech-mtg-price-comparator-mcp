@@ -152,6 +152,10 @@ CHECK_FALLBACK_BUDGET = 25
 CHECK_SUGGESTION_BUDGET = 20
 # A suggestion is pre-selectable only as a typo fix at least this similar.
 CHECK_CONFIDENT_RATIO = 0.85
+# Wrong passwords per account e-mail in this window before each client address
+# is held to one attempt per window for that e-mail.
+LOGIN_FAILURES_PER_ACCOUNT = 10
+LOGIN_WINDOW_S = 900
 
 
 def _is_confident_suggestion(typed: str, card: CardInfo) -> bool:
@@ -250,6 +254,8 @@ def create_app(
     mail_budget = MailBudget.from_env(now_fn)
     signup_counter = DailyCounter()
     export_limit = UserWindowLimit(EXPORTS_PER_HOUR, 3600)
+    login_failures = UserWindowLimit(LOGIN_FAILURES_PER_ACCOUNT, LOGIN_WINDOW_S)
+    login_retries = UserWindowLimit(1, LOGIN_WINDOW_S)
     signup_per_ip = positive_int_env("CZ_MTG_SIGNUP_PER_IP_PER_DAY", 5)
     public_base_url = urlsplit(google_settings.redirect_uri)._replace(path="").geturl().rstrip("/")
 
@@ -436,6 +442,13 @@ def create_app(
             for entry in svc.shop_account_capabilities()
         ]
 
+    def _refuse_cross_site(request: Request) -> JSONResponse | None:
+        """403 for a request another site started. No header (non-browser
+        client, older browser) passes."""
+        if request.headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none"):
+            return None
+        return JSONResponse(status_code=403, content={"detail": "cross-site request"})
+
     async def _resolve_for_quota(name: str) -> tuple[CardInfo | None, str]:
         """The resolved card (handed on to the service so it is resolved once)
         and the name the quota counts the card under: the Scryfall-confirmed
@@ -447,12 +460,14 @@ def create_app(
     async def search_card(
         request: Request,
         name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
-        edition: str | None = None,
+        edition: str | None = Query(default=None, max_length=MAX_NAME_LENGTH),
         in_stock_only: bool = True,
         include_non_playable: bool = False,
         shops: list[ShopId] | None = Query(default=None),
         exclude_shops: list[ShopId] | None = Query(default=None),
     ) -> list[Offer] | JSONResponse:
+        if (refused := _refuse_cross_site(request)) is not None:
+            return refused
         resolved: dict[str, CardInfo | None] = {}  # set when the quota resolved the name
 
         async def run(effective: list[ShopId] | None) -> list[Offer]:
@@ -493,7 +508,8 @@ def create_app(
         exclude_shops: list[ShopId] | None = Query(default=None),
     ) -> CompareResponse | JSONResponse:
         """Offers and diagnostics from this request, including failed shops."""
-
+        if (refused := _refuse_cross_site(request)) is not None:
+            return refused
         resolved: dict[str, CardInfo | None] = {}  # set when the quota resolved the name
 
         async def run(effective: list[ShopId] | None) -> SearchResult:
@@ -999,10 +1015,9 @@ def create_app(
             )
         # A lax cookie rides along on a top-level GET from another site; refuse
         # before the budget is counted. No header (non-browser client) is fine.
-        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-            return JSONResponse(
-                status_code=403, content={"detail": "cross-site request"}, headers=headers
-            )
+        if (refused := _refuse_cross_site(request)) is not None:
+            refused.headers.update(headers)
+            return refused
         retry = export_limit.hit(session.user_id)
         if retry:
             return JSONResponse(
@@ -1138,6 +1153,16 @@ def create_app(
         """
         email = payload.email.lower()
         factory = request.app.state.session_factory
+        # After too many wrong passwords for one e-mail (from anywhere), each client
+        # address gets one attempt per window for it, so the owner is never locked out.
+        if login_failures.full(email):
+            retry = login_retries.hit(f"{email}|{quota.ip_subject(request)}")
+            if retry:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests"},
+                    headers={"Retry-After": str(retry)},
+                )
 
         invalid_credentials = JSONResponse(
             status_code=401,
@@ -1149,10 +1174,12 @@ def create_app(
             user = result.scalar_one_or_none()
             if user is None or user.password_hash is None:
                 await _hash_work(verify_password, _DUMMY_PASSWORD_HASH, payload.password)
+                login_failures.hit(email)
                 return invalid_credentials
             if not await _hash_work(
                 verify_password, user.password_hash, payload.password
             ):
+                login_failures.hit(email)
                 return invalid_credentials
 
             # Upgrade the hash if argon2's defaults have moved on since
@@ -1165,6 +1192,7 @@ def create_app(
             await _drop_caller_session(request, db)
             session = await create_session(db, auth, user_id=user.id)
             await db.commit()
+            login_failures.forget(email)
 
             body = AuthenticatedUser(
                 user_id=user.id, email=user.email, email_verified=user.email_verified
@@ -1369,7 +1397,7 @@ def create_app(
         # Constant-time compare mirrors the CSRF middleware's pattern.
         import hmac as _hmac
 
-        if not _hmac.compare_digest(expected_state, state):
+        if not _hmac.compare_digest(expected_state.encode(), state.encode()):
             return generic_invalid
 
         try:
