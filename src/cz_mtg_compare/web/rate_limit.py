@@ -19,6 +19,7 @@ META_PATHS = frozenset({
     "/v1/auth/whoami",
     "/v1/account/searches",
     "/v1/config",
+    "/v1/fx",
     "/v1/shops",
     "/v1/shops/catalog",
     "/v1/shops/capabilities",

@@ -31,6 +31,7 @@ from .billing_provider import (
     WebhookEvent,
 )
 from .email_verification import public_base_url
+from .lang import parse_lang, site_prefix
 from .plans import PAID_PLANS, PLANS, Plan, plan_by_id
 from .stripe_client import StripeBillingProvider
 
@@ -436,7 +437,9 @@ def register_billing_routes(
             )
 
     @router.post("/v1/billing/checkout")
-    async def checkout(payload: CheckoutRequest, request: Request) -> JSONResponse:
+    async def checkout(
+        payload: CheckoutRequest, request: Request, lang: str | None = None
+    ) -> JSONResponse:
         if provider is None:
             return unconfigured()
         plan = next(p for p in PAID_PLANS if p.id == payload.plan)
@@ -453,7 +456,7 @@ def register_billing_routes(
                 )
             user_id, email = user.id, user.email
             customer_id = row.stripe_customer_id if row else None
-        base = public_base_url()
+        base = public_base_url() + site_prefix(parse_lang(lang))
         try:
             link = await provider.create_checkout(
                 user_id=user_id,
@@ -506,7 +509,7 @@ def register_billing_routes(
         return _json(200, await current_body(request, user_id), no_store=True)
 
     @router.post("/v1/billing/portal")
-    async def portal(request: Request) -> JSONResponse:
+    async def portal(request: Request, lang: str | None = None) -> JSONResponse:
         if provider is None:
             return unconfigured()
         async with request.app.state.session_factory() as db:
@@ -519,7 +522,8 @@ def register_billing_routes(
             return _json(409, {"detail": "no billing account", "code": "no_customer"})
         try:
             url = await provider.create_portal(
-                customer_id=customer_id, return_url=f"{public_base_url()}/account.html"
+                customer_id=customer_id,
+                return_url=f"{public_base_url()}{site_prefix(parse_lang(lang))}/account.html",
             )
         except BillingProviderError:
             return _json(502, _PROVIDER_ERROR)

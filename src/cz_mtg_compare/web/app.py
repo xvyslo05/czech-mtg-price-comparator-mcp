@@ -39,6 +39,7 @@ from ..db.config import DatabaseSettings
 from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import Feedback, OAuthIdentity, SearchUsage, Session, User
 from ..decklist import DecklistError, parse_decklist
+from ..fx import published_rate_to_czk
 from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
@@ -89,6 +90,7 @@ from .hardening import (
     UnhandledErrorMiddleware,
     validation_error_handler,
 )
+from .lang import Lang, parse_lang, site_prefix
 from .mailer import LoggingMailer, MailBudget, Mailer, mailer_from_env
 from .maintenance import maintenance_loop, run_maintenance
 from .middleware import CSRFMiddleware, SessionLoaderMiddleware
@@ -169,6 +171,9 @@ _DUMMY_PASSWORD_HASH = hash_password("cz-mtg-compare-dummy-password")
 # Each argon2 call allocates 64 MiB; bound how many run at once so a burst of
 # logins cannot spike memory or starve the default thread pool (the mailer).
 _PASSWORD_WORK = asyncio.Semaphore(2)
+
+# Marks an OAuth ``state`` whose flow started on the English site.
+_STATE_EN_SUFFIX = ".en"
 
 
 async def _hash_work(fn: Callable[..., Any], *args: Any) -> Any:
@@ -273,7 +278,7 @@ def create_app(
             return False
         return True
 
-    async def _reset_password_mail_quietly(email: str) -> None:
+    async def _reset_password_mail_quietly(email: str, lang: Lang) -> None:
         # Runs after the response, so known and unknown addresses cost the
         # caller the same; must never raise or log the URL or the address.
         try:
@@ -294,7 +299,7 @@ def create_app(
                 await db.commit()
                 to = user.email
             await mailer_instance.send_password_reset_email(
-                to=to, reset_url=build_reset_url(raw_token)
+                to=to, reset_url=build_reset_url(raw_token, lang), lang=lang
             )
         except Exception as exc:  # noqa: BLE001 — best-effort delivery
             log.warning("password reset mail failed: %s", type(exc).__name__)
@@ -408,6 +413,12 @@ def create_app(
                 "max_name_length": MAX_NAME_LENGTH,
             },
         }
+
+    @app.get("/v1/fx", tags=["meta"])
+    async def exchange_rates() -> dict[str, float | None]:
+        """CZK per 1 EUR for the website's currency switch; null when only the
+        built-in estimate is left (the site then stays in CZK)."""
+        return {"eur_czk": await published_rate_to_czk("EUR")}
 
     @app.get("/v1/shops/catalog", tags=["shops"])
     def list_shop_catalog():
@@ -1018,7 +1029,11 @@ def create_app(
         status_code=201,
         tags=["auth"],
     )
-    async def signup(payload: SignupRequest, request: Request) -> JSONResponse:
+    async def signup(
+        payload: SignupRequest,
+        request: Request,
+        lang: str | None = Query(default=None),
+    ) -> JSONResponse:
         """Create a new email/password account and log the user in.
 
         Email is stored lowercase to avoid duplicate accounts like
@@ -1089,6 +1104,7 @@ def create_app(
                         mailer_instance,
                         to=user.email,
                         raw_token=raw_token,
+                        lang=parse_lang(lang),
                     )
                 except Exception as exc:  # noqa: BLE001 — best-effort delivery
                     log.warning(
@@ -1163,7 +1179,9 @@ def create_app(
             return response
 
     @app.post("/v1/auth/verify/request", status_code=202, tags=["auth"])
-    async def verify_request(request: Request) -> JSONResponse:
+    async def verify_request(
+        request: Request, lang: str | None = Query(default=None)
+    ) -> JSONResponse:
         """Re-issue a verification token for the logged-in user and
         re-send the email. No-op (still 202) when the user is already
         verified — keeps the client side dumb."""
@@ -1205,6 +1223,7 @@ def create_app(
                     mailer_instance,
                     to=user.email,
                     raw_token=raw_token,
+                    lang=parse_lang(lang),
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("verification email delivery failed: %s", type(exc).__name__)
@@ -1237,7 +1256,9 @@ def create_app(
             return JSONResponse(content=body)
 
     @app.get("/v1/auth/oauth/google/start", tags=["auth"])
-    async def oauth_google_start(request: Request) -> Response:
+    async def oauth_google_start(
+        request: Request, lang: str | None = Query(default=None)
+    ) -> Response:
         """Begin a Google OAuth flow. Creates an anonymous session (or
         reuses the caller's) to hold the random ``state`` that protects
         the callback, then 302s to Google. CSRF doesn't gate GET, so the
@@ -1253,6 +1274,9 @@ def create_app(
         factory = request.app.state.session_factory
         existing = request.state.session
         state_token = secrets.token_urlsafe(32)
+        if parse_lang(lang) == "en":
+            # The state is the only thing that survives the trip to Google.
+            state_token += _STATE_EN_SUFFIX
 
         async with factory() as db:
             if existing is None:
@@ -1306,24 +1330,30 @@ def create_app(
                 content={"detail": "google oauth not configured"},
             )
 
+        cur_session = request.state.session
+        factory = request.app.state.session_factory
+        expected_state = cur_session.oauth_state if cur_session is not None else None
+        # Language of the site the flow started on; "." is not in the token's alphabet.
+        # Without a stored state (a repeated callback, no cookie) the query's suffix picks
+        # the language of the error page: only one of two fixed prefixes, nothing is trusted.
+        site = public_base_url + site_prefix(
+            "en" if (expected_state or state or "").endswith(_STATE_EN_SUFFIX) else "cs"
+        )
+
         def to_site(reason: str) -> RedirectResponse:
             # The browser lands on the website, never on a JSON body. The
             # reasons (cancelled, failed, link_refused) are a contract with the frontend,
             # see docs/dev/auth-and-security.md.
             return RedirectResponse(
-                url=f"{public_base_url}/auth.html?oauth_error={reason}", status_code=303
+                url=f"{site}/auth.html?oauth_error={reason}", status_code=303
             )
 
         generic_invalid = to_site("failed")
-
-        cur_session = request.state.session
-        factory = request.app.state.session_factory
 
         # Single-use: snapshot the expected state and clear the row
         # BEFORE looking at anything else. Every callback burns the slot, so
         # an attacker who can replay the callback URL or brute-force the
         # state value can't keep trying.
-        expected_state = cur_session.oauth_state if cur_session is not None else None
         if expected_state:
             async with factory() as db:
                 row = await db.get(type(cur_session), cur_session.id)
@@ -1446,19 +1476,23 @@ def create_app(
             session_id = new_session.raw_id
             csrf_token = new_session.csrf_token
 
-        response = RedirectResponse(url=f"{public_base_url}/", status_code=302)
+        response = RedirectResponse(url=f"{site}/", status_code=302)
         attach_cookies(response, auth, session_id=session_id, csrf_token=csrf_token)
         return response
 
     @app.post("/v1/auth/password/forgot", status_code=202, tags=["auth"])
     async def password_forgot(
-        payload: PasswordForgotRequest, request: Request
+        payload: PasswordForgotRequest,
+        request: Request,
+        lang: str | None = Query(default=None),
     ) -> JSONResponse:
         """Mail a reset link when the account exists. Always 202
         ``{"sent": true}``: the lookup, the token checks, the token itself and
         the mail all happen in a background task, so neither the work nor the
         response time reveals whether the email is registered."""
-        task = BackgroundTask(_reset_password_mail_quietly, payload.email.lower())
+        task = BackgroundTask(
+            _reset_password_mail_quietly, payload.email.lower(), parse_lang(lang)
+        )
         return JSONResponse(status_code=202, content={"sent": True}, background=task)
 
     @app.post("/v1/auth/password/reset", tags=["auth"])

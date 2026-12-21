@@ -219,6 +219,18 @@ true exactly when `CZ_MTG_BETA_FREE_PREMIUM` is on; the web shows an "open beta"
 bar from it), `auth`, `feedback`, `billing` and `search`
 (`free`, `quota_enabled`, `max_name_length`).
 
+## Exchange rate and language
+
+`GET /v1/fx` returns `{"eur_czk": <CZK per 1 EUR>}` from the Czech National Bank,
+or `null` when no real rate is known; a client then stays in CZK. Converted
+prices are for display only: ordering and the cheapest offer use `price_czk`.
+
+Endpoints that send a mail or send the browser back to the site take an optional
+`?lang=en` (sign-up, verification resend, forgotten password, checkout, portal,
+Google sign-in start). English links lead to `/en/...`; the mailed ones are
+`/en/auth.html?action=verify&token=...` and `/en/auth.html?action=reset&token=...`.
+The default is Czech with the links `/verify?token=...` and `/reset?token=...`.
+
 ## Saved lists
 
 A signed-in user with a verified e-mail can save card lists (the same text the

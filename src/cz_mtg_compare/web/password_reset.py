@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import PasswordResetToken, User
 from .email_verification import TOKEN_BYTES, _hash_token, public_base_url
+from .lang import Lang, site_prefix
 
 TOKEN_TTL_ENV = "CZ_MTG_PASSWORD_RESET_TTL_SECONDS"
 _DEFAULT_TTL_SECONDS = 60 * 60  # 1h
@@ -124,5 +125,7 @@ async def consume_reset_token(db: AsyncSession, raw_token: str) -> User | None:
     return user
 
 
-def build_reset_url(raw_token: str) -> str:
+def build_reset_url(raw_token: str, lang: Lang = "cs") -> str:
+    if lang == "en":
+        return f"{public_base_url()}{site_prefix(lang)}/auth.html?action=reset&token={raw_token}"
     return f"{public_base_url()}/reset?token={raw_token}"

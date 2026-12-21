@@ -39,7 +39,7 @@ class _RecordingMailer:
     def __init__(self) -> None:
         self.sent: list[dict[str, str]] = []
 
-    async def send_verification_email(self, *, to: str, verification_url: str) -> None:
+    async def send_verification_email(self, *, to: str, verification_url: str, lang: str = "cs") -> None:
         self.sent.append({"to": to, "verification_url": verification_url})
 
     @property

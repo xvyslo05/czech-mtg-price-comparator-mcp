@@ -228,6 +228,20 @@ async def rate_to_czk(
         return STATIC_DEFAULTS.get(str(currency).strip().upper(), 1.0)
 
 
+async def published_rate_to_czk(currency: str) -> float | None:
+    """A real rate for display: env → cached/live CNB, else None. Unlike
+    ``rate_to_czk`` it never answers with a static default. Never raises."""
+    try:
+        code = str(currency).strip().upper()
+        env_var = ENV_VARS.get(code)
+        if env_var and (rate := rate_from_env(env_var)) is not None:
+            return rate
+        return _valid_rate((await _cached_live_rates()).get(code))
+    except Exception as exc:  # noqa: BLE001 - public FX resolution never raises
+        log.warning("published FX rate unavailable: %r", exc)
+        return None
+
+
 def rate_to_czk_nolive(
     currency: str,
     *,

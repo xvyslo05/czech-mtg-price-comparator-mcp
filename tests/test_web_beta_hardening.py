@@ -128,10 +128,10 @@ async def test_overlong_decklist_is_422(path):
 
 async def test_mail_failure_is_logged_without_address_or_token(tmp_path, caplog):
     class Broken:
-        async def send_verification_email(self, *, to, verification_url):
+        async def send_verification_email(self, *, to, verification_url, lang="cs"):
             raise ConnectionError(f"cannot reach for {to} {verification_url}")
 
-        async def send_password_reset_email(self, *, to, reset_url):
+        async def send_password_reset_email(self, *, to, reset_url, lang="cs"):
             pass
 
     env = Env(tmp_path)

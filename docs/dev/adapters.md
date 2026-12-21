@@ -198,6 +198,7 @@ Foreign adapters call `fx.rate_to_czk(code)` inside `search()` and `fx.rate_to_c
 - An unknown currency resolves to 1.0. Every currency an adapter uses (EUR, GBP, PLN, RON, DKK) is in `fx.STATIC_DEFAULTS`, so adapters use the `fx` result directly (no per-adapter fallback constants).
 - Adapter constructors take a per-currency override (`eur_to_czk=`, `gbp_to_czk=`, `pln_to_czk=`, `ron_to_czk=`, `dkk_to_czk=`). When it is set, `search()` uses it without any live lookup; tests use this to get deterministic prices (`eur_to_czk=25.0`).
 - Cardmarket has its own precedence: constructor `eur_to_czk`, then `MKM_EUR_TO_CZK`, then the normal `fx` chain (`tests/test_cardmarket_adapter.py::test_cardmarket_rate_precedence_keeps_mkm_compatibility`).
+- `fx.published_rate_to_czk(code)` serves `GET /v1/fx`: same chain without the static default (then `None`).
 - Czech shops quote CZK and do not use `fx`.
 
 ### Scryfall lookups inside adapters

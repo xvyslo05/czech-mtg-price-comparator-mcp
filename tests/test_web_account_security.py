@@ -33,10 +33,10 @@ class _Mailer:
         self.resets: list[dict[str, str]] = []
         self.fail = False
 
-    async def send_verification_email(self, *, to: str, verification_url: str) -> None:
+    async def send_verification_email(self, *, to: str, verification_url: str, lang: str = "cs") -> None:
         self.verification.append({"to": to, "url": verification_url})
 
-    async def send_password_reset_email(self, *, to: str, reset_url: str) -> None:
+    async def send_password_reset_email(self, *, to: str, reset_url: str, lang: str = "cs") -> None:
         if self.fail:
             raise RuntimeError("smtp down https://secret/reset?token=LEAK")
         self.resets.append({"to": to, "url": reset_url})
