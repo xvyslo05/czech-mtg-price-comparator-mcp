@@ -14,7 +14,7 @@ Source files:
 - `src/cz_mtg_compare/web/hardening.py` (`BodySizeLimitMiddleware`, `UnhandledErrorMiddleware`, `SecurityHeadersMiddleware`, `validation_error_handler`)
 - `src/cz_mtg_compare/web/client_ip.py`, `web/main.py`, `web/sessions.py`, `web/plans.py`, `web/catalog.py`
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 ## Process model
 
@@ -43,6 +43,7 @@ Order consequences:
 - A body whose `Content-Length` declares an oversized size is refused before it can consume rate-limit budget (a chunked body is counted while the app reads it, after `RateLimitMiddleware` recorded the hit); a rate-limited request is refused before any session DB read; CSRF can read `request.state.session` because the loader is outside it.
 - The calls in `create_app` are in the order CSRF, SessionLoader, RateLimit, BodySizeLimit, UnhandledError, SecurityHeaders; the last added is the outermost, which makes the stack above (the comment above them says the same).
 - `UnhandledErrorMiddleware` exists because Starlette's own handler for a bare `Exception` (`ServerErrorMiddleware`) sits outside all user middleware, so its plain-text 500 would carry no security headers.
+- `web/main.py` starts uvicorn with `access_log=False`: the reverse proxy logs requests, and an application access line would put query strings into the journal.
 - `SessionLoaderMiddleware`, `CSRFMiddleware`, `BodySizeLimitMiddleware`, `UnhandledErrorMiddleware` and `SecurityHeadersMiddleware` are pure ASGI classes, not `BaseHTTPMiddleware`: the latter swallows `http.disconnect`, which `request.is_disconnected()` in the quota gate and the NDJSON stream need, and would buffer streams.
 - HSTS, Content-Security-Policy and `Permissions-Policy` are **not** set by the app; the reverse proxy sets them (Caddyfile in `docs/production.md`). uvicorn runs with `server_header=False`.
 
@@ -79,7 +80,7 @@ All limits must be positive integers; `RateLimitSettings.__post_init__` and `fro
 
 1. Skipped for methods in `SAFE_METHODS` (`GET`, `HEAD`, `OPTIONS`) and for the paths in `CSRF_EXEMPT_PATHS`: `/v1/auth/csrf`, `/v1/auth/verify/confirm`, `/v1/auth/password/reset`, `/v1/auth/oauth/google/callback`, `/v1/billing/webhook`. (Each has its own bearer-like proof: token in the body, OAuth `state`, Stripe signature.)
 2. Skipped when the request carries **no session cookie** (name from `AuthCookieSettings.session_cookie`): an unsessioned request has nothing to protect. Consequence: an anonymous client that never fetched `/v1/auth/csrf` can POST without a token, and a client that holds a session cookie must always send the header.
-3. Otherwise the header `X-CSRF-Token` and the CSRF cookie (`AuthCookieSettings.csrf_cookie`) must both be present (`403 {"detail": "csrf token missing"}`), equal (`403 {"detail": "csrf token mismatch"}`), and, when a session row was loaded, equal to `session.csrf_token` (`403 {"detail": "csrf token does not match session"}`). Comparisons use `hmac.compare_digest`.
+3. Otherwise the header `X-CSRF-Token` and the CSRF cookie (`AuthCookieSettings.csrf_cookie`) must both be present (`403 {"detail": "csrf token missing"}`), equal (`403 {"detail": "csrf token mismatch"}`), and, when a session row was loaded, equal to `session.csrf_token` (`403 {"detail": "csrf token does not match session"}`). Comparisons use `hmac.compare_digest` on the encoded bytes, so a non-ASCII token is an ordinary `403`.
 
 Cookies (set by `sessions.attach_cookies`, cleared by `clear_cookies`; flags from `web/auth_config.py` `AuthCookieSettings`): session cookie `HttpOnly`, CSRF cookie readable by JS; both `Path=/`, `Secure`/`SameSite`/`Domain` from env. `Max-Age` is the full session TTL for logged-in sessions, `anon_session_ttl` for anonymous ones. Default names are `__Host-cz_session` / `__Host-cz_csrf` when `secure` is true and no `CZ_MTG_COOKIE_DOMAIN` is set, else `cz_session` / `cz_csrf`. The session cookie value is a random token; the DB stores only its SHA-256 (`sessions.hash_session_id`).
 
@@ -149,7 +150,7 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 | GET | `/v1/auth/oauth/google/start` | any | n/a | auth | no |
 | GET | `/v1/auth/oauth/google/callback` | `state` in session | exempt | auth | no |
 
-Statuses every route can additionally return: `403` (CSRF, POST only), `413` (body too large), `422` (request validation), `429` (rate limit, plus the route-specific `429`s), `400` (see the `ValueError` handler below). They are not repeated per route.
+Statuses every route can additionally return: `403` (CSRF, POST only; `cross-site request` on the card search routes and the account export), `413` (body too large), `422` (request validation), `429` (rate limit, plus the route-specific `429`s), `400` (see the `ValueError` handler below). They are not repeated per route.
 
 ## Error format
 
@@ -169,12 +170,12 @@ Status code summary across the API:
 | `400` | Decklist parse/cap error (`DecklistError` text), `invalid request`, bad token (`invalid or expired token`, `invalid checkout session`, `invalid signature`), wrong current password (`invalid current password`) |
 | `401` | `authentication required`; `invalid email or password` on login |
 | `402` | Plan or quota denial; body has `code` (`plan_required`, `bulk_too_large`, `quota_exceeded`) and a `quota` object |
-| `403` | CSRF failure (`csrf token missing` / `mismatch` / `does not match session`), `email not verified` (`code: email_unverified`) on checkout |
+| `403` | CSRF failure (`csrf token missing` / `mismatch` / `does not match session`), `cross-site request` (`/v1/cards/search`, `/v1/cards/compare`, `/v1/auth/account/export`), `email not verified` (`code: email_unverified`) on checkout |
 | `404` | Unknown path |
 | `409` | `email already registered`, `password not set`, `subscription already active` (`already_subscribed`), `no billing account` (`no_customer`) |
 | `413` | `request too large` |
 | `422` | Request validation (shape above), including a card name or `q` over 120 characters on every card route |
-| `429` | Rate limit (`Too many requests`), `too many signups`, `too many searches today` (`attempts_exceeded`), `a list search is already running` (`optimize_running`), `too many feedback messages today`, `feedback temporarily unavailable`; all carry `Retry-After` except `feedback temporarily unavailable` |
+| `429` | Rate limit (`Too many requests`), `too many signups`, `too many searches today` (`attempts_exceeded`), `a list search is already running` (`optimize_running`), `too many list searches are running` (no `code`), the login throttle (`Too many requests`), `too many feedback messages today`, `feedback temporarily unavailable`; all carry `Retry-After` except `feedback temporarily unavailable` |
 | `500` | Webhook processing failure (`webhook processing failed`, Stripe retries); `internal error` for an unhandled exception |
 | `502` | Upstream failure with a generic body: `Autocomplete unavailable`, `Prints unavailable`, `Lookup unavailable`, `billing provider error`, `could not cancel subscription` (`/v1/decklists/check` never answers 502) |
 | `503` | `search temporarily unavailable` (quota store down), `billing not configured`, `google oauth not configured`, `signup temporarily unavailable` (mail budget spent) |
@@ -238,9 +239,11 @@ Shared query parameters of `/v1/cards/search` and `/v1/cards/compare`: `name` (r
 
 `models.MAX_NAME_LENGTH` (120) is the single source of the name limit: `/v1/cards/search`, `/compare`, `/lookup`, `/prints` (parameter `name`) and `/autocomplete` (parameter `q`) all use it, and anything longer is `422`.
 
+`/v1/cards/search` and `/v1/cards/compare` refuse a request that carries `Sec-Fetch-Site` other than `same-origin` or `none` with `403 {"detail": "cross-site request"}` (`app.py` `_refuse_cross_site`) before any lookup, quota use or shop request. A request without the header (non-browser client, older browser) passes.
+
 | Route | `name` | `edition` | Response |
 |-------|--------|-----------|----------|
-| `GET /v1/cards/search` | 1-120 chars (`Query(min_length=1, max_length=MAX_NAME_LENGTH)`) | no length limit in the route | `list[Offer]` |
+| `GET /v1/cards/search` | 1-120 chars (`Query(min_length=1, max_length=MAX_NAME_LENGTH)`) | max 120 | `list[Offer]` |
 | `GET /v1/cards/compare` | 1-120 chars | max 120 | `CompareResponse` |
 
 Both pass through `CardCompareService.compare_card` (`service.py`); `search` returns only `result.offers` and treats `shops=[]` as "all shops" (`shops or None`), `compare` distinguishes. The query string cannot express an empty list (`?shops=` is a `422`), so the explicit-empty case matters to library callers only.
@@ -255,7 +258,7 @@ Legacy flat list, sorted by price by the aggregator:
   "fetched_at": "2026-12-11T10:00:00Z"}]
 ```
 
-(`Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `422` (also for a name over 120 characters); `402`/`429`/`503` from the quota gate (below).
+(`Offer` in `models.py`; `condition` is `NM|EX|GD|LP|PL|HP|?`; `price_czk` is rounded to 2 decimals.) No `quota` field: the quota state is only visible through `/v1/quota`. Errors: `403 cross-site request`; `422` (also for a name or edition over 120 characters); `402`/`429`/`503` from the quota gate (below).
 
 ### `GET /v1/cards/compare`
 `CompareResponse` = `SearchResult` + `quota`:
@@ -303,6 +306,7 @@ Authoritative rules: [`../billing.md`](../billing.md). Code: `web/quota.py` `Quo
   `detail` per code: `plan_required` -> `plan required`, `quota_exceeded` -> `daily search limit reached`, `bulk_too_large` -> `bulk search too large for this plan` (body also has `max_cards`). Note: `_DETAILS["shop_locked"]` is `shop not available on this plan` but the `code` is rewritten to `plan_required`, so the body is `{"detail": "shop not available on this plan", "code": "plan_required", "quota": {...}}`.
 - **Attempts cap** (in-memory `DailyCounter`, per process): `reserve(..., attempt=True)` counts one attempt per subject and quota day, charged or not, before any shop is queried. Cap = `CZ_MTG_QUOTA_ATTEMPTS_PER_DAY` (default 300) for verified users, `CZ_MTG_QUOTA_ANON_ATTEMPTS_PER_DAY` (default 20) for IP subjects. Over it: `429 {"detail": "too many searches today", "code": "attempts_exceeded"}` with `Retry-After` until the quota day resets. A `402` denial is decided first and does not count an attempt. `/v1/decklists/check` never counts.
 - **One running bulk search per subject** (`RunningGuard`, per process): a second concurrent `optimize` or `optimize/stream` gets `429 {"detail": "a list search is already running", "code": "optimize_running"}` with `Retry-After: 5`; the attempt counted by `reserve` is given back (`DailyCounter.unhit`). A slot not released after `RUN_SLOT_MAX_AGE_S` (900 s) counts as free.
+- **Running list searches in total:** at most `MAX_RUNNING_BULK` (3) per process. A caller without a search of their own over that cap gets `429 {"detail": "too many list searches are running"}` with `Retry-After: 15` and no `code`; the attempt is given back.
 - **Quota disabled** (`CZ_MTG_QUOTA_ENABLED=false`): the card routes call the service directly (`quota: null`, no DB access); for bulk routes `QuotaService.deny_bulk` still applies: anonymous `401`, unverified `402 plan_required`, nothing is counted, no plan card cap, no attempts cap, no running guard. The production guard refuses this setting.
 - The name for a card quota key is resolved **before** the gate (`app.py` `_resolve_for_quota`, `svc.resolve_card`), so an over-limit caller still triggers one Scryfall lookup (cached, with a 5 s deadline and a 45 s failure back-off in the service); the resolved card is handed to the service so it is resolved once.
 
@@ -437,7 +441,7 @@ Schemas: `web/auth_schemas.py`. Constants: `PASSWORD_MIN_LENGTH` 8, `PASSWORD_MA
 | `GET /v1/auth/whoami` | - | `{"authenticated": bool, "user_id": str|null}` | - |
 | `GET /v1/auth/me` | - | `AccountProfile` (`no-store`): `user_id`, `email`, `email_verified`, `has_password`, `google_linked`, `created_at` | `401` (also with `no-store`) |
 | `POST /v1/auth/signup` | `{email, password}` | `201 AuthenticatedUser {user_id, email, email_verified}` + cookies; verification mail sent after commit | `409 email already registered`; `429 too many signups` (+`Retry-After` to UTC midnight); `503 signup temporarily unavailable` (mail budget spent); `422` |
-| `POST /v1/auth/login` | `{email, password(1..1024)}` | `200 AuthenticatedUser` + fresh cookies | `401 invalid email or password` (same for unknown e-mail, wrong password and a password-less (Google-only) account) |
+| `POST /v1/auth/login` | `{email, password(1..1024)}` | `200 AuthenticatedUser` + fresh cookies | `401 invalid email or password` (same for unknown e-mail, wrong password and a password-less (Google-only) account); `429 Too many requests` + `Retry-After` from the per-e-mail throttle: after 10 wrong passwords for one e-mail within 15 minutes, each client address gets one attempt per 15 minutes for that e-mail; a successful login clears the count |
 | `POST /v1/auth/logout` | - | `204`, cookies cleared | never fails on a missing session; bucket `auth` |
 | `POST /v1/auth/verify/request` | - | `202 {"sent": true}`; `202 {"sent": false}` when already verified | `401` |
 | `POST /v1/auth/verify/confirm` | `{token(1..512)}` | `200 AuthenticatedUser` | `400 invalid or expired token` (one message for unknown, used and expired tokens) |

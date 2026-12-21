@@ -58,6 +58,13 @@ shop's request including cache lookup. Error codes are stable public categories
 open and it was not contacted); public messages are generic and must not expose
 exception detail, credentials, tracebacks, or upstream URLs.
 
+## Cross-site requests
+
+`GET /v1/cards/compare` and `GET /v1/cards/search` answer `403 {"detail":
+"cross-site request"}` when `Sec-Fetch-Site` is present and is neither
+`same-origin` nor `none`. Such a request costs no quota and queries no shop.
+Clients that send no such header are served.
+
 ## Selection behavior
 
 - Omitted `shops` / `shops=None` selects every currently configured adapter.
@@ -377,6 +384,9 @@ enabled (`GET /v1/config` -> `search.quota_enabled: true`):
   the client disconnects, including a disconnect before the stream starts
   (a slot not freed is released by a 900 s timeout). Like the attempts denial it is a plain JSON response
   sent before any stream starts.
+- At most 3 bulk searches run at once in the process. A further one answers
+  `429 {"detail": "too many list searches are running"}` with `Retry-After: 15`
+  and no `code`; the attempt is not counted.
 - `POST /v1/decklists/optimize` (bulk search): `401` without login,
   `402 {"detail": "plan required", "code": "plan_required", "quota": {...}}`
   on plans with no bulk searches, `402 {"detail": "bulk search too large for

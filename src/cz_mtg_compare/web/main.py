@@ -49,6 +49,9 @@ def main() -> None:
         reload=args.reload,
         log_level=args.log_level,
         server_header=False,
+        # Caddy logs every request; this line would put query strings (searched
+        # names, OAuth code and state) into the journal.
+        access_log=False,
         # Only these peers may set the client address via X-Forwarded-For.
         proxy_headers=True,
         forwarded_allow_ips=os.environ.get("CZ_MTG_TRUSTED_PROXIES", "127.0.0.1"),
