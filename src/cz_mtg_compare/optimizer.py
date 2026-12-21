@@ -45,6 +45,11 @@ OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
 # a timeout is neutral there.
 SLOW_SHOP_TIMEOUTS = 2
 
+# Error codes of a per-card shop failure the optimizer tries once more after
+# the first pass, when the shop answered for other cards of the same list.
+# "timeout" is never retried: the shop is slow, not briefly cut off.
+RETRY_CODES = ("adapter_error", "unavailable")
+
 
 def _max_concurrent_cards() -> int:
     raw = os.environ.get(OPTIMIZE_CONCURRENCY_ENV)
@@ -505,9 +510,42 @@ class DecklistOptimizer:
             shop_filter = None
         deny_filter = list(exclude_shops) if exclude_shops is not None else None
         shop_order: list[ShopId] = []  # shops in order of first answer
-        shop_failures: dict[ShopId, list[str]] = {}  # failed cards, error codes
+        # Failed shops per card (key: lowercased entry name), shop -> error code.
+        # The retry pass overwrites or removes entries; shop_status reads the end state.
+        card_failures: dict[str, dict[ShopId, str]] = {}
+        answered_shops: set[ShopId] = set()  # returned success for at least one card
         shop_timeouts: dict[ShopId, int] = {}  # cards that hit the per-shop timeout
         slow_shops: list[ShopId] = []  # skipped for the rest of this run
+
+        async def _filter_offers(
+            entry: DecklistEntry,
+            card: ResolvedName | None,
+            offers: list[Offer],
+            more: asyncio.Future[Iterable[str]] | None,
+        ) -> list[Offer]:
+            """Keep the offers that carry this card's name and pass the filters
+            (used by the main pass and the retry pass alike)."""
+            if card is None:
+                # Unresolved (Scryfall unknown, non-game or down): keep only
+                # offers that plainly carry the typed name, never tokens.
+                if resolve_names is not None:
+                    offers = _filter_unresolved(offers, entry.name)
+            else:
+                targets = list(card.targets)
+                if more is not None:
+                    try:
+                        targets.extend(await more)
+                    except Exception as exc:  # noqa: BLE001 - extra names are best effort
+                        log.warning("extra card names unavailable: %s", type(exc).__name__)
+                offers = [o for o in offers if offer_matches(o.card_name, targets)]
+            # Gold-bordered / collector printings are not tournament legal.
+            offers = [o for o in offers if not is_tournament_illegal(o)]
+            if min_condition is not None:
+                limit = _CONDITION_RANK[min_condition]
+                offers = [
+                    o for o in offers if _CONDITION_RANK.get(o.condition, 99) <= limit
+                ]
+            return offers
 
         async def _search(entry: DecklistEntry) -> tuple[DecklistEntry, list[Offer]]:
             nonlocal done
@@ -529,14 +567,15 @@ class DecklistOptimizer:
                         extra_names=card.extra_names if card else (),
                         cache_only=skipped,
                     )
-                offers = result.offers
+                failures = card_failures.setdefault(entry.name.lower(), {})
                 for shop_result in result.shops:
-                    codes = shop_failures.setdefault(shop_result.shop, [])
                     if shop_result.shop not in shop_order:
                         shop_order.append(shop_result.shop)
+                    if shop_result.status == "success":
+                        answered_shops.add(shop_result.shop)
                     if shop_result.status == "error":
                         code = shop_result.error.code if shop_result.error else "error"
-                        codes.append(code)
+                        failures[shop_result.shop] = code
                         if code == "timeout":
                             count = shop_timeouts.get(shop_result.shop, 0) + 1
                             shop_timeouts[shop_result.shop] = count
@@ -547,29 +586,10 @@ class DecklistOptimizer:
                                     shop_result.shop,
                                     count,
                                 )
-                if card is None:
-                    # Unresolved (Scryfall unknown, non-game or down): keep only
-                    # offers that plainly carry the typed name, never tokens.
-                    if resolve_names is not None:
-                        offers = _filter_unresolved(offers, entry.name)
-                else:
-                    targets = list(card.targets)
-                    if more is not None:
-                        try:
-                            targets.extend(await more)
-                        except Exception as exc:  # noqa: BLE001 - extra names are best effort
-                            log.warning("extra card names unavailable: %s", type(exc).__name__)
-                    offers = [o for o in offers if offer_matches(o.card_name, targets)]
+                offers = await _filter_offers(entry, card, result.offers, more)
             finally:
                 if more is not None:
                     more.cancel()
-            # Gold-bordered / collector printings are not tournament legal.
-            offers = [o for o in offers if not is_tournament_illegal(o)]
-            if min_condition is not None:
-                limit = _CONDITION_RANK[min_condition]
-                offers = [
-                    o for o in offers if _CONDITION_RANK.get(o.condition, 99) <= limit
-                ]
             if on_progress is not None:
                 for name in (entry.name, *aliases.get(entry.name.lower(), ())):
                     done += 1
@@ -578,16 +598,73 @@ class DecklistOptimizer:
                         await outcome
             return entry, offers
 
-        # Explicit tasks: if one search (or the callback) fails, or we are
-        # cancelled, gather alone leaves the siblings running.
-        tasks = [asyncio.create_task(_search(e)) for e in unique_entries]
-        try:
-            results = await asyncio.gather(*tasks)
-        except BaseException:
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        async def _retry(entry: DecklistEntry, retry_shops: list[ShopId]) -> tuple[DecklistEntry, list[Offer]]:
+            """Search one card again at ``retry_shops`` only; no progress events."""
+            card = resolved.get(entry.name.lower())
+            more: asyncio.Future[Iterable[str]] | None = None
+            try:
+                async with sem:
+                    if card is not None and card.more_targets is not None:
+                        more = asyncio.ensure_future(card.more_targets())
+                    result = await self._aggregator.search_with_status(
+                        SearchQuery(
+                            name=card.search_name if card else entry.name,
+                            in_stock_only=in_stock_only,
+                            include_non_playable=include_non_playable,
+                        ),
+                        shops=retry_shops,
+                        exclude_shops=deny_filter,
+                        extra_names=card.extra_names if card else (),
+                        cache_only=list(slow_shops),
+                    )
+                failures = card_failures[entry.name.lower()]
+                for shop_result in result.shops:
+                    if shop_result.status == "error":
+                        failures[shop_result.shop] = shop_result.error.code if shop_result.error else "error"
+                    else:
+                        failures.pop(shop_result.shop, None)
+                offers = await _filter_offers(entry, card, result.offers, more)
+            finally:
+                if more is not None:
+                    more.cancel()
+            return entry, offers
+
+        async def _run_tasks(tasks: list[asyncio.Task]) -> list:
+            # Explicit tasks: if one search (or the callback) fails, or we are
+            # cancelled, gather alone leaves the siblings running.
+            try:
+                return await asyncio.gather(*tasks)
+            except BaseException:
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+
+        results = await _run_tasks([asyncio.create_task(_search(e)) for e in unique_entries])
+
+        # Retry pass: a shop that failed for a card but answered for others of
+        # this list was most likely cut off briefly (e.g. our own network), so
+        # ask it once more for exactly those cards.
+        retries: list[tuple[DecklistEntry, list[ShopId]]] = []
+        for entry, _ in results:
+            failed = card_failures.get(entry.name.lower(), {})
+            retry_shops = [
+                shop for shop in shop_order
+                if failed.get(shop) in RETRY_CODES
+                and shop in answered_shops
+                and shop not in slow_shops  # would only yield a cache-only "timeout" row
+            ]
+            if retry_shops:
+                retries.append((entry, retry_shops))
+        if retries:
+            log.info(
+                "optimizer: retrying %d cards at %d shops that failed for some cards but answered for others",
+                len(retries),
+                len({shop for _, shops_ in retries for shop in shops_}),
+            )
+            retried = await _run_tasks([asyncio.create_task(_retry(e, s)) for e, s in retries])
+            extra_offers = {e.name.lower(): offers for e, offers in retried}
+            results = [(e, offers + extra_offers.get(e.name.lower(), [])) for e, offers in results]
 
         slots_by_card = {e.name.lower(): _slots(offers, in_stock_only) for e, offers in results}
 
@@ -654,13 +731,14 @@ class DecklistOptimizer:
                 ShopRunStatus(
                     shop=shop,
                     status=(
-                        "unavailable" if "unavailable" in shop_failures[shop]
-                        else "error" if shop_failures[shop]
+                        "unavailable" if "unavailable" in codes
+                        else "error" if codes
                         else "success"
                     ),
-                    failed_cards=len(shop_failures[shop]),
+                    failed_cards=len(codes),
                 )
                 for shop in shop_order
+                for codes in [[f[shop] for f in card_failures.values() if shop in f]]
             ],
         )
 

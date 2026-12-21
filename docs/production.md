@@ -197,6 +197,62 @@ off by then, so re-run it as the admin:
 `git archive HEAD deploy | ssh <admin>@<server> 'mkdir -p ~/cardtutor && tar -x -C ~/cardtutor'`,
 then `ssh <admin>@<server> 'sudo bash ~/cardtutor/deploy/provision.sh --domain ... --admin-user <admin>'`.
 
+### Outbound DNS (check once per server)
+
+Every shop and Scryfall request opens its connection by host name, and the
+connect timeout of the shared HTTP client (`http_client.DEFAULT_TIMEOUT`,
+5 s) includes the name lookup. `provision.sh` does not touch DNS, so check how
+the server resolves names before launch:
+
+```sh
+ls -l /etc/resolv.conf                    # a symlink to /run/systemd/resolve/... or a plain file?
+systemctl is-enabled systemd-resolved     # "masked" on some provider images
+grep -v '^#' /etc/resolv.conf
+```
+
+Some VPS images mask `systemd-resolved` and ship a plain `/etc/resolv.conf`
+that lists the provider's resolvers. glibc then asks them in order, waits 5 s
+for each (`options timeout:`), and caches nothing: every new connection needs
+a fresh lookup, so one slow or dead resolver at the top of the list makes
+every shop fail at once with `ConnectTimeout` (see
+[Every shop fails at once](#every-shop-fails-at-once-connecttimeout-for-all-hosts)).
+Probe each resolver from the server a few times
+(`dig +time=2 +tries=1 @<resolver> api.scryfall.com`); drop the ones that do
+not answer every time.
+
+Recommended setup: `systemd-resolved` as a local cache that keeps answering
+from its cache when every upstream resolver fails (`StaleRetentionSec`,
+systemd 254 or newer; Ubuntu 24.04 ships 255):
+
+```sh
+sudo cp -a /etc/resolv.conf /etc/resolv.conf.provider.bak
+sudo mkdir -p /etc/systemd/resolved.conf.d
+sudo tee /etc/systemd/resolved.conf.d/cardtutor.conf >/dev/null <<'EOF'
+[Resolve]
+# The provider's resolvers, most reliable first; public resolvers last, if you want them.
+DNS=<resolver-1> <resolver-2> <resolver-3>
+# Keep answering from the cache for up to a day when every upstream resolver fails.
+StaleRetentionSec=1d
+EOF
+sudo systemctl unmask systemd-resolved
+sudo systemctl enable --now systemd-resolved
+resolvectl status                          # "Global" lists the DNS= servers
+resolvectl query api.scryfall.com          # answers through the new resolver
+sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+getent ahosts api.scryfall.com             # glibc now asks 127.0.0.53
+sudo systemctl restart cardtutor           # outside a running list search
+curl -fsS http://127.0.0.1:8080/v1/health
+```
+
+`FallbackDNS=` is used only when no `DNS=` server is known at all, so a public
+resolver meant as a last resort belongs at the end of `DNS=`. With ifupdown,
+the `dns-nameservers` lines in `/etc/network/interfaces` only matter when the
+`resolvconf` package is installed; without it they are inert and can stay.
+
+Rollback: `sudo rm /etc/resolv.conf && sudo cp -a /etc/resolv.conf.provider.bak /etc/resolv.conf`,
+`sudo systemctl disable --now systemd-resolved && sudo systemctl mask systemd-resolved`,
+`sudo systemctl restart cardtutor`.
+
 ## Environment file
 
 All configuration is in `/etc/cardtutor/cardtutor.env` (root:cardtutor 0640),
@@ -665,6 +721,40 @@ breaker opens after 3 consecutive failures and skips the shop for 15 minutes
    reach you (it is in the `User-Agent`); contact the shop. Respect a refusal.
 5. If many shops block at once, the provider's anti-abuse may be reacting to the
    fan-out: contact the provider's support.
+
+### Every shop fails at once (`ConnectTimeout` for all hosts)
+
+Symptoms: within a few seconds the log shows `adapter <id> failed:
+ConnectTimeout` (or `ConnectError`) for every shop and `scryfall ... failed:
+ConnectTimeout`, while inbound traffic (SSH, the site itself) works. That is
+the server's own outbound network or DNS, not the shops.
+
+What the backend does on its own (details in `docs/dev/architecture.md`,
+"Circuit breaker", and `docs/dev/decklist-and-optimizer.md`): in a search over
+two or more shops, transport failures are not counted against a shop when no
+shop of that search answered, so the breakers do not open for 15 minutes; a
+list search asks once more, for each card a shop failed on, when that shop
+answered for another card of the same list; the result's `shop_status` names
+the shops that still did not answer.
+
+Limit: the HTTP client keeps idle connections open for a few seconds, so
+during a DNS-only outage the shops with an open connection may keep
+answering while the others fail to connect. Those failures then count, and
+the breakers of the affected shops can stay open for the cooldown (15
+minutes, or until `sudo systemctl restart cardtutor`). A local DNS cache that
+serves stale answers (see [Outbound DNS](#outbound-dns-check-once-per-server))
+prevents exactly this case.
+
+1. DNS first: `time getent ahosts api.scryfall.com`; with `systemd-resolved`
+   also `resolvectl status` and `resolvectl statistics`; probe each resolver
+   with `dig +time=2 +tries=1 @<resolver> api.scryfall.com`. A resolver that
+   does not answer within a second or two is the usual cause; see
+   [Outbound DNS](#outbound-dns-check-once-per-server).
+2. Then routing, per address family: `ping -c3 <gateway>`,
+   `curl -4 -sS -o /dev/null -w '%{http_code}\n' https://api.scryfall.com/`
+   and the same with `-6`.
+3. If it persists, contact the provider. Nothing in the application needs a
+   restart once the network is back.
 
 ### SMTP failing (nobody receives verification or reset mails)
 
