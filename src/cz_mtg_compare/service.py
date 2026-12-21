@@ -70,6 +70,9 @@ def is_plausible_suggestion(typed: str, found: str) -> bool:
 
 AUTOCOMPLETE_CANDIDATES = 20  # Scryfall returns at most this many completions
 BULK_SHORTHAND_BUDGET = 40  # Scryfall requests per bulk search for legend shorthand guesses
+# Scryfall lookups one list has queued at once, so a few lists together stay
+# within scryfall.QUEUE_WAIT_MAX_S and leave room for single searches.
+LIST_LOOKUP_CONCURRENCY = 8
 SUGGESTION_RESOLVE_TRIES = 3  # candidates resolved to a game card per typed name
 
 
@@ -134,7 +137,10 @@ def shop_listed_name(card: CardInfo) -> str:
 
 def _is_confirmed_name(query_name: str, card: CardInfo | None) -> bool:
     """Whether the name sent to the shops is one Scryfall confirmed for ``card``."""
-    return card is not None and query_name.casefold() in {card.name.casefold(), shop_listed_name(card).casefold()}
+    return card is not None and _fold_accents(query_name) in {
+        _fold_accents(card.name),
+        _fold_accents(shop_listed_name(card)),
+    }
 
 
 class CardCompareService:
@@ -440,9 +446,12 @@ class CardCompareService:
             calls -= 1
             return calls >= 0
 
+        slots = asyncio.Semaphore(LIST_LOOKUP_CONCURRENCY)
+
         async def one(name: str) -> tuple[str, CardInfo | None]:
             try:
-                return name, await self.suggest_game_card(name, spend, shorthand_only=True)
+                async with slots:
+                    return name, await self.suggest_game_card(name, spend, shorthand_only=True)
             except SuggestionUnavailable:
                 return name, None
 
@@ -480,8 +489,11 @@ class CardCompareService:
         cards: dict[str, CardInfo] = {}
         resolved: dict[str, ResolvedName] = {}
 
+        slots = asyncio.Semaphore(LIST_LOOKUP_CONCURRENCY)
+
         async def exact_into_cards(name: str) -> None:
-            card = await self._exact_game_card(name)
+            async with slots:
+                card = await self._exact_game_card(name)
             if card is not None:
                 cards[name.lower()] = card
 

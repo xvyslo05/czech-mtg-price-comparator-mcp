@@ -505,6 +505,26 @@ class QuotaService:
 
     # --- check, search, charge -----------------------------------------
 
+    def _attempts_cap(self, caller: Caller) -> int:
+        if caller.user_id is not None:
+            return self.settings.attempts_per_day
+        return self.settings.anon_attempts_per_day
+
+    async def may_lookup(self, request: Request) -> bool:
+        """Whether a single-card search may spend a Scryfall lookup on its name:
+        the subject has a unit and an attempt left today. Otherwise only a free
+        repeat can pass ``reserve``, and that needs nothing but the cached card.
+        False when the store is unreachable (``reserve`` answers the 503)."""
+        try:
+            caller = await self.resolve(request)
+            async with self._factory(request)() as db:
+                used = await self._used(db, caller)
+        except (QuotaUnavailable, SQLAlchemyError):
+            return False
+        return used < caller.limit("card") and self._attempts.used(
+            caller.subject, caller.day
+        ) < self._attempts_cap(caller)
+
     async def reserve(
         self,
         request: Request,
@@ -556,14 +576,8 @@ class QuotaService:
             return self._denied(caller, kind, used, "shop_locked")
         if not exists and used >= limit:
             return self._denied(caller, kind, used, "quota_exceeded")
-        if attempt:
-            cap = (
-                self.settings.attempts_per_day
-                if caller.user_id is not None
-                else self.settings.anon_attempts_per_day
-            )
-            if not self._attempts.hit(caller.subject, caller.day, cap):
-                return self._attempts_exceeded(caller)
+        if attempt and not self._attempts.hit(caller.subject, caller.day, self._attempts_cap(caller)):
+            return self._attempts_exceeded(caller)
         return Reservation(caller, kind, key, limit, used, exists, effective)
 
     async def charge(

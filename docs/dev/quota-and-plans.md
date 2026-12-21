@@ -97,6 +97,8 @@ Rules (`web/quota.py` `QuotaService`):
 
 ### 3.1 The three steps
 
+Before them the card routes resolve the typed name (`app.py` `_resolve_for_quota`), because the quota key is the resolved card. `QuotaService.may_lookup(request)` decides whether that may cost a Scryfall request: only when the subject has a unit and an attempt left today. Otherwise the name is resolved from the cache alone (`resolve_card(..., cached_only=True)`), which is enough to recognise a free repeat; everything else is then refused by `reserve`. It counts nothing.
+
 `reserve(request, kind, key, shops, empty_means_all, cards, attempt)` returns a `Reservation` or a denial `JSONResponse`. Checks in this order:
 
 1. `resolve` the caller (DB read; `SQLAlchemyError` becomes `QuotaUnavailable`, answered `503 {"detail": "search temporarily unavailable"}`: searches fail closed).

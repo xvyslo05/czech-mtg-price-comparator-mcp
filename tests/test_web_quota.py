@@ -94,7 +94,7 @@ async def test_uncharged_outcomes(tmp_path, case):
 
 async def test_service_exception_is_not_charged(tmp_path):
     class Boom:
-        async def resolve_card(self, name):
+        async def resolve_card(self, name, *, cached_only=False):
             return None
 
         async def compare_card(self, *a, **k):
@@ -252,7 +252,7 @@ async def test_integrity_error_means_free_repeat(tmp_path):
     holder = {}
 
     class Racing:
-        async def resolve_card(self, name):
+        async def resolve_card(self, name, *, cached_only=False):
             return None
 
         async def compare_card(self, name, **kw):
@@ -278,7 +278,7 @@ async def test_parallel_overshoot_is_rolled_back_and_rejected(tmp_path):
     holder = {}
 
     class Racing:
-        async def resolve_card(self, name):
+        async def resolve_card(self, name, *, cached_only=False):
             return None
 
         async def compare_card(self, name, **kw):

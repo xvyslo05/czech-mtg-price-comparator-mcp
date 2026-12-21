@@ -4,6 +4,7 @@ and byte-wise token comparison."""
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,7 +19,7 @@ from cz_mtg_compare.web.quota import (
 from cz_mtg_compare.web.rate_limit import UserWindowLimit
 
 from ._factories import StubAdapter, make_offer
-from ._web_env import PASSWORD, Env
+from ._web_env import PASSWORD, Env, _Mailer
 from .test_web_oauth_google import SITE_ERROR, _build_app, _RecordingGoogleOAuthClient
 
 SEARCH = "/v1/cards/search"
@@ -101,6 +102,37 @@ async def test_login_failures_throttle_per_address_without_lockout(tmp_path, reg
         assert r.status_code == 200
         # A correct password clears the count.
         assert (await _login(first, EMAIL, "wrongpassword")).status_code == 401
+
+
+async def test_correct_login_gives_the_attempt_back(tmp_path):
+    async with Env(tmp_path) as env:
+        await env.user(EMAIL, ip="198.51.100.9")
+        for _ in range(2):  # the second round is within the owner's 15 minutes
+            other = await _login_client(env, "198.51.100.1")
+            for _ in range(10):
+                assert (await _login(other, EMAIL, "wrongpassword")).status_code == 401
+            owner = await _login_client(env, "198.51.100.2")
+            assert (await _login(owner, EMAIL, PASSWORD)).status_code == 200
+
+
+async def test_password_reset_clears_the_login_throttle(tmp_path, monkeypatch):
+    mails: list[str] = []
+
+    async def collect(self, *, to, reset_url, lang="cs"):
+        mails.append(reset_url)
+
+    monkeypatch.setattr(_Mailer, "send_password_reset_email", collect)
+    async with Env(tmp_path) as env:
+        await env.user(EMAIL, ip="198.51.100.9")
+        owner = await _login_client(env, "198.51.100.1")
+        for _ in range(11):
+            assert (await _login(owner, EMAIL, "wrongpassword")).status_code == 401
+        assert (await _login(owner, EMAIL, PASSWORD)).status_code == 429
+        await owner.post("/v1/auth/password/forgot", json={"email": EMAIL})
+        token = re.search(r"token=([^&#]+)", mails[0]).group(1)
+        r = await owner.post("/v1/auth/password/reset", json={"token": token, "password": "newlongpassword"})
+        assert r.status_code == 200
+        assert (await _login(owner, EMAIL, "newlongpassword")).status_code == 200
 
 
 def test_user_window_limit_full_and_forget():

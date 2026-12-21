@@ -286,7 +286,7 @@ Other limits listed here for completeness: password reset 5 per account per roll
 
 ### 8.6 Login throttle
 
-After `LOGIN_FAILURES_PER_ACCOUNT` (10) wrong passwords for one e-mail within `LOGIN_WINDOW_S` (900 s), from anywhere, each client address gets one attempt per window for that e-mail, so the owner is slowed and never locked out (`app.py` `login`, keyed by the lowercased e-mail and `quota.ip_subject`). The refusal is `429 {"detail": "Too many requests"}` with `Retry-After`, decided before any database read or password work. Unknown e-mails behave the same, and a successful login clears the count. Both windows are `rate_limit.UserWindowLimit` (`full`, `hit`, `forget`), per process and bounded to 10000 keys. It sits on top of the per-address `auth` bucket (8.1).
+After `LOGIN_FAILURES_PER_ACCOUNT` (10) wrong passwords for one e-mail within `LOGIN_WINDOW_S` (900 s), from anywhere, each client address gets one attempt per window for that e-mail, so the owner is slowed and never locked out (`app.py` `login`, keyed by the lowercased e-mail and `quota.ip_subject`). The refusal is `429 {"detail": "Too many requests"}` with `Retry-After`, decided before any database read or password work. Unknown e-mails behave the same, and a successful login (for that address also its used attempt) or a password reset clears the count. Both windows are `rate_limit.UserWindowLimit` (`full`, `hit`, `forget`), per process and bounded to 10000 keys. It sits on top of the per-address `auth` bucket (8.1).
 
 ## 9. Account deletion
 

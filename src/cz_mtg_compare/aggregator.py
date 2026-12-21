@@ -36,6 +36,9 @@ CACHE_TTL_S = 600.0  # 10 min
 # A result the adapter's soft deadline cut short is cached only briefly.
 PARTIAL_CACHE_TTL_S = 60.0
 CACHE_MAX_ENTRIES = 5000
+# How long a failed trial with an unconfirmed card name keeps an open breaker
+# closed to others: the failure may be the query's doing, so not the full cooldown.
+UNCONFIRMED_TRIAL_COOLDOWN_S = 60.0
 # Offers held by the result cache over all entries (bounds its memory).
 CACHE_MAX_OFFERS = 100_000
 
@@ -266,6 +269,8 @@ class Aggregator:
 
         ``count_faults=False`` (the name is not a confirmed card name) keeps
         failures of this search from counting toward a breaker; successes count.
+        As the trial of an open breaker such a failure only keeps it open for
+        ``UNCONFIRMED_TRIAL_COOLDOWN_S``.
         """
         started = perf_counter()
         target_ids = set(shops) if shops is not None else None
@@ -515,7 +520,8 @@ class Aggregator:
             outcome = "fault"
         else:
             outcome = "neutral"
-        if outcome == "fault" and not count_faults:
+        unconfirmed_fault = outcome == "fault" and not count_faults
+        if unconfirmed_fault:
             outcome = "neutral"  # not a confirmed card name: the failure may be the query's doing
         if (
             outcome == "fault"
@@ -542,6 +548,10 @@ class Aggregator:
                 outcome = "neutral"
         if fetched or is_trial:
             self._record(adapter.shop_id, outcome, is_trial)
+        breaker = self._breakers[adapter.shop_id]
+        if is_trial and unconfirmed_fault and breaker.opened_at is not None:
+            # Without this every following request would be a trial of a dead shop.
+            breaker.opened_at = self._time() - self._cooldown_s + min(self._cooldown_s, UNCONFIRMED_TRIAL_COOLDOWN_S)
         return merged
 
     async def _search_one_with_status(

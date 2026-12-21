@@ -12,6 +12,7 @@ from cz_mtg_compare import scryfall
 from cz_mtg_compare import service as service_mod
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.decklist import parse_decklist
+from cz_mtg_compare.http_client import pause_host
 from cz_mtg_compare.models import SearchQuery
 from cz_mtg_compare.optimizer import DecklistOptimizer, ResolvedName
 from cz_mtg_compare.scryfall import CardInfo, ScryfallBusy, ScryfallClient
@@ -217,16 +218,47 @@ async def test_uncounted_success_resets_and_closes():
     assert breaker.failures == 0 and breaker.opened_at is None
 
 
-async def test_uncounted_failed_trial_is_released_without_a_new_cooldown():
+async def test_uncounted_failed_trial_keeps_the_breaker_open_only_briefly():
     now = [0.0]
     adapter = _failing()
-    agg = Aggregator([adapter], failure_threshold=1, cooldown_s=10, time_func=lambda: now[0])
+    agg = Aggregator([adapter], failure_threshold=1, cooldown_s=1000, time_func=lambda: now[0])
     await agg.search_with_status(SearchQuery(name="a"))
-    now[0] = 11.0
-    await agg.search_with_status(SearchQuery(name="b"), count_faults=False)
+    now[0] = 1001.0
+    results = await asyncio.gather(
+        *(agg.search_with_status(SearchQuery(name=f"b{i}"), count_faults=False) for i in range(5))
+    )
+    codes = sorted(r.shops[0].error.code for r in results)
+    assert codes == ["adapter_error"] + ["unavailable"] * 4  # one trial, nobody queues behind a dead shop
+    assert adapter.call_count == 2
+    now[0] += 61.0
     result = await agg.search_with_status(SearchQuery(name="c"))
-    assert result.shops[0].error.code == "adapter_error"  # the next request was the trial
+    assert result.shops[0].error.code == "adapter_error"  # the next trial, long before 1000 s
     assert adapter.call_count == 3
+
+
+async def test_paused_scryfall_fails_at_once_without_backoff(tmp_path):
+    pause_host("api.scryfall.com", 30)
+    service = _service(ScryfallClient(cache_dir=tmp_path))
+    with respx.mock(assert_all_called=False) as mock:
+        started = time.monotonic()
+        assert await service.resolve_card("Sol Ring") is None
+        assert time.monotonic() - started < 1
+        assert not mock.calls
+    assert not service.scryfall_backing_off()
+
+
+async def test_two_lists_with_many_unknown_names_fit_the_queue(tmp_path, caplog):
+    service = _service(ScryfallClient(cache_dir=tmp_path))
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(f"{scryfall.API_BASE}/cards/collection").respond(200, json={"data": []})
+        named = mock.get(f"{scryfall.API_BASE}/cards/named").respond(404, json={})
+        mock.get(f"{scryfall.API_BASE}/cards/autocomplete").respond(200, json={"data": []})
+        await asyncio.gather(
+            *(service._resolve_decklist_names([f"{p} miss {i}" for i in range(25)]) for p in "ab")
+        )
+        assert named.call_count == 50
+    assert "ScryfallBusy" not in caplog.text
+    assert not service.scryfall_backing_off()
 
 
 @pytest.mark.parametrize(
@@ -235,7 +267,7 @@ async def test_uncounted_failed_trial_is_released_without_a_new_cooldown():
         ("Sol Ring", None, False),
         ("sol ring", fake_card("Sol Ring"), True),
         ("Sol  Ring", fake_card("Sol Ring"), True),
-        ("Lim-Dul's Vault", fake_card("Lim-Dûl's Vault"), False),
+        ("Lim-Dul's Vault", fake_card("Lim-Dûl's Vault"), True),
         ("Delver of Secrets", CardInfo(name="Delver of Secrets // Insectile Aberration", layout="transform"), True),
     ],
 )
