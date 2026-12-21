@@ -5,7 +5,7 @@
 # release is always the one shipped with that release.
 #
 #   1. move the uploaded tree to /opt/cardtutor/releases/<release-id>/
-#   2. create its own .venv and install requirements.lock + the project
+#   2. create its own .venv and install requirements.lock (hashes checked) + the project
 #   3. pre-migration backup of the database (restic, or a local copy when
 #      /etc/cardtutor/backup.env does not exist yet); a failed backup aborts
 #   4. refresh the systemd units when they changed
@@ -102,8 +102,10 @@ say "creating venv and installing dependencies (this takes a minute)"
 python3 -m venv "$dest/.venv"
 (
   cd "$dest"
-  .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir -r requirements.lock
-  .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir --no-deps '.[web]'
+  # Only wheels whose hashes are in the lock; the project is then built with the
+  # backend from the lock (no build isolation) and nothing is fetched for it.
+  .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary :all: -r requirements.lock
+  .venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --no-build-isolation --no-index '.[web]'
 )
 [ -x "$dest/.venv/bin/cz-mtg-compare-web" ] || die "cz-mtg-compare-web missing from the new venv"
 [ -x "$dest/.venv/bin/alembic" ] || die "alembic missing from the new venv"
@@ -235,3 +237,14 @@ while IFS= read -r d; do
   rm -rf -- "$full"
 done < <(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r)
 say "done: $release_id is live"
+
+# --- drift warnings (never fatal) -------------------------------------------
+# provision.sh sets these up; a deploy only says when the server no longer has them.
+grep -q '^Status: active' < <(ufw status 2>/dev/null) ||
+  say "WARNING: the firewall is not active; re-run deploy/provision.sh"
+systemctl is-enabled --quiet ufw 2>/dev/null ||
+  say "WARNING: the ufw unit is not enabled, so the firewall would not load after a reboot; re-run deploy/provision.sh"
+for timer in apt-daily.timer apt-daily-upgrade.timer; do
+  systemctl is-enabled --quiet "$timer" 2>/dev/null ||
+    say "WARNING: $timer is not enabled, so security updates are not automatic; re-run deploy/provision.sh"
+done

@@ -105,7 +105,7 @@ copy="$STAGING/app-$ts.db"
 rm -f "$copy"
 # Read the live database as the service user: opening a WAL database may create
 # its -wal/-shm files, and root-owned ones would lock the service out. The copy
-# is written next to the database (writable by that user) and then moved into
+# is written next to the database (writable by that user) and then copied into
 # the root-only staging directory. setpriv, not runuser: no PAM inside the
 # sandboxed backup unit.
 tmp_copy="$(dirname "$DB")/.backup-$ts.db"
@@ -116,8 +116,21 @@ if ! setpriv --reuid=cardtutor --regid=cardtutor --init-groups -- \
   echo "backup.sh: sqlite3 .backup failed" >&2
   exit 1
 fi
-mv -- "$tmp_copy" "$copy"
-chown root:root "$copy"
+# $tmp_copy sits in a directory the service user can write, so it is never
+# followed, moved, chowned or chmodded: cp -P opens it without following a link
+# and creates $copy itself, as root, in the root-only staging directory. -R makes
+# cp recreate a special file instead of reading it (reading a FIFO would block);
+# the check below then rejects it. The timeout bounds the run if the file is
+# swapped while cp opens it.
+copied=1
+( umask 077; timeout 300 cp -RP -- "$tmp_copy" "$copy" ) || copied=0
+rm -f -- "$tmp_copy" || true
+if [ "$copied" -eq 0 ] || [ -L "$copy" ] || [ ! -f "$copy" ]; then
+  # -r: nothing but plain files may stay in staging, where the pruning uses rm -f.
+  rm -rf -- "$copy"
+  echo "backup.sh: could not copy the temporary copy as a regular file" >&2
+  exit 1
+fi
 chmod 0600 "$copy"
 # ".backup" keeps the WAL flag in the copy's header, so every later open would
 # create -wal/-shm files next to it. Make the copy one self-contained file; the

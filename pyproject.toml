@@ -83,6 +83,8 @@ dev = [
     "authlib>=1.3",
     "joserfc>=1.0",
     "tzdata>=2024.1",
+    "hatchling>=1.21",  # the build backend, pinned through requirements.lock so installs need no build isolation
+    "editables>=0.5",  # hatchling imports it for the editable install in CI
 ]
 
 [project.scripts]

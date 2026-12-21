@@ -1,0 +1,12 @@
+# Actions are pinned to a commit (with the version in a comment); Dependabot
+# proposes the updates. requirements.lock is not a manifest it reads.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"

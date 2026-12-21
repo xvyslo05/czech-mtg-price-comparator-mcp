@@ -165,6 +165,9 @@ rm -f "$ssh_tmp"
 
 # --- firewall -----------------------------------------------------------------
 step "ufw: deny incoming; allow the SSH port(s), 80/tcp, 443/tcp, 443/udp"
+# The rules are loaded at boot by ufw.service; some images ship it disabled or masked.
+systemctl unmask ufw >/dev/null 2>&1 || true
+systemctl enable ufw
 ufw default deny incoming
 ufw default allow outgoing
 # Allow the port(s) sshd really uses (not just 22), so ufw cannot lock us out.
@@ -177,6 +180,8 @@ ufw allow 80/tcp
 ufw allow 443/tcp
 ufw allow 443/udp
 ufw --force enable
+grep -q '^Status: active' < <(ufw status) || die "ufw is not active after enabling it"
+systemctl is-enabled --quiet ufw || die "the ufw unit is not enabled: the firewall would not load after a reboot"
 ufw status verbose
 
 # --- unattended upgrades ------------------------------------------------------
@@ -191,6 +196,14 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "04:30";
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 CONF
+# The settings above do nothing unless the apt timers run.
+systemctl unmask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+systemctl enable unattended-upgrades.service
+# One call each: is-enabled with several units succeeds when any one of them is enabled.
+for timer in apt-daily.timer apt-daily-upgrade.timer; do
+  systemctl is-enabled --quiet "$timer" || die "$timer is not enabled: no automatic security updates"
+done
 
 # --- journald -----------------------------------------------------------------
 step "journald: 500M and 14 days"
@@ -218,6 +231,21 @@ systemctl daemon-reload
 
 # --- Caddy --------------------------------------------------------------------
 step "Caddyfile for $domain"
+# /run/caddy holds the admin socket (see the Caddyfile); only the caddy user may enter it.
+dropin="/etc/systemd/system/caddy.service.d/10-cardtutor.conf"
+dropin_tmp="$(mktemp)"
+cat >"$dropin_tmp" <<'CONF'
+# Managed by deploy/provision.sh
+[Service]
+RuntimeDirectory=caddy
+RuntimeDirectoryMode=0750
+CONF
+if ! cmp -s "$dropin_tmp" "$dropin" 2>/dev/null; then
+  install -d -m 0755 /etc/systemd/system/caddy.service.d
+  install -o root -g root -m 0644 "$dropin_tmp" "$dropin"
+  systemctl daemon-reload
+fi
+rm -f "$dropin_tmp"
 [ -e /etc/caddy/Caddyfile.dist ] || { [ ! -e /etc/caddy/Caddyfile ] || cp -- /etc/caddy/Caddyfile /etc/caddy/Caddyfile.dist; }
 caddy_tmp="$(mktemp)"
 sed "s|{\$CARDTUTOR_DOMAIN}|$domain|g" "$deploy_dir/caddy/Caddyfile" >"$caddy_tmp"
@@ -227,10 +255,23 @@ if grep -qF "{\$CARDTUTOR_DOMAIN}" "$caddy_tmp"; then die "domain substitution f
 chmod 0644 "$caddy_tmp"
 caddy validate --config "$caddy_tmp" --adapter caddyfile
 chown caddy:caddy /var/log/caddy/cardtutor.access.log
+# Keep the previous file for a rollback; a re-run with no change must not overwrite it.
+if [ -e /etc/caddy/Caddyfile ] && ! cmp -s "$caddy_tmp" /etc/caddy/Caddyfile; then
+  cp -p -- /etc/caddy/Caddyfile /etc/caddy/Caddyfile.prev
+fi
 install -o root -g caddy -m 0640 "$caddy_tmp" /etc/caddy/Caddyfile
 rm -f "$caddy_tmp"
 systemctl enable caddy >/dev/null 2>&1
-if systemctl is-active --quiet caddy; then systemctl reload caddy; else systemctl start caddy; fi
+# Reload talks to the running Caddy over the admin socket the new file names.
+# Before the first start with the socket (or when Caddy is stopped) only a
+# restart creates /run/caddy and the socket.
+if systemctl is-active --quiet caddy && [ -S /run/caddy/admin.sock ]; then
+  systemctl reload caddy
+else
+  # A failed start is reported by the check below, with the way back.
+  systemctl restart caddy || true
+fi
+systemctl is-active --quiet caddy || die "Caddy did not come up; roll back: cp /etc/caddy/Caddyfile.prev /etc/caddy/Caddyfile && systemctl restart caddy"
 
 # --- environment files --------------------------------------------------------
 step "environment files"
@@ -251,6 +292,11 @@ fi
 install -o root -g root -m 0600 "$deploy_dir/backup.env.example" /etc/cardtutor/backup.env.example
 
 pending="$(grep -E '^[A-Z0-9_]+=CHANGE_ME[[:space:]]*$' "$env_file" | cut -d= -f1 || true)"
+
+reboot_note=""
+if [ -e /var/run/reboot-required ]; then
+  reboot_note="A REBOOT IS PENDING: the kernel in use is outdated until then."
+fi
 
 # --- summary ------------------------------------------------------------------
 cat <<MSG
@@ -274,4 +320,6 @@ Next steps:
         scripts/deploy.sh $admin@<server>             (web repository)
   Unattended upgrades reboot the server at 04:30 (server time) when a security
   update needs it; the services come back on their own (enabled systemd units).
+${reboot_note:+
+$reboot_note}
 MSG

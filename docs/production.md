@@ -83,6 +83,9 @@ The systemd unit says the same in a comment.
 | `/var/www/cardtutor/current` | symlink | active web release, Caddy `root` |
 | `/var/log/caddy/` | caddy | access log |
 | `/etc/caddy/Caddyfile` | root:caddy 0640 | generated from `deploy/caddy/Caddyfile` with your domain |
+| `/etc/caddy/Caddyfile.prev` | root:caddy 0640 | the Caddyfile that `provision.sh` last replaced, for a rollback |
+| `/etc/systemd/system/caddy.service.d/10-cardtutor.conf` | root 0644 | drop-in: `RuntimeDirectory=caddy`, mode 0750 |
+| `/run/caddy/admin.sock` | caddy, inside a 0750 directory | Caddy admin API (no TCP port) |
 
 `<release-id>` is `YYYYMMDDHHMMSS-<short git sha>` (UTC).
 
@@ -103,7 +106,8 @@ Before you touch the server:
 3. **A Resend account** and a verified sending domain. Add the DNS records
    Resend shows for the domain: SPF (`TXT`), DKIM (`TXT`/`CNAME` as shown) and
    a DMARC record (`TXT` on `_dmarc.cardtutor.example`, start with
-   `v=DMARC1; p=none; rua=mailto:<mailbox you read>` and tighten later). Create
+   `v=DMARC1; p=none; rua=mailto:<mailbox you read>`). After two weeks of
+   clean reports move to `p=quarantine`, then to `p=reject`. Create
    an API key with sending access; it is the SMTP password. Without
    working e-mail nobody can verify an account.
 4. **An SSH key pair** on your machine (`ssh-keygen -t ed25519`). The
@@ -150,17 +154,25 @@ re-run safely. It:
 - hardens SSH (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
   `PermitRootLogin no`) through `/etc/ssh/sshd_config.d/10-cardtutor.conf`,
   validated with `sshd -t` before the reload;
-- configures ufw (deny incoming; allow SSH, 80/tcp, 443/tcp, 443/udp);
+- configures ufw (deny incoming; allow SSH, 80/tcp, 443/tcp, 443/udp),
+  unmasks and enables `ufw.service` so the rules load after a reboot, and stops
+  if the firewall is not active and enabled afterwards;
 - enables unattended security upgrades with an automatic reboot at 04:30 when
-  one is required;
+  one is required, enables the `apt-daily` and `apt-daily-upgrade` timers that
+  run them, and stops if either timer is not enabled;
 - limits journald to 500 MB and 14 days;
-- installs the systemd units and the Caddyfile (domain filled in, validated,
-  reloaded);
+- installs the systemd units, a Caddy drop-in for `/run/caddy` and the
+  Caddyfile (domain filled in, validated, previous file kept as
+  `Caddyfile.prev`, then reloaded; restarted instead when the admin socket does
+  not exist yet);
 - creates `/etc/cardtutor/cardtutor.env` from the template **only if it does
   not exist** (never overwrites), fills in the domain and a generated
   `CZ_MTG_QUOTA_HASH_SECRET`, and lists what is still to fill in;
 - leaves `/etc/cardtutor/backup.env.example` next to it (the real
   `backup.env` is yours to create).
+
+It ends with a note when a reboot is pending (`/var/run/reboot-required`): the
+kernel in use is outdated until then.
 
 Steps:
 
@@ -192,7 +204,9 @@ because it does not evaluate those lists; ufw allows the port(s) sshd really
 listens on, not just 22.
 
 Re-running it later (for example to change the domain or to pick up a changed
-Caddyfile) is safe; it never touches an existing `cardtutor.env`. Root login is
+Caddyfile) is safe; it never touches an existing `cardtutor.env`. The first run
+that moves the Caddy admin API to the unix socket restarts Caddy once (a second
+or two); later runs reload it. Root login is
 off by then, so re-run it as the admin:
 `git archive HEAD deploy | ssh <admin>@<server> 'mkdir -p ~/cardtutor && tar -x -C ~/cardtutor'`,
 then `ssh <admin>@<server> 'sudo bash ~/cardtutor/deploy/provision.sh --domain ... --admin-user <admin>'`.
@@ -331,8 +345,11 @@ never the submitted values.
 The database is the only state worth keeping (caches rebuild themselves). The
 design: every hour a systemd timer runs `deploy/bin/backup.sh` as root:
 
-1. `sqlite3 app.db ".backup '<staging>/app-<ts>.db'"`: a consistent online copy
-   (the database runs in WAL mode; never copy `app.db` alone with `cp`),
+1. `sqlite3 app.db ".backup ..."` as the service user: a consistent online copy
+   next to the database (WAL mode; never copy `app.db` alone with `cp`). Root
+   then copies it into the staging directory as `app-<ts>.db` without following
+   links and removes the temporary file; anything but a regular file fails the
+   run,
 2. `PRAGMA integrity_check` on the copy (anything but `ok` aborts and fails the
    run),
 3. `restic backup` of the copy to the repository in `/etc/cardtutor/backup.env`,
@@ -346,6 +363,11 @@ design: every hour a systemd timer runs `deploy/bin/backup.sh` as root:
 The timer is `Persistent=true` with a randomized delay, so a missed run happens
 after a reboot. The recovery point is therefore at most about one hour of data
 (plus the dead-man grace time before you notice a stopped backup).
+
+A failing `cardtutor-backup.service` (`systemctl --failed`) means there is **no
+off-server copy** of the database. Until `backup.env` exists and the repository
+is initialised the hourly run fails like this: see
+[Setting it up](#setting-it-up-once-before-launch).
 
 ### Setting it up (once, before launch)
 
@@ -401,8 +423,10 @@ directory on the server, and runs the `remote-install.sh` of that commit with
 `sudo`. On the server that script:
 
 1. unpacks into `/opt/cardtutor/releases/<release-id>/`, creates a `.venv`
-   with `python3 -m venv`, runs `pip install -r requirements.lock` and
-   `pip install --no-deps '.[web]'`;
+   with `python3 -m venv`, installs `requirements.lock` with
+   `--require-hashes --only-binary :all:` and then the project with
+   `--no-deps --no-build-isolation --no-index` (commands in
+   [Running notes](#running-notes));
 2. makes a pre-migration backup (restic if configured, otherwise a local
    copy; none on the very first deploy because no database exists yet);
 3. installs changed systemd units, switches `/opt/cardtutor/current` atomically
@@ -411,7 +435,9 @@ directory on the server, and runs the `remote-install.sh` of that commit with
 4. checks `curl http://127.0.0.1:8080/v1/health` with retries; on failure it
    switches back to the previous release, restarts, prints the journal tail
    and exits non-zero;
-5. keeps the last 5 releases and deletes older ones.
+5. keeps the last 5 releases and deletes older ones;
+6. prints a `WARNING` (the deploy still succeeds) when ufw is not active or not
+   enabled, or an apt timer is not enabled.
 
 Web, from your machine, in a clean checkout of the web repository (the web
 repository is private; the server never needs access to it):
@@ -588,7 +614,9 @@ The server does not alert you by itself; set up these three things before launch
 2. **Backup dead-man ping**: set `BACKUP_HEALTHCHECK_URL` in
    `/etc/cardtutor/backup.env` (period 1 hour, grace 2 hours). It alerts when
    backups fail (`/fail` ping) or silently stop (no ping at all, for example the
-   timer is dead or the server is down).
+   timer is dead or the server is down). A failing `cardtutor-backup.service`
+   (`systemctl --failed`) means there is no off-server copy, see
+   [Setting it up](#setting-it-up-once-before-launch).
 3. **Disk space**: the database, caches, journal, logs, releases and backup
    staging share 15 GB. Check monthly (and after an incident):
 
@@ -625,6 +653,14 @@ Product numbers (signups, searches, top cards) come from the database, see
   backup timer are enabled systemd units and come back on their own; the
   database survives a clean or unclean stop (WAL). The in-memory state starts
   empty after a reboot, which is harmless.
+- **Check monthly** that the updates and the firewall are really on:
+
+  ```bash
+  systemctl is-enabled ufw apt-daily.timer apt-daily-upgrade.timer   # three times "enabled"
+  sudo ufw status verbose                                            # "Status: active"
+  ls /var/log/unattended-upgrades/                                   # recent log files
+  uname -r                                                           # older than the installed kernel: reboot
+  ```
 - **Caddy** comes from its own apt repository, which is not part of the security
   pocket, so it is **not** upgraded automatically. Run `sudo apt update && sudo
   apt upgrade` monthly (it restarts nothing unexpected; Caddy reloads), and
@@ -632,9 +668,10 @@ Product numbers (signups, searches, top cards) come from the database, see
 - **Certificates** renew by themselves (Caddy, Let's Encrypt, about 30 days
   before expiry). Nothing to do as long as ports 80 and 443 stay reachable and
   the DNS record stays correct. The external uptime check catches a failure.
-- **Python dependencies** are pinned in `requirements.lock` and change only
-  through a deploy. Regenerate the lock (see its header) when `pyproject.toml`
-  dependencies change and after security advisories for a pinned package.
+- **Python dependencies** are pinned with their hashes in `requirements.lock`
+  and change only through a deploy. Regenerate the lock
+  ([Running notes](#running-notes)) when `pyproject.toml` dependencies change and
+  after security advisories for a pinned package.
 - **Ubuntu 24.04** is supported until 2029 (standard security maintenance);
   plan the next LTS before then.
 - After a manual reboot or a kernel update check: `systemctl is-active
@@ -659,7 +696,9 @@ a few days at most; if you need a hard guarantee, truncate by hand now and then
 Caddy restart) or add a logrotate rule of your own.
 
 The access log never contains the one-time token of e-mail links (`token` query
-parameter is deleted) nor the `Referer` header. Application data has its own
+parameter is deleted), the `code` and `state` parameters of the Google sign-in
+callback, nor the `Referer` header. The backend writes no per-request lines to
+the journal. Application data has its own
 retention, enforced by the app's maintenance pass (below). Backups keep hourly
 copies for 48 hours, daily for 30 days and weekly for 12 weeks, so deleted
 accounts survive in old backups for up to 12 weeks; mention that if you promise
@@ -679,6 +718,19 @@ deletion times.
 
 Rotating anything in `cardtutor.env` needs `sudo systemctl restart cardtutor`.
 
+### Leftover copies
+
+Copies of secrets and data outlive the reason they were made: editor backups of
+the env files, `app.db.pre-restore-*` next to the database, old upload
+directories of `deploy/`. Find them with
+
+```bash
+sudo find /etc/cardtutor /var/lib/cardtutor /root /home -maxdepth 3 \( -name '*.bak' -o -name '*~' -o -name 'app.db.pre-restore-*' -o -name '*.env.*' \)
+```
+
+delete them (the `*.env.example` templates the search also lists are not
+copies), and rotate any secret that was in one.
+
 ## Incident playbooks
 
 First look, in every incident: `systemctl status cardtutor caddy`, `journalctl
@@ -696,8 +748,10 @@ First look, in every incident: `systemctl status cardtutor caddy`, `journalctl
      `cardtutor` (`ls -l /var/lib/cardtutor`);
    - the start limit was hit (5 failures in 5 minutes): after fixing the cause
      `sudo systemctl reset-failed cardtutor && sudo systemctl start cardtutor`;
-   - out of memory (`journalctl -k | grep -i oom`): the box has 2 GB; restart
-     and look at what ran concurrently.
+   - out of memory (`journalctl -k | grep -i oom`): the unit has a ceiling
+     (`MemoryMax=1400M`, no swap); above it the kernel stops this unit only and
+     systemd starts it again with empty in-memory state. Look at what ran
+     concurrently, see "Memory" in [Running notes](#running-notes).
 3. If it follows a deploy: roll back (code), see above.
 4. If the database is corrupt (`sudo -u cardtutor sqlite3 -readonly /var/lib/cardtutor/app.db 'pragma integrity_check'`
    is not `ok`): restore with `restore.sh --apply`.
@@ -840,14 +894,34 @@ implements all of these. If you ever use another proxy, it must too.
 - `Cache-Control: no-cache` for every static response (`/` and the rewritten `/verify`, `/reset` included); `encode zstd gzip` for the
   static files and for `/v1/*` except the stream; unknown paths return `404.html`
   with status 404.
-- Do not log the `token` query parameter of the e-mail links nor the `Referer`
-  header (the access log filter deletes both).
+- Do not log the `token` query parameter of the e-mail links, the `code` and
+  `state` parameters of the Google sign-in callback, nor the `Referer` header
+  (the access log filter deletes them).
+- Do not expose the proxy's admin interface on a TCP port: Caddy's listens on
+  the unix socket `/run/caddy/admin.sock`.
 - Copy the built `dist/`, not `src/` (unrendered page templates, style sources);
   `scripts/deploy.sh` in the web repository does this.
 
 Caddy replaces any client-sent `X-Forwarded-For` for untrusted peers, which is
 what the rate limiter relies on. Keep `CZ_MTG_TRUSTED_PROXIES=127.0.0.1` (the
 default) with this setup, and run uvicorn bound to `127.0.0.1` only.
+
+### Caddy admin socket
+
+The admin API can replace the whole configuration, so only the `caddy` user (and
+root) can reach it. Check after provisioning or a Caddy upgrade:
+
+```bash
+sudo ls -ld /run/caddy                        # drwxr-x--- caddy caddy
+curl -s -m 2 http://127.0.0.1:2019/config/    # must fail: nothing listens there
+sudo systemctl reload caddy                   # must succeed
+```
+
+Rollback, when Caddy does not come up or cannot be reloaded:
+
+```bash
+sudo cp /etc/caddy/Caddyfile.prev /etc/caddy/Caddyfile && sudo systemctl restart caddy
+```
 
 ## Running notes
 
@@ -856,10 +930,25 @@ default) with this setup, and run uvicorn bound to `127.0.0.1` only.
 - `alembic upgrade head` runs before every start (`ExecStartPre`). Start
   production on a fresh database (not a copy of a development one).
 - Install order for a release, as `remote-install.sh` does it:
-  `pip install -r requirements.lock`, then `pip install --no-deps '.[web]'`.
-  `requirements.lock` is a `pip freeze` of the development venv; regenerate it
-  (see its header) whenever `pyproject.toml` dependencies change. It includes
-  development packages (pytest and others), which only costs disk.
+
+  ```bash
+  pip install --require-hashes --only-binary :all: -r requirements.lock
+  pip install --no-deps --no-build-isolation --no-index '.[web]'
+  ```
+
+  Every file pip installs must match a hash in the lock, and the build backend
+  (hatchling) comes from the lock as well.
+- `requirements.lock` is written by `uv` from `pyproject.toml` (extras `web` and
+  `dev`, all platforms); never edit it by hand. Regenerate it from the repository
+  root whenever the dependencies change:
+
+  ```bash
+  uv pip compile pyproject.toml --extra web --extra dev --universal --python-version 3.12 --only-binary :all: --generate-hashes -o requirements.lock
+  ```
+
+  Versions already in the file are kept. To bump one package add
+  `--upgrade-package <name>` and read the diff. The lock includes development
+  packages (pytest and others), which only costs disk.
 - The SQLite file runs in WAL mode: back it up with `sqlite3 app.db ".backup ..."`
   (the backup script does) or copy the `-wal` file together with it.
 - A maintenance pass runs at startup and every 24 hours: search history older
@@ -867,9 +956,11 @@ default) with this setup, and run uvicorn bound to `127.0.0.1` only.
   older than 7 days, and accounts that never verified their e-mail and have no
   Google sign-in (older than 7 days) are deleted. The daily pass (not the one at startup) also prunes
   old Scryfall cache files.
-- Memory: one process on a 2 GB machine. If a bulk search load makes it
-  swap or get killed, lower `CZ_MTG_OPTIMIZE_CONCURRENCY` and
-  `CZ_MTG_MAX_UNIQUE_CARDS`.
+- Memory: one process on a 2 GB machine, capped by the unit (`MemoryMax=1400M`,
+  `MemorySwapMax=0`). Before changing the cap read
+  `systemctl show cardtutor -p MemoryPeak`; a cap set too low turns into
+  restarts. If a bulk search load gets the service killed, lower
+  `CZ_MTG_OPTIMIZE_CONCURRENCY` and `CZ_MTG_MAX_UNIQUE_CARDS`.
 
 ### Product statistics
 
@@ -898,6 +989,9 @@ Server and deploy:
       loads with a valid certificate; `http://` redirects to `https://`.
 - [ ] Provisioned; you can log in as `<admin>`; root and password logins are
       refused (`ssh root@... ` fails); `sudo ufw status` shows only SSH, 80, 443/tcp, 443/udp.
+- [ ] `ufw`, `apt-daily.timer` and `apt-daily-upgrade.timer` are enabled
+      ([OS maintenance](#os-maintenance)); the [Caddy admin socket](#caddy-admin-socket)
+      checks pass.
 - [ ] Checked on the first login: architecture x86_64, outbound SMTP port open,
       the provider's firewall and anti-abuse understood, emergency console works.
 - [ ] `cardtutor.env` has no `CHANGE_ME`; `CZ_MTG_PUBLIC_BASE_URL` is the https
@@ -910,6 +1004,8 @@ Server and deploy:
 - [ ] The stream works through Caddy: a list search shows progress while it runs.
 - [ ] Sign up with a real address: the verification mail arrives (not in spam;
       SPF/DKIM/DMARC pass), the link verifies the account, password reset works.
+- [ ] Reminder set to tighten DMARC to `p=quarantine` after two weeks of clean
+      reports, then `p=reject`.
 - [ ] Operator details in `src/site-config.js` real (`npm run check:launch` passed
       in the web deploy), legal pages reviewed by you.
 
