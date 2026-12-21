@@ -42,6 +42,11 @@ RestartSec=5
 # Allow in-flight searches and the NDJSON stream to finish on stop/restart.
 TimeoutStopSec=30
 LimitNOFILE=8192
+# Above this the kernel stops this unit only, and Restart=on-failure brings it
+# back with empty in-memory state. Sized for the 2 GB machine of the runbook;
+# check "systemctl show cardtutor -p MemoryPeak" before changing it.
+MemoryMax=1400M
+MemorySwapMax=0
 SyslogIdentifier=cardtutor
 # Owner-only files for everything the service creates (database, caches).
 UMask=0027

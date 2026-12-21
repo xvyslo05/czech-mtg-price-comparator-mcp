@@ -4,7 +4,7 @@ Layout and conventions of the test suite, the shared fixtures and helpers, how w
 
 Source files: `tests/conftest.py`, `tests/_factories.py`, `tests/_web_env.py`, `tests/fixtures/`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[project.optional-dependencies]`), `scripts/dev_web.py`, `docs/local-web.md`, `.github/workflows/ci.yml`, `.github/workflows/publish.yml`.
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 ## 1. Size and layout
 
@@ -170,11 +170,13 @@ No type checker (`mypy`, `pyright`) is configured, and there is no pre-commit fi
 `.github/workflows/ci.yml` runs on every `pull_request` and on `push` to `main` (read-only `contents` permission, one run per ref, a newer push cancels the older run). Two jobs on `ubuntu-24.04`:
 
 - **lint**: Python 3.12, `pip install ruff==0.17.7`, `ruff check src scripts migrations tests`.
-- **test**: Python 3.12 (production runs Ubuntu 24.04 with its system Python 3.12), pip cache keyed on `requirements.lock`. It installs the way production does (`docs/production.md`): `pip install -r requirements.lock`, then `pip install --no-deps -e '.[web]'` (editable because the package reads its version from installed metadata, which a test checks), and runs `python -m pytest -q`. Live tests stay deselected through `addopts` in `pyproject.toml`, so CI never touches real shops.
+- **test**: Python 3.12 (production runs Ubuntu 24.04 with its system Python 3.12), pip cache keyed on `requirements.lock`. It installs the way production does (`docs/production.md`): `pip install --require-hashes --only-binary :all: -r requirements.lock`, then `pip install --no-deps --no-build-isolation --no-index -e '.[web]'` (editable because the package reads its version from installed metadata, which a test checks), and runs `python -m pytest -q`. Live tests stay deselected through `addopts` in `pyproject.toml`, so CI never touches real shops.
 
-`requirements.lock` is a `pip freeze` from a macOS, Python 3.14 development venv. Every pin has a wheel for Linux and CPython 3.12 on PyPI, so it installs in the test job; if a future regeneration pins something that does not, the test job is where it shows.
+`requirements.lock` is written by `uv pip compile --universal --generate-hashes --only-binary :all:` (the full command is in its header and in `docs/production.md`, Running notes). It covers the `web` and `dev` extras for every platform, including `hatchling` (the build backend) and `editables` (needed by the editable install), which is why the project installs without build isolation or an index. A pin without a wheel for Linux and CPython 3.12 shows in this job.
 
-The other workflow is `.github/workflows/publish.yml` (tag `v*` or manual): it builds the sdist and wheel and smoke-tests that the wheel installs and the MCP entry point loads. It does not run `pytest` or ruff.
+The other workflow is `.github/workflows/publish.yml` (tag `v*` or manual): it installs the same hash-locked file, builds the sdist and wheel with `python -m build --no-isolation` and smoke-tests that the wheel installs and the MCP entry point loads. It does not run `pytest` or ruff.
+
+Every action in both workflows is pinned to a commit, with the version in a comment; `.github/dependabot.yml` proposes updates monthly, grouped into one pull request.
 
 ### 7.4 Other
 
