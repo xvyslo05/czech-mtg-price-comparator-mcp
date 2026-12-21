@@ -141,7 +141,33 @@ async def test_half_open_trial_failure_reopens():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_requests_during_trial_hit_shop_once():
+async def test_concurrent_requests_during_trial_wait_and_go_through_after_success():
+    clock = _Clock()
+    state = {"raise": True}
+
+    class _Var(StubAdapter):
+        async def search(self, query):
+            self.call_count += 1
+            await asyncio.sleep(0.02)
+            if state["raise"]:
+                raise httpx.ConnectError("x")
+            return [make_offer("tolarie", url=f"https://example.com/{query.name}")]
+
+    adapter = _Var("tolarie")
+    agg = _agg([adapter], clock)
+    for i in range(3):
+        await _search(agg, f"c{i}")
+    clock.now += 901
+    state["raise"] = False
+    adapter.call_count = 0
+    results = await asyncio.gather(*(_search(agg, f"p{i}") for i in range(5)))
+    assert [r.shops[0].status for r in results] == ["success"] * 5
+    assert adapter.call_count == 5  # one trial + four waiters, each asked once
+    assert agg._breakers["tolarie"].opened_at is None
+
+
+@pytest.mark.asyncio
+async def test_waiters_are_skipped_after_failed_trial():
     clock = _Clock()
     adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"), delay_s=0.01)
     agg = _agg([adapter], clock)
@@ -149,9 +175,228 @@ async def test_concurrent_requests_during_trial_hit_shop_once():
         await _search(agg, f"c{i}")
     clock.now += 901
     results = await asyncio.gather(*(_search(agg, f"p{i}") for i in range(5)))
-    assert adapter.call_count == 4
-    codes = sorted(r.shops[0].error.code for r in results)
-    assert codes == ["adapter_error"] + ["unavailable"] * 4
+    assert adapter.call_count == 4  # waiters never reached the shop
+    assert sorted(r.shops[0].error.code for r in results) == ["adapter_error"] + ["unavailable"] * 4
+    skipped = [r.shops[0] for r in results if r.shops[0].error.code == "unavailable"]
+    assert all(s.duration_ms == 0 for s in skipped)
+
+
+@pytest.mark.asyncio
+async def test_waiter_gives_up_after_trial_wait(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "TRIAL_WAIT_S", 0.05)
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    clock.now += 901
+    adapter._raise = None
+    adapter._offers = []
+    adapter._delay = 5
+    trial = asyncio.create_task(_search(agg, "trial"))
+    await asyncio.sleep(0.01)
+    assert agg._breakers["tolarie"].trial_in_flight is True
+    calls = adapter.call_count
+    result = await _search(agg, "waiter")
+    assert result.shops[0].error.code == "unavailable"
+    assert result.shops[0].duration_ms == 0
+    assert adapter.call_count == calls
+    assert agg._breakers["tolarie"].trial_in_flight is True  # waiter left the trial alone
+    trial.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await trial
+
+
+@pytest.mark.asyncio
+async def test_cancelled_trial_hands_over_to_one_waiter():
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    clock.now += 901
+    adapter._raise = None
+    adapter._offers = []
+    adapter._delay = 5
+    trial = asyncio.create_task(_search(agg, "trial"))
+    await asyncio.sleep(0.01)
+    waiters = [asyncio.create_task(_search(agg, f"w{i}")) for i in range(3)]
+    await asyncio.sleep(0.01)
+    assert adapter.call_count == 2  # the first failure and the trial
+    adapter._delay = 0.05
+    trial.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await trial
+    await asyncio.sleep(0.01)  # the new trial is still sleeping
+    assert adapter.call_count == 3  # exactly one waiter went to the shop
+    results = await asyncio.gather(*waiters)
+    # that waiter was the new trial; its success let the others through
+    assert [r.shops[0].status for r in results] == ["success"] * 3
+    assert adapter.call_count == 5
+    assert agg._breakers["tolarie"].opened_at is None
+
+
+@pytest.mark.asyncio
+async def test_neutral_trial_hands_over_to_one_waiter():
+    clock = _Clock()
+    state = {"exc": httpx.ConnectError("x")}
+
+    class _Var(StubAdapter):
+        async def search(self, query):
+            self.call_count += 1
+            exc = state["exc"]  # the answer is decided when the call starts
+            await asyncio.sleep(0.02)
+            if exc is not None:
+                raise exc
+            return []
+
+    adapter = _Var("tolarie")
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    clock.now += 901
+    state["exc"] = _status_error(404)  # neutral trial
+    first = asyncio.create_task(_search(agg, "trial"))
+    await asyncio.sleep(0.005)
+    state["exc"] = None
+    waiters = [asyncio.create_task(_search(agg, f"w{i}")) for i in range(3)]
+    await first
+    await asyncio.sleep(0.005)  # the new trial is still sleeping (0.02 s)
+    assert adapter.call_count == 3  # failure, neutral trial, exactly one new trial
+    results = await asyncio.gather(*waiters)
+    assert [r.shops[0].status for r in results] == ["success"] * 3
+    assert adapter.call_count == 5  # failure, neutral trial, new trial + two waiters
+    assert agg._breakers["tolarie"].opened_at is None
+
+
+@pytest.mark.asyncio
+async def test_late_non_trial_success_closes_open_breaker():
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    breaker = agg._breakers["tolarie"]
+    assert breaker.opened_at is not None
+    agg._record("tolarie", "success", is_trial=False)
+    assert breaker.opened_at is None
+    assert breaker.failures == 0
+    assert breaker.last_counted_at is None
+
+
+@pytest.mark.asyncio
+async def test_late_non_trial_fault_and_neutral_are_ignored_while_open():
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    breaker = agg._breakers["tolarie"]
+    opened_at = breaker.opened_at
+    clock.now += 10
+    agg._record("tolarie", "fault", is_trial=False)
+    agg._record("tolarie", "neutral", is_trial=False)
+    assert breaker.opened_at == opened_at
+    assert breaker.failures == 1
+
+
+@pytest.mark.asyncio
+async def test_late_success_wakes_waiters_and_keeps_trial_flag():
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock, threshold=1)
+    await _search(agg, "a")  # opens
+    clock.now += 901
+    adapter._raise = None
+    adapter._offers = []
+    adapter._delay = 0.2
+    trial = asyncio.create_task(_search(agg, "trial"))
+    await asyncio.sleep(0.01)
+    adapter._delay = 0.01  # the trial keeps its long sleep; the waiter is quick
+    waiter = asyncio.create_task(_search(agg, "waiter"))
+    await asyncio.sleep(0.01)
+    breaker = agg._breakers["tolarie"]
+    agg._record("tolarie", "success", is_trial=False)  # a late request succeeded
+    assert breaker.trial_in_flight is True
+    result = await waiter  # woken at once, not after the trial
+    assert result.shops[0].status == "success"
+    assert not trial.done()
+    await trial
+    assert breaker.trial_in_flight is False
+    assert breaker.opened_at is None
+
+
+@pytest.mark.asyncio
+async def test_incident_late_success_closes_breaker_for_in_flight_requests(monkeypatch):
+    # Requests admitted before the breaker opened that succeed afterwards
+    # close it instead of leaving it open for the whole cooldown.
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    clock = _Clock()
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([adapter], clock)
+    slow = StubAdapter("tolarie", [make_offer("tolarie")], delay_s=0.05)
+    inflight = asyncio.create_task(agg._search_shop(slow, [SearchQuery(name="late")]))
+    await asyncio.sleep(0.01)
+    for i in range(3):
+        await _search(agg, f"c{i}")
+        clock.now += 5.5
+    assert agg._breakers["tolarie"].opened_at is not None
+    await inflight
+    assert agg._breakers["tolarie"].opened_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc_factory", [
+    lambda: httpx.ConnectTimeout("t"),
+    lambda: httpx.ConnectError("e"),
+])
+async def test_local_outage_never_opens_breakers(exc_factory):
+    adapters = [
+        StubAdapter("tolarie", raise_exc=exc_factory()),
+        StubAdapter("najada", raise_exc=exc_factory()),
+    ]
+    agg = _agg(adapters, _Clock(), threshold=1)
+    for i in range(6):
+        result = await _search(agg, f"c{i}")
+        assert {s.error.code for s in result.shops} == {"adapter_error"}
+    assert all(a.call_count == 6 for a in adapters)
+    assert all(b.opened_at is None for b in agg._breakers.values())
+
+
+@pytest.mark.asyncio
+async def test_transport_error_counts_when_another_shop_answers_first():
+    bad = StubAdapter("tolarie", raise_exc=httpx.ConnectTimeout("t"), delay_s=0.02)
+    good = StubAdapter("najada", [make_offer("najada", "A")])
+    agg = _agg([bad, good], _Clock(), threshold=1)
+    await _search(agg, "A")
+    assert agg._breakers["tolarie"].opened_at is not None
+    assert agg._breakers["najada"].opened_at is None
+    assert (await _search(agg, "B")).shops[0].error.code == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_http_5xx_from_all_shops_with_no_answer_counts():
+    adapters = [
+        StubAdapter("tolarie", raise_exc=_status_error(503)),
+        StubAdapter("najada", raise_exc=_status_error(503)),
+    ]
+    agg = _agg(adapters, _Clock(), threshold=1)
+    await _search(agg, "A")
+    assert all(b.opened_at is not None for b in agg._breakers.values())
+
+
+@pytest.mark.asyncio
+async def test_single_shop_transport_errors_count():
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectTimeout("t"))
+    agg = _agg([adapter], _Clock(), threshold=1)
+    await _search(agg, "A")
+    assert agg._breakers["tolarie"].opened_at is not None
+
+
+@pytest.mark.asyncio
+async def test_transport_error_counts_when_shop_answered_during_request():
+    # An answer received after the request went out shows the network works,
+    # even a 404 from another shop.
+    bad = StubAdapter("tolarie", raise_exc=httpx.ConnectTimeout("t"), delay_s=0.02)
+    other = StubAdapter("najada", raise_exc=_status_error(404))
+    agg = _agg([bad, other], _Clock(), threshold=1)
+    await _search(agg, "A")
+    assert agg._breakers["tolarie"].opened_at is not None
 
 
 @pytest.mark.asyncio
@@ -181,7 +426,16 @@ async def test_skipped_shop_with_no_offers_is_no_results():
 
 @pytest.mark.asyncio
 async def test_all_shops_skipped_is_failed():
-    agg = _agg([_failing("tolarie"), _failing("najada")], _Clock(), threshold=1)
+    # HTTP 503 answers: transport errors from every shop would be read as a
+    # local network problem and never open the breakers.
+    agg = _agg(
+        [
+            StubAdapter("tolarie", raise_exc=_status_error(503)),
+            StubAdapter("najada", raise_exc=_status_error(503)),
+        ],
+        _Clock(),
+        threshold=1,
+    )
     await _search(agg, "A")
     result = await _search(agg, "B")
     assert {s.error.code for s in result.shops} == {"unavailable"}
@@ -481,15 +735,22 @@ async def test_non_trial_finishing_does_not_release_trial():
     adapter._raise = None
     adapter._offers = []
     adapter._delay = 0.2
+    calls = adapter.call_count
     trial = asyncio.create_task(_search(agg, "trial"))
     await asyncio.sleep(0.02)
     assert breaker.trial_in_flight is True
     # a request that was not the trial must not clear the flag
     agg._record("tolarie", "fault", is_trial=False)
     assert breaker.trial_in_flight is True
-    assert (await _search(agg, "other")).shops[0].error.code == "unavailable"
+    # another request waits for the trial and only the trial hits the shop
+    other = asyncio.create_task(_search(agg, "other"))
+    await asyncio.sleep(0.02)
+    assert adapter.call_count == calls + 1
+    assert not other.done()
     await trial
     assert breaker.opened_at is None
+    assert (await other).shops[0].status == "success"
+    assert adapter.call_count == calls + 2
 
 
 def test_v1_shops_reports_open_shop_over_http():
@@ -601,3 +862,210 @@ async def test_429_without_recorded_pause_still_counts(monkeypatch):
         await _search(agg, f"c{i}")
     result = await _search(agg, "after")
     assert result.shops[0].error.code == "unavailable"
+
+
+_INCIDENT_CARDS = [
+    "Basalt Monolith", "Training Grounds", "Isochron Scepter", "Pili-Pala", "Grand Architect",
+    "Energy Refractor", "Rings of Brighthearth", "Walking Ballista", "Liquimetal Coating",
+    "Liquimetal Torque", "Coldsteel Heart", "Fabricate", "Whir of Invention", "Tribute Mage",
+    "Muddle the Mixture", "Lightning Greaves", "Pongify", "Reality Shift",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_pass", [False, True])
+async def test_list_search_survives_short_network_outage(monkeypatch, retry_pass):
+    """Incident: our outbound network was down for a moment, the breaker opened,
+    and the next list search found one card (the rest waited out as "unavailable").
+    Without the retry pass every card must still be asked exactly once: the
+    waiters of the half-open trial go to the shop instead of being skipped."""
+    from cz_mtg_compare import optimizer as optimizer_mod
+    from cz_mtg_compare.optimizer import DecklistOptimizer
+
+    if not retry_pass:
+        monkeypatch.setattr(optimizer_mod, "RETRY_CODES", ())
+
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    table = {
+        name.lower(): [
+            make_offer(
+                "tolarie", name, 10 + i,
+                url=f"https://example.com/tolarie/{name.lower().replace(' ', '-')}",
+            )
+        ]
+        for i, name in enumerate(_INCIDENT_CARDS)
+    }
+    adapter = StubAdapter("tolarie", table=table, delay_s=0.05, raise_exc=httpx.ConnectTimeout("t"))
+    clock = _Clock()
+    agg = _agg([adapter], clock)
+    for i in range(3):  # three bursts of failures, spaced beyond the burst window
+        await _search(agg, f"outage{i}")
+        clock.now += 5.5
+    assert agg._breakers["tolarie"].opened_at is not None
+
+    adapter._raise = None  # the network is back
+    clock.now += 901  # past the cooldown
+    calls_before = adapter.call_count
+    result = await DecklistOptimizer(agg).optimize(
+        "\n".join(f"1 {n}" for n in _INCIDENT_CARDS), strategy="fewest_shops"
+    )
+    assert [p.name for p in result.picks if p.missing] == []
+    assert len([p for p in result.picks if not p.missing]) == 18
+    assert result.shop_status[0].status == "success"
+    assert result.shop_status[0].failed_cards == 0
+    if not retry_pass:
+        assert adapter.call_count - calls_before == len(_INCIDENT_CARDS)
+
+
+@pytest.mark.asyncio
+async def test_stale_trial_event_does_not_freeze_the_loop(monkeypatch):
+    """A late success closes the breaker while a trial is in flight; the breaker
+    then re-opens and its cooldown passes before that trial ends. A new request
+    waits for the trial without spinning and ends with the trial's outcome."""
+    monkeypatch.setattr(aggregator_mod, "TRIAL_WAIT_S", 1.0)
+    clock = _Clock()
+    shop = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    agg = _agg([shop], clock, threshold=1, cooldown=10.0)
+    breaker = agg._breakers["tolarie"]
+    late = StubAdapter("tolarie", [make_offer("tolarie")], delay_s=0.1)
+    late_task = asyncio.create_task(agg._search_shop(late, [SearchQuery(name="late")]))
+    await asyncio.sleep(0.01)
+    await _search(agg, "f1")  # opens (threshold 1)
+    assert breaker.opened_at is not None
+    clock.now += 11  # cooldown over
+    slow_trial = StubAdapter("tolarie", [], delay_s=0.3)
+    trial = asyncio.create_task(agg._search_shop(slow_trial, [SearchQuery(name="t")]))
+    await asyncio.sleep(0.01)
+    assert breaker.trial_in_flight
+    await late_task  # late success: closes, the trial keeps running
+    assert breaker.opened_at is None and breaker.trial_in_flight
+    # the still-running trial got a fresh, unset event for later waiters
+    assert breaker.trial_event is not None and not breaker.trial_event.is_set()
+    await _search(agg, "f2")  # closed again: the fault counts and re-opens
+    assert breaker.opened_at is not None
+    clock.now += 11  # cooldown over again while the old trial still runs
+    shop._raise = None
+    shop._offers = [make_offer("tolarie")]
+
+    ticks = 0
+
+    async def heartbeat():
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0.03)
+    before = ticks
+    started = asyncio.get_running_loop().time()
+    result = await _search(agg, "w")
+    elapsed = asyncio.get_running_loop().time() - started
+    beat.cancel()
+    await asyncio.gather(beat, trial, return_exceptions=True)
+    assert ticks - before >= 5  # the loop kept running while the request waited
+    assert elapsed < 0.9  # ended with the trial, not by running out of patience
+    assert result.shops[0].status == "success"  # the trial succeeded: pass
+    assert breaker.opened_at is None and not breaker.trial_in_flight
+
+
+def _real_clock():
+    import time
+
+    return time.monotonic()
+
+
+@pytest.mark.asyncio
+async def test_fast_failing_shop_opens_breaker_among_healthy_shops():
+    # The dead shop fails before the healthy ones answer; its fault must still
+    # count, because the decision waits for every shop of the search.
+    dead = StubAdapter("tolarie", raise_exc=httpx.ConnectError("refused"))
+    healthy = [
+        StubAdapter(s, [make_offer(s, "A")], delay_s=0.02) for s in ("najada", "rishada")
+    ]
+    agg = Aggregator([dead, *healthy], failure_threshold=3, cooldown_s=900.0, time_func=_real_clock)
+    for i in range(3):
+        result = await _search(agg, f"A{i}")
+        assert next(s for s in result.shops if s.shop == "tolarie").error.code == "adapter_error"
+    assert agg._breakers["tolarie"].opened_at is not None
+    assert all(agg._breakers[s].opened_at is None for s in ("najada", "rishada"))
+    assert (await _search(agg, "A9")).shops[0].error.code == "unavailable"
+    assert dead.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cancelled_search_waiting_on_round_releases_trial():
+    clock = _Clock()
+    dead = StubAdapter("tolarie", raise_exc=httpx.ConnectError("refused"))
+    hang = StubAdapter("najada", [], delay_s=30)
+    agg = _agg([dead, hang], clock, threshold=1, cooldown=900.0)
+    breaker = agg._breakers["tolarie"]
+    breaker.opened_at = clock.now - 1000  # cooldown over: the next request is the trial
+    search = asyncio.create_task(_search(agg, "A"))
+    await asyncio.sleep(0.02)  # the trial failed fast and waits on the round
+    assert dead.call_count == 1 and breaker.trial_in_flight
+    search.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await search
+    await asyncio.sleep(0)
+    assert not breaker.trial_in_flight
+    assert breaker.opened_at is not None and breaker.failures == 0  # nothing recorded
+    assert [t for t in asyncio.all_tasks() if t is not asyncio.current_task()] == []
+
+
+@pytest.mark.asyncio
+async def test_shop_waiting_for_another_searchs_trial_does_not_hold_the_round():
+    # Two searches could otherwise wait on each other (each one's trial waiting
+    # for its round, each round waiting for the other search's trial). A shop
+    # that waits for a trial leaves the round first, so the fast-failing shop
+    # is judged at once, before the trial's later answer.
+    clock = _Clock()
+    dead = StubAdapter("tolarie", raise_exc=httpx.ConnectError("refused"))
+    slow = StubAdapter("najada", [make_offer("najada", "A")], delay_s=0.2)
+    agg = _agg([dead, slow], clock, threshold=1)
+    agg._breakers["najada"].opened_at = clock.now - 1000  # half-open
+    trial = asyncio.create_task(agg.search_with_status(SearchQuery(name="T"), shops=["najada"]))
+    await asyncio.sleep(0.01)
+    assert agg._breakers["najada"].trial_in_flight
+    result = await _search(agg, "A")  # najada waits for the trial, tolarie fails fast
+    await trial
+    assert agg._breakers["tolarie"].opened_at is None
+    assert agg._breakers["tolarie"].failures == 0
+    assert next(s for s in result.shops if s.shop == "najada").status == "success"
+
+
+class _ClockBumpingShop(StubAdapter):
+    """Healthy shop whose answer arrives at a later clock reading."""
+
+    def __init__(self, shop_id, offers, clock):
+        super().__init__(shop_id, offers)
+        self._clock = clock
+
+    async def search(self, query):
+        self._clock.now += 1
+        return await super().search(query)
+
+
+@pytest.mark.asyncio
+async def test_old_answer_does_not_excuse_later_transport_faults():
+    clock = _Clock()
+    adapters = [StubAdapter("tolarie", [make_offer("tolarie", "A")]),
+                StubAdapter("najada", [make_offer("najada", "A")])]
+    agg = _agg(adapters, clock, threshold=1)
+    await _search(agg, "A")  # everyone answers at the current time
+    clock.now += 10
+    for adapter in adapters:
+        adapter._raise = httpx.ConnectError("x")
+    await _search(agg, "B")  # the answers predate this request: our own network
+    assert all(b.opened_at is None for b in agg._breakers.values())
+
+
+@pytest.mark.asyncio
+async def test_answer_after_request_was_sent_makes_transport_faults_count():
+    clock = _Clock()
+    dead = StubAdapter("tolarie", raise_exc=httpx.ConnectError("x"))
+    healthy = _ClockBumpingShop("najada", [make_offer("najada", "A")], clock)
+    agg = _agg([dead, healthy], clock, threshold=1)
+    await _search(agg, "A")
+    assert agg._breakers["tolarie"].opened_at is not None
+    assert agg._breakers["najada"].opened_at is None

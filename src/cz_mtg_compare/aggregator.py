@@ -29,6 +29,9 @@ from .models import (
 log = logging.getLogger(__name__)
 
 PER_SHOP_TIMEOUT_S = 20.0
+# A request that finds the half-open trial in flight waits at most this long
+# (in total) for it to finish before it is skipped as unavailable.
+TRIAL_WAIT_S = PER_SHOP_TIMEOUT_S
 CACHE_TTL_S = 600.0  # 10 min
 # A result the adapter's soft deadline cut short is cached only briefly.
 PARTIAL_CACHE_TTL_S = 60.0
@@ -108,12 +111,69 @@ def _is_paused_429(exc: BaseException) -> bool:
     return False
 
 
+def _is_transport_fault(exc: BaseException) -> bool:
+    """True if ``exc`` is a transport failure (no HTTP response was received)
+    rather than an HTTP status; same chain walk as :func:`_is_shop_fault`."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.TransportError):
+            return True
+        if isinstance(current, httpx.HTTPStatusError):
+            return False
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _got_http_response(exc: BaseException) -> bool:
+    """True if the chain of ``exc`` holds an HTTP status error: a response was
+    received, whatever its status, so the network between us and the shop works."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.HTTPStatusError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 @dataclass
 class _Breaker:
     failures: int = 0
     last_counted_at: float | None = None
     opened_at: float | None = None
     trial_in_flight: bool = False
+    # Set when the current trial ends or the breaker closes; requests that
+    # found the trial in flight wait on it. Every trial gets its own event.
+    trial_event: asyncio.Event | None = None
+
+    def release_trial(self) -> None:
+        """Clear the trial flag and wake the waiters."""
+        self.trial_in_flight = False
+        self.wake()
+
+    def wake(self) -> None:
+        if self.trial_event is not None:
+            self.trial_event.set()
+
+
+class _Round:
+    """The shops of one ``search_with_status`` call. A shop that must decide
+    whether its transport fault is a local outage waits here until every other
+    shop of the call has finished fetching or left the round (a shop that waits
+    for another search's half-open trial leaves before it fetches; see
+    ``_search_shop``)."""
+
+    def __init__(self, pending: int) -> None:
+        self.pending = pending
+        self.fetched = asyncio.Event()
+
+    def done(self) -> None:
+        self.pending -= 1
+        if self.pending <= 0:
+            self.fetched.set()
 
 
 class Aggregator:
@@ -134,6 +194,9 @@ class Aggregator:
             a.shop_id: ShopStatus(shop=a.shop_id, ok=True) for a in self._adapters
         }
         self._breakers: dict[ShopId, _Breaker] = {a.shop_id: _Breaker() for a in self._adapters}
+        # When any shop last gave an HTTP answer (any status). Without one since
+        # a request was sent, transport faults point at our own network.
+        self._last_answer_at: float | None = None
 
     @property
     def shop_ids(self) -> list[ShopId]:
@@ -219,9 +282,17 @@ class Aggregator:
         for extra in extra_names:
             if extra.lower().strip() not in {q.name.lower().strip() for q in queries}:
                 queries.append(query.model_copy(update={"name": extra}))
+        several_shops = len(adapters) >= 2
+        shop_round = _Round(len(adapters)) if several_shops else None
         responses = await asyncio.gather(
             *(
-                self._search_shop(adapter, queries, cache_only=adapter.shop_id in cache_only_ids)
+                self._search_shop(
+                    adapter,
+                    queries,
+                    cache_only=adapter.shop_id in cache_only_ids,
+                    several_shops=several_shops,
+                    shop_round=shop_round,
+                )
                 for adapter in adapters
             )
         )
@@ -264,28 +335,38 @@ class Aggregator:
         )
 
     def _admit(self, shop_id: ShopId) -> str:
-        """Return "pass" (closed), "trial" (this request is the half-open trial) or "skip"."""
+        """Return "pass" (closed), "trial" (this request is the half-open trial),
+        "wait" (a trial is in flight; wait on ``trial_event``) or "skip"."""
         breaker = self._breakers[shop_id]
         if breaker.opened_at is None:
             return "pass"
-        if self._time() - breaker.opened_at < self._cooldown_s or breaker.trial_in_flight:
+        if self._time() - breaker.opened_at < self._cooldown_s:
             return "skip"
+        if breaker.trial_in_flight:
+            return "wait"
         breaker.trial_in_flight = True
+        breaker.trial_event = asyncio.Event()
         return "trial"
 
     def _record(self, shop_id: ShopId, outcome: str, is_trial: bool) -> None:
         """Apply a fetched outcome ("success", "fault" or "neutral") to the breaker."""
         breaker = self._breakers[shop_id]
         if is_trial:
-            breaker.trial_in_flight = False
-        elif breaker.opened_at is not None:
+            breaker.release_trial()
+        elif breaker.opened_at is not None and outcome != "success":
             return  # late result from a request admitted before the breaker opened
+        # A late success of a non-trial request closes an open breaker below.
         if outcome == "neutral":
             return
         if outcome == "success":
             breaker.failures = 0
             breaker.last_counted_at = None
             breaker.opened_at = None
+            breaker.wake()
+            if breaker.trial_in_flight:
+                # The old trial is still running: later waiters must wait for
+                # its end, not on the event that was just set for the others.
+                breaker.trial_event = asyncio.Event()
             return
         now = self._time()
         if (
@@ -301,8 +382,35 @@ class Aggregator:
                 log.warning("shop %s unavailable: circuit open", shop_id)
             breaker.opened_at = self._time()
 
+    async def _wait_for_trial(self, shop_id: ShopId) -> str:
+        """Wait while another request is the half-open trial; return the new
+        admission ("pass", "trial" or "skip"). Gives up after TRIAL_WAIT_S."""
+        breaker = self._breakers[shop_id]
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + TRIAL_WAIT_S
+        mode = "wait"
+        while mode == "wait":
+            event = breaker.trial_event  # this trial's, never a newer one's
+            assert event is not None
+            try:
+                await asyncio.wait_for(event.wait(), timeout=max(0.0, deadline - loop.time()))
+            except TimeoutError:
+                return "skip"
+            mode = self._admit(shop_id)
+            if mode == "wait" and breaker.trial_event is event:
+                # Woken, yet still waiting on the same already-set event: never
+                # spin, let the other tasks run.
+                await asyncio.sleep(0)
+        return mode
+
     async def _search_shop(
-        self, adapter: ShopAdapter, queries: list[SearchQuery], *, cache_only: bool = False
+        self,
+        adapter: ShopAdapter,
+        queries: list[SearchQuery],
+        *,
+        cache_only: bool = False,
+        several_shops: bool = False,
+        shop_round: _Round | None = None,
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         """One logical shop search (all sub-queries) = one breaker outcome.
 
@@ -310,7 +418,39 @@ class Aggregator:
         are served even while open. Otherwise the outcome is folded from the
         sub-queries actually fetched: any success -> success, else any shop
         fault -> failure, else neutral (neither counts nor resets).
+
+        A request that finds the half-open trial in flight waits for it. A
+        failure that is only transport faults while no shop answered (and
+        several shops were searched) is neutral: it is our own network. That is
+        decided once every shop of the same search has finished fetching
+        (``shop_round``), so a fast-failing shop is not judged before its
+        healthy siblings have answered.
         """
+        round_done = shop_round is None
+
+        def finish_round() -> None:
+            nonlocal round_done
+            if not round_done:
+                round_done = True
+                assert shop_round is not None
+                shop_round.done()
+
+        try:
+            return await self._search_shop_in_round(
+                adapter, queries, cache_only, several_shops, shop_round, finish_round
+            )
+        finally:
+            finish_round()
+
+    async def _search_shop_in_round(
+        self,
+        adapter: ShopAdapter,
+        queries: list[SearchQuery],
+        cache_only: bool,
+        several_shops: bool,
+        shop_round: _Round | None,
+        finish_round: Callable[[], None],
+    ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         outcomes: list[str] = []
         mode = "pass"
         if not all(self._cache.get(self._cache_key(adapter, q)) is not None for q in queries):
@@ -324,6 +464,12 @@ class Aggregator:
                 )
                 return adapter, status, [], 0, "Timeout: Shop skipped after repeated timeouts"
             mode = self._admit(adapter.shop_id)
+            if mode == "wait":
+                # Leave the round before waiting on another search's trial: that
+                # trial may itself be waiting for its own round, and two such
+                # searches would otherwise wait on each other until TRIAL_WAIT_S.
+                finish_round()
+                mode = await self._wait_for_trial(adapter.shop_id)
             if mode == "skip":
                 status = ShopSearchResult(
                     shop=adapter.shop_id,
@@ -334,6 +480,7 @@ class Aggregator:
                 )
                 return adapter, status, [], 0, "Unavailable: Shop temporarily unavailable"
         is_trial = mode == "trial"
+        sent_at = self._time()
         try:
             parts = await asyncio.gather(
                 *(self._search_one_with_status(adapter, q, outcomes) for q in queries)
@@ -341,20 +488,45 @@ class Aggregator:
         except BaseException:
             # e.g. cancellation: release the trial without counting it.
             if is_trial:
-                self._breakers[adapter.shop_id].trial_in_flight = False
+                self._breakers[adapter.shop_id].release_trial()
             raise
+        finish_round()  # this shop has fetched everything it will fetch
         merged = _merge_responses(list(parts))
         fetched = [o for o in outcomes if o != "cached"]
+        faults = [o for o in fetched if o in ("fault", "transport_fault")]
         if merged[1].status == "error":
             # What is reported (every sub-query failed, or one failed and the
             # rest found nothing) is what the breaker records.
-            outcome = "fault" if "fault" in fetched else "neutral"
+            outcome = "fault" if faults else "neutral"
         elif "success" in fetched:
             outcome = "success"
-        elif "fault" in fetched:
+        elif faults:
             outcome = "fault"
         else:
             outcome = "neutral"
+        if (
+            outcome == "fault"
+            and several_shops
+            and all(o == "transport_fault" for o in faults)
+            and (self._last_answer_at is None or self._last_answer_at < sent_at)
+        ):
+            if shop_round is not None:
+                try:
+                    await asyncio.wait_for(
+                        shop_round.fetched.wait(),
+                        timeout=TRIAL_WAIT_S + PER_SHOP_TIMEOUT_S + 1,
+                    )
+                except TimeoutError:
+                    pass  # decide with what is known
+                except BaseException:
+                    if is_trial:
+                        self._breakers[adapter.shop_id].release_trial()
+                    raise
+            if self._last_answer_at is None or self._last_answer_at < sent_at:
+                # Nobody answered since this request went out: more likely our
+                # own network (e.g. a DNS hang) than every shop being down.
+                log.info("shop %s: transport errors with no answer from any shop, treated as a local network problem", adapter.shop_id)
+                outcome = "neutral"
         if fetched or is_trial:
             self._record(adapter.shop_id, outcome, is_trial)
         return merged
@@ -363,11 +535,14 @@ class Aggregator:
         self, adapter: ShopAdapter, query: SearchQuery, outcomes: list[str] | None = None
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         started = perf_counter()
-        # Breaker outcome of this sub-query: "cached", "success", "fault" or "neutral".
+        # Breaker outcome of this sub-query: "cached", "success", "fault",
+        # "transport_fault" (a fault without any HTTP response) or "neutral".
         outcome = "neutral"
         try:
             raw_offers, cached = await self._run_one(adapter, query)
             outcome = "cached" if cached else "success"
+            if not cached:
+                self._last_answer_at = self._time()
         except TimeoutError:
             log.warning("adapter %s timed out", adapter.shop_id)
             status = ShopSearchResult(
@@ -379,8 +554,11 @@ class Aggregator:
             )
             return adapter, status, [], 0, "Timeout: Shop request timed out"
         except Exception as exc:  # noqa: BLE001 - adapters must never crash a search
+            if _got_http_response(exc):
+                self._last_answer_at = self._time()
             if _is_shop_fault(exc) and not _is_paused_429(exc):
-                outcome = "fault"
+                # "transport_fault": no HTTP response at all (see _search_shop).
+                outcome = "transport_fault" if _is_transport_fault(exc) else "fault"
             # Keep exception detail in local logs only. Adapter exceptions may
             # contain URLs, response snippets, or credentials.
             log.warning("adapter %s failed: %s", adapter.shop_id, type(exc).__name__)
