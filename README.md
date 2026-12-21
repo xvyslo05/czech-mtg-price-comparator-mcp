@@ -68,7 +68,7 @@ It does **not** place orders or send notifications — cart contents must still 
 | `spellenwinkel.nl`   | Shared Bazaar Games HTML adapter       | singles fields as above; no MTG singles catalog, so searches legitimately return no offers. **Disabled by default** since 2026-12-11 (same 429 finding) |
 | `trader-online.de`   | HTML scrape (OXID single-card tiles)    | name, edition, set code, NM-default condition, language, foil, binary stock, price (EUR→CZK); buylist rows excluded |
 | `magicmadhouse.co.uk` | BigCommerce BODL JSON island + optional variant enrichment — **disabled by default** (Cloudflare blocks the client's TLS fingerprint, every search errors) | name, edition, set code, condition when enriched, language, foil, stock, price (GBP→CZK). See [Limitations](#limitations) |
-| `magicstore.it`      | WooCommerce: HTML site search (matches the English name) + Store API variations | English and Italian name, edition, condition, language, foil, stock count, price (EUR→CZK); rewritten 2026-12-11 for the shop's new site |
+| `magicstore.it`      | WooCommerce: HTML site search (matches the English name) + Store API variations | English and Italian name, edition, condition, language, foil, stock count, price (EUR→CZK); rewritten 2026-12-11 for the shop's new site. **Disabled by default** since 2026-12-21 (the shop answers our server with HTTP 403) |
 | `arcanainn.ro`       | Shopify JSON (`suggest.json`)          | name, edition, foil, binary stock, price (RON→CZK); NM assumed |
 | `shop.threeforonetrading.com` | Shopify JSON (`suggest.json` + per-product `.js`) | name, edition, condition, foil, boolean stock, price (EUR→CZK); the shop rate-limits product fetches (HTTP 429) |
 | `faraos.dk`          | JSON API (`shopws.faraos.dk`)          | name, edition, condition, foil, stock, price (DKK→CZK) |
@@ -653,7 +653,7 @@ Three ways, in increasing scope:
    Czech adapters                                    European adapters
    tolarie · najada · blacklotus                     axionnow · mtgspot
    cernyrytir · rishada · untap                      magiccorporation
-                                                     traderonline · magicstore
+                                                     traderonline
                                                      arcanainn · threeforone · faraos · manaleak
            │                                                 │
            └────────────────────────┬────────────────────────┘
@@ -914,7 +914,8 @@ Caveats:
 - **Trader-Online is results-page-only.** Condition is absent from tiles and defaults to NM; stock is binary. The mixed search also contains `/card-purchase/` buylist prices, which the adapter explicitly rejects before parsing offers.
 - **Shop health as of 2026-11-26** (see `docs/adapter-plans/adapter-health-audit-2026-11-26.md`):
   - **Magic Madhouse is blocked by a Cloudflare challenge keyed on the client's TLS fingerprint.** The adapter returns an error and no bypass is implemented (`docs/adapter-plans/uk-magic-madhouse.md` §14). The aggregator isolates the failure and `list_shops` surfaces it; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `MagicMadhouseAdapter()` back to `build_default_adapters`), so `list_shops` shows it as disabled.
-  - **Paused since 2026-12-11 (adapters kept; re-enable by adding them back to `build_default_adapters`):** Bazaar of Magic and Spellenwinkel answer the first request with 200 and every next one with 429, because Cloudflare rate-limits non-browser agents and we always send the honest `User-Agent`. The web shows Bazaar of Magic greyed out as long-term unavailable (`notice` in `GET /v1/shops/catalog`). Magic Madhouse is unchanged (still off; it answers 403 whatever the `User-Agent`).
+  - **Paused since 2026-12-11 (adapters kept; re-enable by adding them back to `build_default_adapters`):** Bazaar of Magic and Spellenwinkel answer the first request with 200 and every next one with 429, because Cloudflare rate-limits non-browser agents and we always send the honest `User-Agent`. The web shows Bazaar of Magic greyed out as temporarily unavailable (`notice` in `GET /v1/shops/catalog`). Magic Madhouse is unchanged (still off; it answers 403 whatever the `User-Agent`).
+  - **Magic Store is disabled by default since 2026-12-21** (adapter kept; re-enable by adding `MagicStoreAdapter()` back to `build_default_adapters`): the shop answers every request from the production server with HTTP 403. The web shows it greyed out as temporarily unavailable (`notice` in `GET /v1/shops/catalog`).
   - **Play-in is disabled by default since 2026-12-12** (adapter kept; re-enable by adding `PlayinAdapter()` back to `build_default_adapters`): the shop's terms of sale (section 19.1) restrict automated access and stock monitoring, so the project does not query it. The web hides it (no catalog notice).
   - **JK Entertainment appears to have dropped MTG singles** and currently returns no results; it is disabled by default as of 2026-11-26 (adapter kept; re-enable by adding `JkEntertainmentAdapter()` back to `build_default_adapters`).
   - **Axion Now and Three for One Trading sometimes answer product fetches with HTTP 429.** Partial results are returned; when every fetch fails the shop is reported as an error.

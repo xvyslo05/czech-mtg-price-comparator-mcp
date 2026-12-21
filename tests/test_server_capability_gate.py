@@ -25,7 +25,6 @@ NEW_READ_ONLY_SHOPS = [
     "mtgspot",
     "magiccorporation",
     "traderonline",
-    "magicstore",
     "arcanainn",
     "threeforone",
     "faraos",

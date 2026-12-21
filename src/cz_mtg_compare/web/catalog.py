@@ -24,7 +24,7 @@ class ShopCatalogEntry(BaseModel):
 # why a familiar shop is missing. An operator who enables one gets no notice.
 # spellenwinkel is deliberately absent: it has no Magic singles at all, so the
 # web hides it like any other disabled shop.
-LONG_TERM_UNAVAILABLE: frozenset[ShopId] = frozenset({"bazaarofmagic"})
+LONG_TERM_UNAVAILABLE: frozenset[ShopId] = frozenset({"bazaarofmagic", "magicstore"})
 
 # Metadata is intentionally static. Runtime health belongs to per-request
 # search results and is not inferred from this catalog.

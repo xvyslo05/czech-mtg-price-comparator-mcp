@@ -113,8 +113,8 @@ def test_query_text_is_trimmed_and_bounded():
 def test_shop_catalog_notice_only_for_paused_shops_that_are_not_enabled():
     entries = {entry.shop: entry for entry in shop_catalog(["tolarie"])}
     assert entries["bazaarofmagic"].notice == "long_term_unavailable"
-    # magicstore is back (rewritten for the shop's new site): no notice.
-    assert entries["magicstore"].notice is None
+    # magicstore is paused (HTTP 403 to every request from the server).
+    assert entries["magicstore"].notice == "long_term_unavailable"
     # spellenwinkel has no Magic singles at all: hidden by the web, no notice.
     assert entries["spellenwinkel"].notice is None
     assert entries["tolarie"].notice is None

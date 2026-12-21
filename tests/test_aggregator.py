@@ -13,7 +13,6 @@ NEW_SHOPS = {
     "mtgspot",
     "magiccorporation",
     "traderonline",
-    "magicstore",
     "arcanainn",
     "threeforone",
     "faraos",
