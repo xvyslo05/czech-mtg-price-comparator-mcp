@@ -350,7 +350,9 @@ class ScryfallClient:
                 headers={"Accept": "application/json"},
                 timeout=REQUEST_TIMEOUT,
             )
-        if resp.status_code == 404:
+        # 400 is a name Scryfall cannot use (a blank one): the query's fault, not
+        # an outage, so it must not start the callers' backoff.
+        if resp.status_code in (400, 404):
             self._remember_miss(mode, name)
             return None
         resp.raise_for_status()

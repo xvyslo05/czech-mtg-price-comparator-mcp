@@ -237,7 +237,7 @@ No HTTP route performs login or cart actions; this is informational. Test: `test
 
 Shared query parameters of `/v1/cards/search` and `/v1/cards/compare`: `name` (required), `edition` (optional), `in_stock_only` (bool, default `true`), `include_non_playable` (bool, default `false`), `shops` and `exclude_shops` (repeated query parameter, values are `ShopId`; an unknown id is `422`). `ShopId` is the `Literal` in `models.py`; the effective set of 21 ids is `ALL_SHOPS`. A shop id that names a disabled (not enabled) shop is accepted and ignored; when nothing is left the result status is `no_shops`.
 
-`models.MAX_NAME_LENGTH` (120) is the single source of the name limit: `/v1/cards/search`, `/compare`, `/lookup`, `/prints` (parameter `name`) and `/autocomplete` (parameter `q`) all use it, and anything longer is `422`.
+`models.MAX_NAME_LENGTH` (120) is the single source of the name limit: `/v1/cards/search`, `/compare`, `/lookup`, `/prints` (parameter `name`) and `/autocomplete` (parameter `q`) all use it, and anything longer is `422`. On the four `name` routes (`app.py` `CardName`) whitespace runs become one space and control characters are `422` (`models.clean_name`).
 
 `/v1/cards/search` and `/v1/cards/compare` refuse a request that carries `Sec-Fetch-Site` other than `same-origin` or `none` with `403 {"detail": "cross-site request"}` (`app.py` `_refuse_cross_site`) before any lookup, quota use or shop request. A request without the header (non-browser client, older browser) passes.
 
@@ -308,7 +308,7 @@ Authoritative rules: [`../billing.md`](../billing.md). Code: `web/quota.py` `Quo
 - **One running bulk search per subject** (`RunningGuard`, per process): a second concurrent `optimize` or `optimize/stream` gets `429 {"detail": "a list search is already running", "code": "optimize_running"}` with `Retry-After: 5`; the attempt counted by `reserve` is given back (`DailyCounter.unhit`). A slot not released after `RUN_SLOT_MAX_AGE_S` (900 s) counts as free.
 - **Running list searches in total:** at most `MAX_RUNNING_BULK` (3) per process. A caller without a search of their own over that cap gets `429 {"detail": "too many list searches are running"}` with `Retry-After: 15` and no `code`; the attempt is given back.
 - **Quota disabled** (`CZ_MTG_QUOTA_ENABLED=false`): the card routes call the service directly (`quota: null`, no DB access); for bulk routes `QuotaService.deny_bulk` still applies: anonymous `401`, unverified `402 plan_required`, nothing is counted, no plan card cap, no attempts cap, no running guard. The production guard refuses this setting.
-- The name for a card quota key is resolved **before** the gate (`app.py` `_resolve_for_quota`, `svc.resolve_card`), so an over-limit caller still triggers one Scryfall lookup (cached, with a 5 s deadline and a 45 s failure back-off in the service); the resolved card is handed to the service so it is resolved once.
+- The name for a card quota key is resolved **before** the gate (`app.py` `_resolve_for_quota`, `svc.resolve_card`), from the Scryfall cache alone when the caller has no unit or attempt left (`QuotaService.may_lookup`), so an over-limit caller causes no Scryfall request and a free repeat still works; the resolved card is handed to the service so it is resolved once.
 
 ### `GET /v1/quota`
 `200` with `Cache-Control: no-store`. Quota enabled:

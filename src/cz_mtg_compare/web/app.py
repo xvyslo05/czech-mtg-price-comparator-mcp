@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, time, timedelta
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import anyio
@@ -28,7 +28,7 @@ import httpx
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
-from pydantic import ValidationError
+from pydantic import AfterValidator, ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from starlette.background import BackgroundTask
@@ -40,7 +40,14 @@ from ..db.engine import create_engine_from_settings, session_factory_from_engine
 from ..db.models import Feedback, OAuthIdentity, SearchUsage, Session, User
 from ..decklist import DecklistError, parse_decklist
 from ..fx import published_rate_to_czk
-from ..models import MAX_NAME_LENGTH, Offer, SearchResult, ShopId, ShopStatus
+from ..models import (
+    MAX_NAME_LENGTH,
+    Offer,
+    SearchResult,
+    ShopId,
+    ShopStatus,
+    clean_name,
+)
 from ..name_match import normalize_name
 from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
@@ -152,6 +159,10 @@ CHECK_FALLBACK_BUDGET = 25
 CHECK_SUGGESTION_BUDGET = 20
 # A suggestion is pre-selectable only as a typo fix at least this similar.
 CHECK_CONFIDENT_RATIO = 0.85
+# A card name in the query string: whitespace collapsed, control characters refused (422).
+CardName = Annotated[
+    str, Query(min_length=1, max_length=MAX_NAME_LENGTH), AfterValidator(clean_name)
+]
 # Wrong passwords per account e-mail in this window before each client address
 # is held to one attempt per window for that e-mail.
 LOGIN_FAILURES_PER_ACCOUNT = 10
@@ -449,17 +460,18 @@ def create_app(
             return None
         return JSONResponse(status_code=403, content={"detail": "cross-site request"})
 
-    async def _resolve_for_quota(name: str) -> tuple[CardInfo | None, str]:
+    async def _resolve_for_quota(request: Request, name: str) -> tuple[CardInfo | None, str]:
         """The resolved card (handed on to the service so it is resolved once)
         and the name the quota counts the card under: the Scryfall-confirmed
-        one when the typed name resolves, else the typed name."""
-        card = await svc.resolve_card(name)
+        one when the typed name resolves, else the typed name. A caller who is
+        out of searches for today gets the cached card only."""
+        card = await svc.resolve_card(name, cached_only=not await quota.may_lookup(request))
         return card, name if card is None else shop_listed_name(card)
 
     @app.get("/v1/cards/search", response_model=list[Offer], tags=["cards"])
     async def search_card(
         request: Request,
-        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        name: CardName,
         edition: str | None = Query(default=None, max_length=MAX_NAME_LENGTH),
         in_stock_only: bool = True,
         include_non_playable: bool = False,
@@ -483,7 +495,7 @@ def create_app(
 
         if not quota.enabled:
             return await run(shops)
-        card, canonical = await _resolve_for_quota(name)
+        card, canonical = await _resolve_for_quota(request, name)
         resolved.update(card=card)
         gated = await quota.gate(
             request,
@@ -500,7 +512,7 @@ def create_app(
     @app.get("/v1/cards/compare", response_model=CompareResponse, tags=["cards"])
     async def compare_card(
         request: Request,
-        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        name: CardName,
         edition: str | None = Query(default=None, max_length=MAX_NAME_LENGTH),
         in_stock_only: bool = True,
         include_non_playable: bool = False,
@@ -525,7 +537,7 @@ def create_app(
 
         if not quota.enabled:
             return CompareResponse(**(await run(shops)).model_dump(), quota=None)
-        card, canonical = await _resolve_for_quota(name)
+        card, canonical = await _resolve_for_quota(request, name)
         resolved.update(card=card)
         gated = await quota.gate(
             request,
@@ -544,7 +556,7 @@ def create_app(
 
     @app.get("/v1/cards/lookup", response_model=CardInfo | None, tags=["cards"])
     async def lookup_card(
-        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        name: CardName,
         exact: bool = False,
     ) -> CardInfo | JSONResponse | None:
         if svc.scryfall_backing_off():
@@ -557,7 +569,7 @@ def create_app(
         try:
             return await svc.lookup_card(name, exact=exact)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-            svc.start_scryfall_backoff()
+            svc.start_scryfall_backoff(exc)
             log.warning("scryfall lookup failed: %s", type(exc).__name__)
             return JSONResponse(status_code=502, content={"detail": "Lookup unavailable"})
 
@@ -585,7 +597,7 @@ def create_app(
 
     @app.get("/v1/cards/prints", response_model=PrintsResponse, tags=["cards"])
     async def card_prints(
-        name: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        name: CardName,
     ) -> PrintsResponse | JSONResponse:
         """Paper printings of an exact card name, newest first, one per set."""
         exact_name = name.strip()
@@ -682,7 +694,7 @@ def create_app(
                 try:
                     return await verify(name, count)
                 except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-                    svc.start_scryfall_backoff()
+                    svc.start_scryfall_backoff(exc)
                     log.warning("scryfall name check failed: %s", type(exc).__name__)
                     return unverified(name, count)
 
@@ -711,7 +723,7 @@ def create_app(
         try:
             entries = await asyncio.wait_for(lookup(), CHECK_TIMEOUT_S)
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-            svc.start_scryfall_backoff()
+            svc.start_scryfall_backoff(exc)
             log.warning("scryfall name check failed: %s", type(exc).__name__)
             entries = [unverified(e.name, e.quantity) for e in unique_entries]
         return DecklistCheckResponse(entries=entries, unparsed=parsed.errors)

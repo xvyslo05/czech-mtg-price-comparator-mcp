@@ -32,8 +32,9 @@ Layers, outermost first:
 | Layer | Rule | Symbol |
 |---|---|---|
 | Route `GET /v1/cards/compare` | `name` 1 to `MAX_NAME_LENGTH` (120) characters, `edition` at most 120; violation is a 422 | `web/app.py` `compare_card`; `models.py` `MAX_NAME_LENGTH` (the one source for every route and the decklist parser) |
-| Route `GET /v1/cards/search` | `name` 1 to `MAX_NAME_LENGTH` (120) characters (422 above); `edition` has no length limit at the route (the service never puts it into `SearchQuery`, see below) | `web/app.py` `search_card` |
+| Route `GET /v1/cards/search` | `name` 1 to `MAX_NAME_LENGTH` (120) characters (422 above); `edition` at most 120 (the service never puts it into `SearchQuery`, see below) | `web/app.py` `search_card` |
 | Routes `GET /v1/cards/lookup`, `/v1/cards/prints`, `/v1/cards/autocomplete` (`q`) | same 1 to 120 characters, 422 above | `web/app.py` |
+| All `name` parameters above | cleaned by `clean_name` like `SearchQuery` below, before any lookup; a control character is a 422 | `web/app.py` `CardName` |
 | `SearchQuery` | `name` cleaned by `clean_name` (whitespace runs, tabs, newlines and no-break spaces become one space; control characters, Unicode category Cc, are refused), 1 to 120 characters, empty rejected; `edition` stripped, at most 120, blank becomes `None` | `models.py` `SearchQuery`, `clean_name`, `trim_name`, `trim_edition` |
 | `ShopId` | `shops` / `exclude_shops` must be members of the `ShopId` literal (422 on the HTTP routes) | `models.py` |
 
@@ -49,7 +50,7 @@ Notes:
 ### `CardCompareService.resolve_card(name, *, cached_only=False)`
 
 1. With `cached_only=True`, or while Scryfall is backing off, only `_cached_card(name)` is returned (no request): `scryfall.cached(name)` (the typed name's exact file, else the file of the canonical name an earlier fuzzy lookup found; stale files count), refused unless it is a game card and a plausible match of the typed name.
-2. Inside one `asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S)` (5.0 s) it calls `scryfall.resolve(name, exact=True)`; only if that returns `None` (404) it calls `scryfall.resolve(name, exact=False)` (fuzzy). Both share the one 5 s budget, queueing for the throttle included.
+2. Inside one `asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S)` (5.0 s) it calls `scryfall.resolve(name, exact=True)`; only if that returns `None` (404, or a 400 for a name Scryfall cannot use, which is the query's fault and starts no backoff) it calls `scryfall.resolve(name, exact=False)` (fuzzy). Both share the one 5 s budget, queueing for the throttle included.
 3. Any exception logs `scryfall lookup failed, using typed name unfiltered: <ExceptionName>` and returns `_cached_card(name)`. It also sets the `SCRYFALL_BACKOFF_S` (45.0 s) backoff, except when our own deadline expired or the queue was full (`ScryfallBusy`): those fail open for this caller only. A failed request, or one over `scryfall.REQUEST_TIMEOUT` (4 s), starts the backoff.
 4. A result is rejected (returns `None`) when `card.name` is empty or `is_game_card(card)` is false.
 5. A fuzzy result is additionally rejected unless `is_plausible_suggestion(name, card.name)` or `is_plausible_suggestion(name, shop_listed_name(card))` holds. `is_plausible_suggestion(typed, found)`: after `name_match.normalize_name`, the typed text is contained in the found name, or `difflib.SequenceMatcher(...).ratio() >= CHECK_SUGGESTION_MIN_RATIO` (0.7). Reason (comment in `service.py`): Scryfall's fuzzy match can return an unrelated card (`sol rng` gives `Oathsworn Giant`).
@@ -309,7 +310,7 @@ The web name check `POST /v1/decklists/check` (`web/app.py` `check_decklist`) ha
 
 - A Scryfall lookup that only ran out of our own time budget (queueing included) does not start the backoff, so two slow but answering requests do not; an error or a single request over 4 s does.
 - Every response of the shared client is read in full and capped, and a redirect off the site or off https raises `UnsafeResponse` (architecture doc, "Shared HTTP client").
-- Resolution happens once per request but in two places: with quota enabled the web route resolves first and passes `card=`; without quota `compare_card` resolves. Keep both paths in sync when changing resolution (`tests/test_compare_name_resolution.py`).
+- Resolution happens once per request but in two places: with quota enabled the web route resolves first (from the cache alone when the caller is out of searches, `quota.may_lookup`) and passes `card=`; without quota `compare_card` resolves. Keep both paths in sync when changing resolution (`tests/test_compare_name_resolution.py`).
 - `resolve_card` caches nothing itself: speed comes from the Scryfall disk cache (`exact-` files) and, for typos, the in-memory alias map in `ScryfallClient`. A fuzzy hit is stored on disk only under the canonical name, so a restart forgets typo to canonical mappings (the next typo costs one fuzzy request) but the directory does not grow with misspellings. A fuzzy lookup of a correctly typed name is answered from its `exact-` file, also after a restart.
 - `_name_targets` is awaited after the shop search, so a cold printed-names lookup delays the response by up to 8 s even when all shops answered (not during a Scryfall backoff, and not for 5 minutes after a failed lookup of that card).
 - Results returned from the aggregator share `Offer` objects with the cache (see architecture doc); the filters create new lists but not new offers.
