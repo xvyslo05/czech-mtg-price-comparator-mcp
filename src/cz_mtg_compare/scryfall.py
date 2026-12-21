@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from pydantic import BaseModel
 
 from .http_client import get_client, host_slot
@@ -48,6 +49,17 @@ FAILURE_MEMORY_TTL_S = 300
 ALIAS_CACHE_MAX = 5000
 ALIAS_CACHE_TTL_S = 3600
 POPULAR_TIMEOUT_S = 8.0
+# A request that would have to wait longer than this for its throttle slot is not sent.
+QUEUE_WAIT_MAX_S = 3.0
+# One request, timed by httpx from the moment it is sent, below the callers' 5 s
+# budgets so a hung request is told apart from local queueing.
+REQUEST_TIMEOUT = httpx.Timeout(4.0)
+
+
+class ScryfallBusy(httpx.HTTPError):
+    """Our own request queue is too long, the lookup was not sent. It is an
+    ``httpx.HTTPError`` so every caller that already degrades on a failed lookup
+    handles it; it never starts the backoff."""
 
 
 def _default_cache_dir() -> Path:
@@ -134,6 +146,12 @@ class CardPrint(BaseModel):
     thumb_url: str | None = None
 
 
+def _next_page(body: dict[str, Any]) -> str | None:
+    """The next result page, only when it is on the Scryfall API."""
+    url = body.get("next_page")
+    return url if body.get("has_more") and isinstance(url, str) and url.startswith(f"{API_BASE}/") else None
+
+
 def _to_card_print(payload: dict[str, Any]) -> CardPrint:
     images = payload.get("image_uris")
     if not isinstance(images, dict) or not images:
@@ -211,8 +229,7 @@ class ScryfallClient:
         except OSError as e:
             self._disk = False
             log.warning("scryfall cache directory unusable, disk cache disabled: %r", e)
-        self._last_request_at: float = 0.0
-        self._lock = asyncio.Lock()
+        self._next_request_at = 0.0  # earliest start of the next request (monotonic)
         self._misses: dict[tuple[str, str], float] = {}  # (mode, name) -> expiry (monotonic)
         # typed name -> (expiry, canonical name) of a fuzzy hit; the card itself
         # is on disk under its canonical name only.
@@ -293,11 +310,15 @@ class ScryfallClient:
             log.warning("scryfall cache write failed: %r", e)
 
     async def _throttle(self) -> None:
-        async with self._lock:
-            elapsed = time.monotonic() - self._last_request_at
-            if elapsed < MIN_REQUEST_INTERVAL_S:
-                await asyncio.sleep(MIN_REQUEST_INTERVAL_S - elapsed)
-            self._last_request_at = time.monotonic()
+        """Reserve the next request slot and wait for it. Raises ``ScryfallBusy``
+        when the slot is more than ``QUEUE_WAIT_MAX_S`` away."""
+        now = time.monotonic()
+        start = max(now, self._next_request_at)
+        if start - now > QUEUE_WAIT_MAX_S:
+            raise ScryfallBusy("Scryfall request queue is full")
+        self._next_request_at = start + MIN_REQUEST_INTERVAL_S
+        if start > now:
+            await asyncio.sleep(start - now)
 
     async def resolve(self, name: str, *, exact: bool = False) -> CardInfo | None:
         mode = "exact" if exact else "fuzzy"
@@ -327,6 +348,7 @@ class ScryfallClient:
                 f"{API_BASE}/cards/named",
                 params=params,
                 headers={"Accept": "application/json"},
+                timeout=REQUEST_TIMEOUT,
             )
         if resp.status_code == 404:
             self._remember_miss(mode, name)
@@ -361,6 +383,15 @@ class ScryfallClient:
                     found[name.lower()] = card
         return found, todo
 
+    def cached(self, name: str) -> CardInfo | None:
+        """The card for a typed name from the cache alone (no request, stale
+        files count): its own exact file, else the file of the canonical name an
+        earlier fuzzy lookup found (in-memory alias)."""
+        for key in (name, self._alias_for(name)):
+            if key and (card := self._read_card(self._cache_path("exact", key), None)) is not None:
+                return card
+        return None
+
     def exact_cached(self, names: list[str]) -> dict[str, CardInfo]:
         """Like :meth:`exact_many` but from the on-disk cache only (no requests).
 
@@ -390,6 +421,7 @@ class ScryfallClient:
                         f"{API_BASE}/cards/collection",
                         json={"identifiers": [{"name": n} for n in batch]},
                         headers={"Accept": "application/json"},
+                        timeout=REQUEST_TIMEOUT,
                     )
                 resp.raise_for_status()
                 by_name = {
@@ -427,6 +459,8 @@ class ScryfallClient:
             return set()
         try:
             names = await asyncio.wait_for(self._fetch_printed_names(name), PRINTED_NAMES_TIMEOUT_S)
+        except ScryfallBusy:
+            raise  # nothing was sent: not a failure to remember
         except Exception:
             self._remember_miss("printed-names-failed", name, FAILURE_MEMORY_TTL_S)
             raise
@@ -445,7 +479,9 @@ class ScryfallClient:
         for _ in range(PRINTED_NAMES_MAX_PAGES):
             await self._throttle()
             async with host_slot("api.scryfall.com"):
-                resp = await client.get(url, params=params, headers={"Accept": "application/json"})
+                resp = await client.get(
+                    url, params=params, headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT
+                )
             if resp.status_code == 404:
                 if url == f"{API_BASE}/cards/search" and params is not None:
                     return None
@@ -463,8 +499,8 @@ class ScryfallClient:
                 if faces and all(faces):
                     names.add(" // ".join(faces))
                     names.add(faces[0])
-            url, params = body.get("next_page"), None
-            if not body.get("has_more") or not url:
+            url, params = _next_page(body), None
+            if not url:
                 break
         return names
 
@@ -523,7 +559,9 @@ class ScryfallClient:
         for _ in range(PRINTS_MAX_PAGES):
             await self._throttle()
             async with host_slot("api.scryfall.com"):
-                resp = await client.get(url, params=params, headers={"Accept": "application/json"})
+                resp = await client.get(
+                    url, params=params, headers={"Accept": "application/json"}, timeout=REQUEST_TIMEOUT
+                )
             if resp.status_code == 404:
                 break
             resp.raise_for_status()
@@ -539,8 +577,8 @@ class ScryfallClient:
                 kept = found.get(print_.set_code)
                 if kept is None or _collector_key(print_) < _collector_key(kept):
                     found[print_.set_code] = print_
-            url, params = body.get("next_page"), None
-            if not body.get("has_more") or not url:
+            url, params = _next_page(body), None
+            if not url:
                 break
         return list(found.values())
 
@@ -587,6 +625,7 @@ class ScryfallClient:
                 f"{API_BASE}/cards/autocomplete",
                 params={"q": query},
                 headers={"Accept": "application/json"},
+                timeout=REQUEST_TIMEOUT,
             )
         resp.raise_for_status()
         data = resp.json().get("data") or []

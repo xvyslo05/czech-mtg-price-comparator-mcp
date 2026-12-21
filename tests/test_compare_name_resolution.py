@@ -31,6 +31,9 @@ class FakeScryfall:
         self.hang = hang
         self.calls: list[bool] = []
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         self.calls.append(exact)
         if self.hang:

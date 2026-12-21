@@ -306,10 +306,6 @@ async def test_tolarie_login_posts_csrf_and_creds(monkeypatch: pytest.MonkeyPatc
             return_value=httpx.Response(200, text=TOLARIE_LOGIN_FORM_HTML)
         )
         mock.post(TOLARIE_LOGIN_URL).mock(side_effect=_capture_login)
-        # The 302 follows to "/" — mock that too so follow_redirects doesn't 404.
-        mock.get(re.compile(r"^https://www\.tolarie\.cz/$")).mock(
-            return_value=httpx.Response(200, text="<html></html>")
-        )
         await adapter.login()
 
     body = captured["body"]
@@ -394,9 +390,6 @@ async def test_tolarie_add_to_cart_uses_per_product_url(monkeypatch: pytest.Monk
                 },
             )
         )
-        mock.get(re.compile(r"^https://www\.tolarie\.cz/$")).mock(
-            return_value=httpx.Response(200, text="<html></html>")
-        )
         mock.get(re.compile(r"^https://www\.tolarie\.cz/eshop/cart/add-buy/63411/")).mock(
             side_effect=_capture_cart
         )
@@ -443,12 +436,6 @@ async def test_tolarie_add_to_cart_relogins_on_login_redirect(
                     "set-cookie": "sessionid=session-fresh; Path=/; HttpOnly",
                 },
             )
-        )
-        # Login POST 302s to "/" — httpx follows it under the shared client's
-        # follow_redirects=True default. The login flow itself doesn't read
-        # the homepage; we just need a mock so the request doesn't blow up.
-        mock.get(re.compile(r"^https://www\.tolarie\.cz/$")).mock(
-            return_value=httpx.Response(200, text="<html></html>")
         )
         result = await adapter.add_to_cart("77")
 

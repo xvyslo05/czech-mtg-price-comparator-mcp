@@ -448,7 +448,7 @@ class BlackLotusAdapter(ShopAdapter):
         try:
             return resp.json()
         except ValueError:
-            return {"raw": resp.text}
+            return {"items": [], "note": "cart response was not JSON"}
 
     async def clear_cart(self) -> dict[str, Any]:
         """Remove every item from the blacklotus cart.

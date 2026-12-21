@@ -146,6 +146,9 @@ class _CachedOnlyScryfall:
         card = CardInfo(name="Sol Ring", layout="normal")
         return {n.lower(): card for n in names if n.lower() == "sol ring"}
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         self.calls += 1
         raise httpx.ConnectError("down")

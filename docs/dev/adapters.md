@@ -16,7 +16,7 @@ Source files:
 - `src/cz_mtg_compare/credentials.py` (only the parts adapters use)
 - `docs/adapter-plans/` (history and recon notes per shop)
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 Related documents: [`../adapter-plans/README.md`](../adapter-plans/README.md) (historical recon logs, some outdated, see Gotchas), [`../web-search-contract.md`](../web-search-contract.md) (catalog endpoint, name and edition filtering as seen by API clients), [`../production.md`](../production.md).
 
@@ -168,7 +168,7 @@ class ShopCatalogEntry(BaseModel):
 
 | Symbol | Value / behaviour |
 |---|---|
-| `get_client()` | One shared `httpx.AsyncClient` for the whole process: `follow_redirects=True`, `http2=True`, headers `User-Agent: USER_AGENT` and `Accept-Language: cs-CZ,cs;q=0.9,en;q=0.8`, timeout `DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)`, response hook that handles HTTP 429 (below). Shared cookie jar: the account adapters' login cookies are attached to later search requests too. Re-created if closed. `close_client()` closes it (tests do this after each test, see `tests/conftest.py`). |
+| `get_client()` | One shared `httpx.AsyncClient` for the whole process: `follow_redirects=True` (at most `MAX_REDIRECTS` = 5, https and same site only), response bodies capped at `MAX_RESPONSE_BYTES` = 8 MiB (both raise `http_client.UnsafeResponse`), `http2=True`, headers `User-Agent: USER_AGENT` and `Accept-Language: cs-CZ,cs;q=0.9,en;q=0.8`, timeout `DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)`, response hook that handles HTTP 429 (below). Shared cookie jar: the account adapters' login cookies are attached to later search requests too. Re-created if closed. `close_client()` closes it (tests do this after each test, see `tests/conftest.py`). |
 | `host_slot(host)` | Async context manager: per-host `asyncio.Semaphore(PER_HOST_CONCURRENCY = 3)` plus pacing (below). `host` is normalised by `normalize_host` (lower-case, leading `www.` dropped), so `blacklotus.cz` and `www.blacklotus.cz` are the same key. Pass a bare host, no scheme/port/path (`tests/test_http_pacing.py` checks every literal key). The slot is held only while the request is being sent and the response awaited (the `async with` block around `client.get`); do not parse inside it. |
 | Pacing | `HOST_MIN_INTERVAL_S` (host to seconds): minimum interval between two request *starts* per host, enforced under a per-host lock so concurrent callers queue one interval apart. Defaults from `_load_host_intervals`: `axionnow.com` 0.5, `shop.threeforonetrading.com` 0.5, `gateway.mtgspot.pl` 0.25, `untap.cz` 0.25, `magicstore.it` 0.5 (the search page is about 1 MB); other hosts have no pacing. Override with `CZ_MTG_HOST_MIN_INTERVAL` (`HOST_MIN_INTERVAL_ENV`), format `host=seconds,host=seconds`; invalid values raise `ValueError` at import time; `0` disables pacing for a host. |
 | HTTP 429 | `_on_response` hook: on a 429 the client calls `pause_host(host, _retry_after_s(Retry-After))`: header as seconds or HTTP date, missing/unparseable `RETRY_AFTER_DEFAULT_S = 5.0`, capped at `RETRY_AFTER_MAX_S = 30.0`. New requests to that host wait in `host_slot`. The aggregator does not count such a 429 as a shop fault when `pause_recorded(host)` is true (record kept `_PAUSE_RECORD_TTL_S = 120.0` s). The adapters never retry a 429 themselves. |
@@ -221,6 +221,8 @@ Only `MagicStoreAdapter` talks to Scryfall itself: the shop lists Italian titles
 `filter_playable(offers)` drops offers whose `card_name` or `edition` matches `art series`, `art card`, `oversized`, `helper card`, `tip card`, `checklist card`, `spindown`. Called inside the adapters listed per shop (column "filter_playable" below) and again by the aggregator. `is_tournament_illegal` is used by the optimizer, not by adapters.
 
 ## Account features (login, cart)
+
+The `najada` and `tolarie` login posts use `follow_redirects=False`, so credentials are never re-sent to a redirect target. `view_cart` of `blacklotus` and `untap` answers `{"items": [], "note": "cart response was not JSON"}` when the shop does not send JSON; the page is not echoed. `tolarie` cart rows are `{"cart_item_id", "row_text"}`.
 
 | Shop | `supports_login` | `supports_cart` | Credentials | Mechanism |
 |---|---|---|---|---|

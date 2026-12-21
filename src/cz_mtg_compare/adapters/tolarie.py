@@ -272,6 +272,7 @@ class TolarieAdapter(ShopAdapter):
                     "next": "/",
                 },
                 headers={"Referer": LOGIN_URL},
+                follow_redirects=False,  # never re-send credentials elsewhere
             )
         # Django auth redirects to ``next`` on success; on failure it re-renders
         # the form with an error message inside the same 200 response.
@@ -418,7 +419,6 @@ class TolarieAdapter(ShopAdapter):
             items.append(
                 {
                     "cart_item_id": m.group(1),
-                    "remove_url": href if href.startswith("http") else BASE + href,
                     "row_text": row_text,
                 }
             )

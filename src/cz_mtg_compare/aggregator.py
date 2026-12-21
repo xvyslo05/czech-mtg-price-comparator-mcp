@@ -36,6 +36,8 @@ CACHE_TTL_S = 600.0  # 10 min
 # A result the adapter's soft deadline cut short is cached only briefly.
 PARTIAL_CACHE_TTL_S = 60.0
 CACHE_MAX_ENTRIES = 5000
+# Offers held by the result cache over all entries (bounds its memory).
+CACHE_MAX_OFFERS = 100_000
 
 # Per-shop circuit breaker: after this many consecutive failed searches a shop
 # is skipped for the cooldown, then a single trial request probes it again.
@@ -189,7 +191,9 @@ class Aggregator:
         self._cooldown_s = cooldown_s if cooldown_s is not None else _cooldown_s()
         self._time = time_func
         self._adapters: list[ShopAdapter] = list(adapters) if adapters is not None else build_default_adapters()
-        self._cache: TTLCache[list[Offer]] = TTLCache(CACHE_TTL_S, max_entries=CACHE_MAX_ENTRIES)
+        self._cache: TTLCache[list[Offer]] = TTLCache(
+            CACHE_TTL_S, max_entries=CACHE_MAX_ENTRIES, max_weight=CACHE_MAX_OFFERS, weigh=len
+        )
         self._last_status: dict[ShopId, ShopStatus] = {
             a.shop_id: ShopStatus(shop=a.shop_id, ok=True) for a in self._adapters
         }
@@ -237,6 +241,7 @@ class Aggregator:
         extra_names: Iterable[str] = (),
         *,
         cache_only: Iterable[ShopId] = (),
+        count_faults: bool = True,
     ) -> SearchResult:
         """Search selected shops and return query-scoped status from this call.
 
@@ -258,6 +263,9 @@ class Aggregator:
         is cached, and otherwise not asked at all: they get an ``error`` row
         with code ``timeout`` (the decklist optimizer passes shops that timed
         out repeatedly in the same list). The breaker is not touched.
+
+        ``count_faults=False`` (the name is not a confirmed card name) keeps
+        failures of this search from counting toward a breaker; successes count.
         """
         started = perf_counter()
         target_ids = set(shops) if shops is not None else None
@@ -292,6 +300,7 @@ class Aggregator:
                     cache_only=adapter.shop_id in cache_only_ids,
                     several_shops=several_shops,
                     shop_round=shop_round,
+                    count_faults=count_faults,
                 )
                 for adapter in adapters
             )
@@ -411,6 +420,7 @@ class Aggregator:
         cache_only: bool = False,
         several_shops: bool = False,
         shop_round: _Round | None = None,
+        count_faults: bool = True,
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         """One logical shop search (all sub-queries) = one breaker outcome.
 
@@ -437,7 +447,7 @@ class Aggregator:
 
         try:
             return await self._search_shop_in_round(
-                adapter, queries, cache_only, several_shops, shop_round, finish_round
+                adapter, queries, cache_only, several_shops, shop_round, finish_round, count_faults
             )
         finally:
             finish_round()
@@ -450,6 +460,7 @@ class Aggregator:
         several_shops: bool,
         shop_round: _Round | None,
         finish_round: Callable[[], None],
+        count_faults: bool,
     ) -> tuple[ShopAdapter, ShopSearchResult, list[Offer], int, str | None]:
         outcomes: list[str] = []
         mode = "pass"
@@ -504,6 +515,8 @@ class Aggregator:
             outcome = "fault"
         else:
             outcome = "neutral"
+        if outcome == "fault" and not count_faults:
+            outcome = "neutral"  # not a confirmed card name: the failure may be the query's doing
         if (
             outcome == "fault"
             and several_shops

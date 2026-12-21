@@ -10,7 +10,7 @@ Source files:
 - `src/cz_mtg_compare/adapters/base.py` (capability flags, `AccountFeatureNotSupported`, default account methods)
 - `src/cz_mtg_compare/adapters/__init__.py` (`build_default_adapters`)
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
 
 ## Transport and process
 
@@ -33,7 +33,7 @@ All tools delegate to `default_service`; the wrappers add no logic (the logic an
 | `shop_account_capabilities` | none | `list[dict]` | One row per **enabled** adapter: `shop`, `supports_login`, `supports_cart`, `supports_watchlist`, `credentials_configured` (`credentials.has_credentials`: both `CZ_MTG_<SHOP>_USER` and `_PASS` non-blank; `op://` references are not resolved). The web route `/v1/shops/capabilities` returns the same rows without `credentials_configured`. |
 | `shop_login` | `shop: ShopId` | `{"shop": ..., "ok": true}` | `service.shop_login`: `_require_adapter` then `require_login` then `adapter.login()`. |
 | `add_to_cart` | `shop: ShopId`, `shop_ref: str`, `count: int = 1` | the shop's raw response (dict) | `require_capability(adapter, "cart")` then `adapter.add_to_cart(shop_ref, count=count)`. `shop_ref` must be passed through verbatim from an `Offer`. |
-| `view_cart` | `shop` | dict | `require_capability(.., "cart")`, `adapter.view_cart()`. |
+| `view_cart` | `shop` | dict | `require_capability(.., "cart")`, `adapter.view_cart()`. A `blacklotus` (or `untap`) response that is not JSON gives `{"items": [], "note": "cart response was not JSON"}`; `tolarie` rows carry `cart_item_id` and `row_text`. Login posts never follow redirects (`najada`, `tolarie`, `blacklotus`, `untap`). |
 | `clear_cart` | `shop` | `{"removed_items": N}` | Destructive; the tool docstring tells the model to confirm first. |
 | `add_to_watchlist` | `shop`, `shop_ref` | dict | `require_capability(.., "watchlist")`. No adapter sets `supports_watchlist = True` at this commit, so it always raises `AccountFeatureNotSupported`. |
 

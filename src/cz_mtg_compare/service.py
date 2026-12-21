@@ -32,7 +32,7 @@ from .optimizer import (
     ResolvedName,
     Strategy,
 )
-from .scryfall import CardInfo, ScryfallClient
+from .scryfall import CardInfo, ScryfallBusy, ScryfallClient
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +132,11 @@ def shop_listed_name(card: CardInfo) -> str:
     return card.name
 
 
+def _is_confirmed_name(query_name: str, card: CardInfo | None) -> bool:
+    """Whether the name sent to the shops is one Scryfall confirmed for ``card``."""
+    return card is not None and query_name.casefold() in {card.name.casefold(), shop_listed_name(card).casefold()}
+
+
 class CardCompareService:
     def __init__(
         self,
@@ -148,8 +153,11 @@ class CardCompareService:
         """True while Scryfall lookups are skipped after a recent failure."""
         return time.monotonic() < self._scryfall_down_until
 
-    def start_scryfall_backoff(self) -> None:
-        """Skip Scryfall lookups for ``SCRYFALL_BACKOFF_S`` seconds."""
+    def start_scryfall_backoff(self, exc: BaseException | None = None) -> None:
+        """Skip Scryfall lookups for ``SCRYFALL_BACKOFF_S`` seconds. A full local
+        queue (``ScryfallBusy``) says nothing about Scryfall and is ignored."""
+        if isinstance(exc, ScryfallBusy):
+            return
         self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
 
     async def search_card(
@@ -230,6 +238,7 @@ class CardCompareService:
                 shops=shops,
                 exclude_shops=exclude_shops,
                 extra_names=extra_names,
+                count_faults=_is_confirmed_name(query.name, card),
             )
             targets = await targets_task
             codes, other_codes = await codes_task if codes_task is not None else (frozenset(), frozenset())
@@ -273,28 +282,41 @@ class CardCompareService:
             frozenset(p.set_code for p in prints if p.set_code),
         )
 
-    async def resolve_card(self, name: str) -> CardInfo | None:
+    def _cached_card(self, name: str) -> CardInfo | None:
+        """A usable card for ``name`` from the Scryfall cache alone."""
+        card = self.scryfall.cached(name)
+        if card is None or not card.name or not is_game_card(card):
+            return None
+        if not (is_plausible_suggestion(name, card.name) or is_plausible_suggestion(name, shop_listed_name(card))):
+            return None
+        return card
+
+    async def resolve_card(self, name: str, *, cached_only: bool = False) -> CardInfo | None:
         """Scryfall card for a typed name: exact, else a plausible fuzzy hit.
 
         Both lookups share one ``SCRYFALL_LOOKUP_TIMEOUT_S`` deadline. ``None``
         when nothing was found, the fuzzy hit is unrelated, the hit is not a
         game card (token, vanguard, ...), or Scryfall failed (fail open:
-        callers then use the typed name unfiltered). A failure also skips
-        lookups for ``SCRYFALL_BACKOFF_S`` seconds.
+        callers then use the typed name unfiltered). Our own deadline (queueing
+        included) and a full queue fail open for this caller only; a failed
+        request, or one over ``scryfall.REQUEST_TIMEOUT``, also skips lookups
+        for ``SCRYFALL_BACKOFF_S`` seconds. The cache answers meanwhile, and
+        is all that is asked with ``cached_only``.
         """
-        if time.monotonic() < self._scryfall_down_until:
-            return None
+        if cached_only or self.scryfall_backing_off():
+            return self._cached_card(name)
         fuzzy = False
         try:
-            async with asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S):
+            async with asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S) as budget:
                 card = await self.scryfall.resolve(name, exact=True)
                 if card is None:
                     fuzzy = True
                     card = await self.scryfall.resolve(name, exact=False)
         except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
-            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            if not budget.expired():
+                self.start_scryfall_backoff(exc)
             log.warning("scryfall lookup failed, using typed name unfiltered: %s", type(exc).__name__)
-            return None
+            return self._cached_card(name)
         if card is None or not card.name or not is_game_card(card):
             return None
         if fuzzy and not (
@@ -346,7 +368,7 @@ class CardCompareService:
         except SuggestionUnavailable:
             raise
         except Exception as exc:
-            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            self.start_scryfall_backoff(exc)
             log.warning("scryfall suggestion lookup failed: %s", type(exc).__name__)
             raise SuggestionUnavailable("scryfall failed") from exc
         return None
@@ -380,9 +402,11 @@ class CardCompareService:
         if time.monotonic() < self._scryfall_down_until:
             return None
         try:
-            card = await asyncio.wait_for(self.scryfall.resolve(name, exact=True), SCRYFALL_LOOKUP_TIMEOUT_S)
+            async with asyncio.timeout(SCRYFALL_LOOKUP_TIMEOUT_S) as budget:
+                card = await self.scryfall.resolve(name, exact=True)
         except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
-            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            if not budget.expired():
+                self.start_scryfall_backoff(exc)
             log.warning("scryfall exact lookup failed, name searched as typed: %s", type(exc).__name__)
             return None
         return card if is_game_card(card) else None
@@ -472,7 +496,7 @@ class CardCompareService:
                 # Keep what the cache and finished batches gave.
                 cards.update(getattr(exc, "partial", {}))
                 collection_ok = False
-                self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+                self.start_scryfall_backoff(exc)
                 log.warning("scryfall collection lookup failed, unresolved names searched as typed: %s", type(exc).__name__)
             if collection_ok:
                 misses = [n for n in lookups if n.lower() not in cards][:DECKLIST_RESOLVE_FALLBACK_BUDGET]
@@ -485,7 +509,7 @@ class CardCompareService:
         try:
             await asyncio.wait_for(resolve(), DECKLIST_RESOLVE_TIMEOUT_S)
         except TimeoutError:
-            self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
+            self.start_scryfall_backoff()
             log.warning("decklist name resolution timed out, keeping the names resolved so far")
             return {**self._resolved_names(cards, lookups), **resolved}
         except Exception as exc:  # noqa: BLE001 - name resolution is best effort

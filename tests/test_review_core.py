@@ -108,6 +108,8 @@ async def test_offer_with_foreign_link_is_dropped_and_logged(caplog):
         ("http://magicmadhouse.co.uk/x", "magicmadhouse.co.uk", False),
         ("https://x.cz/", "www.shop.cz", False),
         ("ftp://shop.cz/", "shop.cz", False),
+        ("https://evil.example\\@magicmadhouse.co.uk/x", "magicmadhouse.co.uk", False),
+        ("https://magicmadhouse.co.uk\\@evil.example/x", "magicmadhouse.co.uk", False),
     ],
 )
 def test_is_same_site(url, host, expected):

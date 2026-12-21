@@ -43,6 +43,7 @@ async def test_cache_key_normalises_name_case_and_whitespace():
     await agg.search(SearchQuery(name="Lightning Bolt"))
     await agg.search(SearchQuery(name="  lightning bolt  "))
     await agg.search(SearchQuery(name="LIGHTNING BOLT"))
+    await agg.search(SearchQuery(name="Lightning  Bolt"))
 
     assert adapter.call_count == 1
 

@@ -407,7 +407,7 @@ class UntapAdapter(ShopAdapter):
         try:
             return resp.json()
         except ValueError:
-            return {"raw": resp.text}
+            return {"items": [], "note": "cart response was not JSON"}
 
     async def clear_cart(self) -> dict[str, Any]:
         """Remove every item from the untap cart. Prestashop removes a line by

@@ -16,6 +16,9 @@ class FakeScryfall:
         self._prints = prints
         self.prints_calls = 0
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         if isinstance(self.card, Exception):
             raise self.card

@@ -207,6 +207,7 @@ class NajadaAdapter(ShopAdapter):
                 AUTH_LOGIN_URL,
                 json={"email": creds.username, "password": creds.password},
                 headers={"Accept": "application/json", "Origin": SHOP_BASE},
+                follow_redirects=False,  # never re-send credentials elsewhere
             )
         if resp.status_code == 400:
             self._auth_token = None
