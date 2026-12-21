@@ -1334,8 +1334,10 @@ def create_app(
         factory = request.app.state.session_factory
         expected_state = cur_session.oauth_state if cur_session is not None else None
         # Language of the site the flow started on; "." is not in the token's alphabet.
+        # Without a stored state (a repeated callback, no cookie) the query's suffix picks
+        # the language of the error page: only one of two fixed prefixes, nothing is trusted.
         site = public_base_url + site_prefix(
-            "en" if (expected_state or "").endswith(_STATE_EN_SUFFIX) else "cs"
+            "en" if (expected_state or state or "").endswith(_STATE_EN_SUFFIX) else "cs"
         )
 
         def to_site(reason: str) -> RedirectResponse:

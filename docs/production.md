@@ -420,11 +420,11 @@ repository is private; the server never needs access to it):
 scripts/deploy.sh <admin>@cardtutor.example
 ```
 
-It runs `npm ci`, `npm run build:css`, `npm test`, `npm run check` and
-`npm run check:launch` (all must pass) and uploads `src/` **without**
-`src/styles/` to `/var/www/cardtutor/releases/<release-id>/`,
+It runs `npm ci`, `npm run build`, `npm test`, `npm run check` and
+`npm run check:launch` (all must pass) and uploads the built `dist/`
+(pages in both languages, scripts, CSS) to `/var/www/cardtutor/releases/<release-id>/`,
 then switches `/var/www/cardtutor/current` atomically. Never ship
-`src/styles/`, `node_modules/` or `server.mjs` (the dev server is
+`src/` (its pages are unrendered templates), `node_modules/` or `server.mjs` (the dev server is
 never run in production).
 
 Then verify from your machine:
@@ -842,7 +842,7 @@ implements all of these. If you ever use another proxy, it must too.
   with status 404.
 - Do not log the `token` query parameter of the e-mail links nor the `Referer`
   header (the access log filter deletes both).
-- Copy the web files without the style sources (`src/styles/`);
+- Copy the built `dist/`, not `src/` (unrendered page templates, style sources);
   `scripts/deploy.sh` in the web repository does this.
 
 Caddy replaces any client-sent `X-Forwarded-For` for untrusted peers, which is

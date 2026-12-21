@@ -101,6 +101,9 @@ def test_google_returns_to_the_language_it_started_in(tmp_path, query, prefix):
         assert len(state) <= 64  # sessions.oauth_state column
         r = client.get(f"/v1/auth/oauth/google/callback?error=access_denied&state={state}")
         assert r.headers["location"] == f"{origin}{prefix}/auth.html?oauth_error=cancelled"
+        # The same callback again: its state is spent, the language of the error page stays.
+        r = client.get(f"/v1/auth/oauth/google/callback?code=c&state={state}")
+        assert r.headers["location"] == f"{origin}{prefix}/auth.html?oauth_error=failed"
         r = client.get(f"/v1/auth/oauth/google/callback?code=c&state={start()}")
         assert r.headers["location"] == f"{origin}{prefix}/"
 
