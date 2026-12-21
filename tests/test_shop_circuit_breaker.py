@@ -13,7 +13,7 @@ from cz_mtg_compare.models import SearchQuery
 from cz_mtg_compare.service import CardCompareService
 from cz_mtg_compare.web.app import create_app
 
-from ._factories import StubAdapter, make_offer
+from ._factories import FakeScryfall, StubAdapter, fake_card, make_offer
 
 
 class _Clock:
@@ -756,7 +756,8 @@ async def test_non_trial_finishing_does_not_release_trial():
 def test_v1_shops_reports_open_shop_over_http():
     adapter = StubAdapter("tolarie", raise_exc=httpx.ConnectError("https://secret.example/?token=abc"))
     agg = Aggregator([adapter], failure_threshold=1, cooldown_s=900.0)
-    service = CardCompareService(aggregator=agg)
+    known = {name.lower(): fake_card(name) for name in ("Lightning Bolt", "Counterspell")}
+    service = CardCompareService(aggregator=agg, scryfall=FakeScryfall(exact=known, resolvable=known))
     with TestClient(create_app(service)) as client:
         first = client.get("/v1/cards/compare", params={"name": "Lightning Bolt"})
         assert first.json()["shops"][0]["error"]["code"] == "adapter_error"

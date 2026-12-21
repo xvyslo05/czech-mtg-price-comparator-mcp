@@ -31,6 +31,9 @@ class _FakeScryfall:
         self._table = {k.lower(): v for k, v in table.items()}
         self.calls: list[tuple[str, bool]] = []
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name: str, *, exact: bool = False) -> CardInfo | None:
         self.calls.append((name, exact))
         return self._table.get(name.lower())

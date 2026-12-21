@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
@@ -13,6 +14,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import __version__
+
+log = logging.getLogger(__name__)
+# httpx logs every outgoing URL (searched card names included) at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _PACKAGE = "cz-mtg-compare-mcp"
 _FALLBACK_HOMEPAGE = "https://github.com/xvyslo05/czech-mtg-price-comparator"
@@ -41,11 +46,23 @@ def build_user_agent() -> str:
 USER_AGENT = build_user_agent()
 DEFAULT_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 PER_HOST_CONCURRENCY = 3
+# Largest decoded response body accepted, and the longest redirect chain.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_REDIRECTS = 5
+# Request extension holding the host a redirect chain started at (httpx copies
+# extensions to the redirect requests).
+_ORIGIN_EXTENSION = "cz_mtg_origin_host"
 
 HOST_MIN_INTERVAL_ENV = "CZ_MTG_HOST_MIN_INTERVAL"
 RETRY_AFTER_DEFAULT_S = 5.0
 RETRY_AFTER_MAX_S = 30.0
 _PAUSE_RECORD_TTL_S = 120.0
+
+
+class UnsafeResponse(httpx.HTTPError):
+    """Raised by the shared client's hooks for a response above
+    ``MAX_RESPONSE_BYTES`` or a request that leaves https or the site it started
+    at. It is not an ``httpx.TransportError``."""
 
 
 def normalize_host(host: str) -> str:
@@ -136,12 +153,38 @@ def pause_recorded(host: str) -> bool:
     return at is not None and _now() - at <= _PAUSE_RECORD_TTL_S
 
 
+async def _on_request(request: httpx.Request) -> None:
+    """Runs for every hop of a redirect chain: https only, and only within the
+    site the chain started at (a subdomain may redirect to its parent and back)."""
+    origin = request.extensions.setdefault(_ORIGIN_EXTENSION, request.url.host)
+    host = request.url.host
+    if request.url.scheme == "https" and (
+        is_same_site(f"https://{host}/", origin) or is_same_site(f"https://{origin}/", host)
+    ):
+        return
+    log.warning("blocked request to %s (started at %s)", host, origin)
+    exc = UnsafeResponse("request leaves https or the site it started at")
+    exc.request = request
+    raise exc
+
+
 async def _on_response(response: httpx.Response) -> None:
     if response.status_code == 429:
         pause_host(
             response.request.url.host,
             _retry_after_s(response.headers.get("Retry-After")),
         )
+    # Read the body here, decoded and capped; redirect responses included.
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > MAX_RESPONSE_BYTES:
+            exc = UnsafeResponse("response too large")
+            exc.request = response.request
+            raise exc
+        chunks.append(chunk)
+    response._content = b"".join(chunks)  # what aread() would set; the body is read once, here
 
 
 async def get_client() -> httpx.AsyncClient:
@@ -157,8 +200,9 @@ async def get_client() -> httpx.AsyncClient:
                 },
                 timeout=DEFAULT_TIMEOUT,
                 follow_redirects=True,
+                max_redirects=MAX_REDIRECTS,
                 http2=True,
-                event_hooks={"response": [_on_response]},
+                event_hooks={"request": [_on_request], "response": [_on_response]},
             )
     return _client
 
@@ -175,6 +219,8 @@ def is_same_site(url: str, host: str) -> bool:
     (a leading ``www.`` is ignored on both sides). Deliberately no "last two
     labels" shortcut: that is wrong for suffixes like ``co.uk``. Shop-supplied
     hrefs must pass this before being fetched server-side or shown as links."""
+    if "\\" in url:
+        return False  # browsers read a backslash as a slash, Python does not
     try:
         # urlsplit itself raises ValueError on a malformed host ("https://[x]/");
         # a bad shop href must be a "no", never an exception for the caller.

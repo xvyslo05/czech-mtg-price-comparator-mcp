@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Literal
@@ -69,6 +70,16 @@ class Condition(str, Enum):  # noqa: UP042 - keep (str, Enum): StrEnum changes s
 MAX_NAME_LENGTH = 120
 
 
+def clean_name(value: str) -> str:
+    """A card name as every layer uses it: whitespace runs (tabs, newlines,
+    no-break spaces) collapsed to one space, ends trimmed. Control characters
+    (Unicode category Cc) are refused. May return an empty string."""
+    value = " ".join(value.split())
+    if any(unicodedata.category(ch) == "Cc" for ch in value):
+        raise ValueError("name must not contain control characters")
+    return value
+
+
 class SearchQuery(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_LENGTH)
     edition: str | None = Field(default=None, max_length=120)
@@ -81,7 +92,7 @@ class SearchQuery(BaseModel):
     @field_validator("name")
     @classmethod
     def trim_name(cls, value: str) -> str:
-        value = value.strip()
+        value = clean_name(value)
         if not value:
             raise ValueError("name must contain non-whitespace characters")
         return value

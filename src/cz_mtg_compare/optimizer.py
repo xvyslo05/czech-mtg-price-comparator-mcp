@@ -566,6 +566,7 @@ class DecklistOptimizer:
                         exclude_shops=deny_filter,
                         extra_names=card.extra_names if card else (),
                         cache_only=skipped,
+                        count_faults=card is not None or resolve_names is None,
                     )
                 failures = card_failures.setdefault(entry.name.lower(), {})
                 for shop_result in result.shops:
@@ -616,6 +617,7 @@ class DecklistOptimizer:
                         exclude_shops=deny_filter,
                         extra_names=card.extra_names if card else (),
                         cache_only=list(slow_shops),
+                        count_faults=card is not None or resolve_names is None,
                     )
                 failures = card_failures[entry.name.lower()]
                 for shop_result in result.shops:

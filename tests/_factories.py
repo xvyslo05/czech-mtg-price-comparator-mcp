@@ -141,6 +141,9 @@ class FakeScryfall:
     def exact_cached(self, names):
         return {n.lower(): self.exact[n.lower()] for n in names if n.lower() in self.exact}
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         assert exact is True
         self.resolve_calls.append(name)

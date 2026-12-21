@@ -46,6 +46,9 @@ class _OfflineScryfall:
     so every name stays unresolved and tests never touch the network or the
     developer's real Scryfall cache."""
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         return None
 

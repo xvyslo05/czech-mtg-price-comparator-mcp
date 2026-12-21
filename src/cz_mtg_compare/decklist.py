@@ -5,7 +5,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
-from .models import MAX_NAME_LENGTH
+from .models import MAX_NAME_LENGTH, clean_name
 
 MAX_TOTAL_CARDS = 1000  # Generous sanity cap; the per-plan distinct-card cap bounds the cost.
 MAX_LINE_LENGTH = 300  # After whitespace collapsing; longer lines are reported, not matched.
@@ -176,6 +176,11 @@ def parse_decklist(text: str) -> DecklistParseResult:
                 qty = int(t.group(1) or t.group(2))
                 name = name[: t.start()]
             if qty <= 0 or not name or name.isdigit():
+                errors.append(f"line {i}: invalid entry {shown!r}")
+                continue
+            try:
+                clean_name(name)  # control characters
+            except ValueError:
                 errors.append(f"line {i}: invalid entry {shown!r}")
                 continue
             if len(name) > MAX_NAME_LENGTH:

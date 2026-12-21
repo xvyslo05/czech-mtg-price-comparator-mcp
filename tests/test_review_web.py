@@ -182,6 +182,9 @@ class _FailingScryfall:
     def exact_cached(self, names):
         return {}  # nothing on disk: during the backoff the lookup answers 502
 
+    def cached(self, name):
+        return None
+
     async def resolve(self, name, *, exact=False):
         self.calls += 1
         raise httpx.ConnectError("secret host down")
