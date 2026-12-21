@@ -25,7 +25,7 @@ SyslogIdentifier=cardtutor-backup
 NoNewPrivileges=true
 ProtectSystem=strict
 # /var/lib/cardtutor: sqlite3 (as user cardtutor) reads the live database and writes
-# its temporary copy there before backup.sh moves it to /var/backups/cardtutor.
+# its temporary copy there before backup.sh copies it to /var/backups/cardtutor.
 ReadWritePaths=/var/backups/cardtutor /var/lib/cardtutor
 # read-only, not true: an SFTP restic repository authenticates with root's key
 # and known_hosts in /root/.ssh.

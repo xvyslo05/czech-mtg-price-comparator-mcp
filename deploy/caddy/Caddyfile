@@ -6,6 +6,12 @@
 # this file by hand:
 #   CARDTUTOR_DOMAIN=cardtutor.example caddy validate --config deploy/caddy/Caddyfile --adapter caddyfile
 
+{
+	# Admin API on a unix socket in a directory only the caddy user can enter
+	# (/run/caddy, created by the systemd drop-in provision.sh installs).
+	admin unix//run/caddy/admin.sock
+}
+
 (security_headers) {
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -27,6 +33,7 @@
 
 	# The e-mail links carry a one-time token in the query string: never log it,
 	# nor let it reach the log through the Referer of the page's asset requests.
+	# code and state come with the Google sign-in callback: not logged either.
 	# Retention: rotated files older than 14 days (336h) are deleted. Caddy
 	# rotates by size only (roll_size), so the active file can hold older lines
 	# until it fills up; keep roll_size small.
@@ -41,6 +48,8 @@
 			fields {
 				request>uri query {
 					delete token
+					delete code
+					delete state
 				}
 				request>headers>Referer delete
 			}

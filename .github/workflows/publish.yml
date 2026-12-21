@@ -21,20 +21,29 @@ jobs:
     name: Build distributions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
+      # The build tools and the build backend come from the hash-locked file, and
+      # the build runs without isolation, so nothing unpinned is downloaded.
       - name: Install build tooling
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install build
+          python -m pip install --require-hashes --only-binary :all: -r requirements.lock
 
       - name: Build sdist + wheel
-        run: python -m build
+        run: python -m build --no-isolation
+
+      # Before the smoke test, which installs unpinned dependencies: they must not
+      # be able to touch what gets published. A failed smoke test still stops the publish job.
+      - name: Upload distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/
 
       - name: Smoke-test the wheel installs and the entry point loads
         run: |
@@ -43,12 +52,6 @@ jobs:
           # The MCP server speaks stdio — sending an EOF should make it exit cleanly.
           .smoke/bin/cz-mtg-compare-mcp < /dev/null || true
           .smoke/bin/python -c "import cz_mtg_compare; print(cz_mtg_compare.__version__)"
-
-      - name: Upload distributions
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
 
   publish-pypi:
     name: Publish to PyPI
@@ -64,10 +67,10 @@ jobs:
       url: https://pypi.org/p/cz-mtg-compare-mcp
     steps:
       - name: Download distributions
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
           path: dist/
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
