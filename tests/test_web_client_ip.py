@@ -39,6 +39,7 @@ def test_web_entry_point_passes_trusted_proxies(monkeypatch):
         monkeypatch.delenv("CZ_MTG_TRUSTED_PROXIES", raising=False)
         main()
         assert run.call_args.kwargs["proxy_headers"] is True
+        assert run.call_args.kwargs["access_log"] is False
         assert run.call_args.kwargs["forwarded_allow_ips"] == "127.0.0.1"
         monkeypatch.setenv("CZ_MTG_TRUSTED_PROXIES", "10.0.0.0/8")
         main()

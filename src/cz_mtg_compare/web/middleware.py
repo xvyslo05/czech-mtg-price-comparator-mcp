@@ -152,14 +152,14 @@ class CSRFMiddleware:
                 status_code=403,
                 content={"detail": "csrf token missing"},
             )
-        if not hmac.compare_digest(header_token, cookie_token):
+        if not hmac.compare_digest(header_token.encode(), cookie_token.encode()):
             return JSONResponse(
                 status_code=403,
                 content={"detail": "csrf token mismatch"},
             )
 
         session = getattr(request.state, "session", None)
-        if session is not None and not hmac.compare_digest(session.csrf_token, header_token):
+        if session is not None and not hmac.compare_digest(session.csrf_token.encode(), header_token.encode()):
             return JSONResponse(
                 status_code=403,
                 content={"detail": "csrf token does not match session"},
