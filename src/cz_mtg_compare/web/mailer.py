@@ -20,6 +20,8 @@ from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from typing import Protocol
 
+from .lang import Lang
+
 log = logging.getLogger(__name__)
 
 
@@ -31,10 +33,12 @@ class Mailer(Protocol):
     """
 
     async def send_verification_email(
-        self, *, to: str, verification_url: str
+        self, *, to: str, verification_url: str, lang: Lang = "cs"
     ) -> None: ...
 
-    async def send_password_reset_email(self, *, to: str, reset_url: str) -> None: ...
+    async def send_password_reset_email(
+        self, *, to: str, reset_url: str, lang: Lang = "cs"
+    ) -> None: ...
 
 
 class LoggingMailer:
@@ -45,10 +49,14 @@ class LoggingMailer:
     need to be delivered — swap it for a real Mailer there.
     """
 
-    async def send_verification_email(self, *, to: str, verification_url: str) -> None:
+    async def send_verification_email(
+        self, *, to: str, verification_url: str, lang: Lang = "cs"
+    ) -> None:
         log.info("verification email: to=%s url=%s", to, verification_url)
 
-    async def send_password_reset_email(self, *, to: str, reset_url: str) -> None:
+    async def send_password_reset_email(
+        self, *, to: str, reset_url: str, lang: Lang = "cs"
+    ) -> None:
         log.info("password reset email: to=%s url=%s", to, reset_url)
 
 
@@ -89,6 +97,40 @@ class MailBudget:
         self._spent += 1
         return True
 
+
+# (subject, body) per language; ``{url}`` is the one-time link.
+_VERIFICATION_TEXTS: dict[Lang, tuple[str, str]] = {
+    "cs": (
+        "Card Tutor – ověření e-mailu",
+        "Ahoj,\n\n"
+        "pro ověření e-mailu otevři tento odkaz:\n"
+        "{url}\n\n"
+        "Pokud sis účet nezakládal(a), tento e-mail ignoruj.\n",
+    ),
+    "en": (
+        "Card Tutor – verify your email",
+        "Hi,\n\n"
+        "to verify your email address, open this link:\n"
+        "{url}\n\n"
+        "If you did not create an account, ignore this email.\n",
+    ),
+}
+_RESET_TEXTS: dict[Lang, tuple[str, str]] = {
+    "cs": (
+        "Card Tutor – obnovení hesla",
+        "Ahoj,\n\n"
+        "pro nastavení nového hesla otevři tento odkaz:\n"
+        "{url}\n\n"
+        "Pokud jsi o obnovení hesla nežádal(a), tento e-mail ignoruj.\n",
+    ),
+    "en": (
+        "Card Tutor – reset your password",
+        "Hi,\n\n"
+        "to set a new password, open this link:\n"
+        "{url}\n\n"
+        "If you did not ask for a password reset, ignore this email.\n",
+    ),
+}
 
 _SECURITY_MODES = ("starttls", "ssl", "none")
 _SMTP_TIMEOUT_SECONDS = 15
@@ -147,30 +189,18 @@ class SmtpMailer:
                 client.login(self.user, self.password or "")
             client.send_message(msg)
 
-    async def send_verification_email(self, *, to: str, verification_url: str) -> None:
-        msg = self._message(
-            to=to,
-            subject="Card Tutor – ověření e-mailu",
-            body=(
-                "Ahoj,\n\n"
-                "pro ověření e-mailu otevři tento odkaz:\n"
-                f"{verification_url}\n\n"
-                "Pokud sis účet nezakládal(a), tento e-mail ignoruj.\n"
-            ),
-        )
+    async def send_verification_email(
+        self, *, to: str, verification_url: str, lang: Lang = "cs"
+    ) -> None:
+        subject, body = _VERIFICATION_TEXTS[lang]
+        msg = self._message(to=to, subject=subject, body=body.format(url=verification_url))
         await asyncio.to_thread(self._send_blocking, msg)
 
-    async def send_password_reset_email(self, *, to: str, reset_url: str) -> None:
-        msg = self._message(
-            to=to,
-            subject="Card Tutor – obnovení hesla",
-            body=(
-                "Ahoj,\n\n"
-                "pro nastavení nového hesla otevři tento odkaz:\n"
-                f"{reset_url}\n\n"
-                "Pokud jsi o obnovení hesla nežádal(a), tento e-mail ignoruj.\n"
-            ),
-        )
+    async def send_password_reset_email(
+        self, *, to: str, reset_url: str, lang: Lang = "cs"
+    ) -> None:
+        subject, body = _RESET_TEXTS[lang]
+        msg = self._message(to=to, subject=subject, body=body.format(url=reset_url))
         await asyncio.to_thread(self._send_blocking, msg)
 
 

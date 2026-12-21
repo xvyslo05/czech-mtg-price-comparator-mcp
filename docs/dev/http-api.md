@@ -67,7 +67,7 @@ A rejected request answers `429 {"detail": "Too many requests"}` with `Retry-Aft
 | `optimize` | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, 3 | `POST /v1/decklists/optimize` and `POST /v1/decklists/optimize/stream` (one shared bucket) |
 | `csrf` | `CZ_MTG_RATE_SEARCH_PER_MINUTE`, 60 | `GET /v1/auth/csrf` (own bucket: the web client fetches a token before every write) |
 | `auth` | `CZ_MTG_RATE_AUTH_PER_MINUTE`, 10 | `GET /v1/auth/oauth/google/start` and `/v1/auth/oauth/google/callback`; `POST` of `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/auth/verify/request`, `/v1/auth/verify/confirm`, `/v1/auth/password/forgot`, `/v1/auth/password/reset`, `/v1/auth/password/change`, `/v1/auth/account/delete`, `/v1/billing/checkout`, `/v1/billing/checkout/confirm`, `/v1/billing/portal`, `/v1/feedback`; `GET /v1/auth/account/export` |
-| `meta` | `CZ_MTG_RATE_META_PER_MINUTE`, 120 | `GET` of `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription` (`META_PATHS`); `GET` and `DELETE` of `/v1/lists` and `/v1/lists/{id}` (saved lists, matched separately from `META_PATHS`) |
+| `meta` | `CZ_MTG_RATE_META_PER_MINUTE`, 120 | `GET` of `/v1/quota`, `/v1/auth/me`, `/v1/auth/whoami`, `/v1/account/searches`, `/v1/config`, `/v1/fx`, `/v1/shops`, `/v1/shops/catalog`, `/v1/shops/capabilities`, `/v1/billing/plans`, `/v1/billing/subscription` (`META_PATHS`); `GET` and `DELETE` of `/v1/lists` and `/v1/lists/{id}` (saved lists, matched separately from `META_PATHS`) |
 | `lists` | `CZ_MTG_RATE_LISTS_PER_MINUTE`, 10 | `POST /v1/lists` and `PATCH /v1/lists/{id}` (own bucket: each parses up to 100 000 characters, about 0.4 s) |
 | none | - | `/v1/health`, `POST /v1/billing/webhook` (Stripe signs it and retries; a 429 would only delay the retries), `POST /v1/billing/dev/cancel`, and any unlisted path or method |
 
@@ -106,6 +106,7 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 |--------|------|------|------------------------------------|--------|---------|
 | GET | `/v1/health` | any | n/a | none | no |
 | GET | `/v1/config` | any | n/a | meta | no |
+| GET | `/v1/fx` | any | n/a | meta | no |
 | GET | `/v1/shops/catalog` | any | n/a | meta | no |
 | GET | `/v1/shops` | any | n/a | meta | no |
 | GET | `/v1/shops/capabilities` | any | n/a | meta | no |
@@ -182,6 +183,12 @@ Status code summary across the API:
 
 ### `GET /v1/health`
 Reads one row of `users` (`select(User.id).limit(1)`; not `SELECT 1`, which SQLite answers without reading the file) through `app.state.session_factory` inside `asyncio.timeout(HEALTH_DB_TIMEOUT_S)` (2.0 s). `200 {"status": "ok"}` on success; any failure or timeout gives `503 {"status": "unavailable"}` with no error detail (the exception type is logged as `health check failed: <Type>`). It detects an unreachable database, a missing schema (an empty database file) and a corrupt file; it does not detect a full disk or a read-only file system (a read passes). A missing session factory (an app whose lifespan has not run, e.g. a `TestClient` used without `with`) is a failure too, so tests that expect 200 enter the client as a context manager. Unlimited, no auth, no cache header. Use it as the liveness and database probe; the deploy scripts (`deploy/bin/remote-install.sh`, `restore.sh`) call it with `curl -f`, so a 503 counts as not healthy and triggers their retry and rollback, exactly like a refused connection.
+
+### `GET /v1/fx`
+`200 {"eur_czk": 24.31}`: CZK per 1 EUR for the website's currency switch (`fx.published_rate_to_czk`: env override, else the cached or live CNB rate, a stale CNB rate included). `null` when only the static default of `fx.STATIC_DEFAULTS` is left; the site then keeps showing CZK. Never an error.
+
+### `?lang=` (e-mails and return pages)
+`POST /v1/auth/signup`, `/v1/auth/verify/request`, `/v1/auth/password/forgot`, `/v1/billing/checkout`, `/v1/billing/portal` and `GET /v1/auth/oauth/google/start` accept an optional `?lang=cs|en`. It picks the language of the mail and the version of the website a link or redirect leads to (`web/lang.py`). Anything but `en`, a missing value included, means Czech; it is never a validation error. Nothing is stored on the account: every mail is triggered from a page that knows its language.
 
 ### `GET /v1/config`
 Public feature flags, never secrets (`app.py` `public_config`):

@@ -21,6 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import EmailVerificationToken, User
+from .lang import Lang, site_prefix
 from .mailer import Mailer
 
 TOKEN_BYTES = 32
@@ -178,13 +179,26 @@ async def consume_token(db: AsyncSession, raw_token: str) -> User | None:
     return user
 
 
-def build_verification_url(raw_token: str, base_url: str | None = None) -> str:
-    return f"{(base_url or public_base_url()).rstrip('/')}/verify?token={raw_token}"
+def build_verification_url(
+    raw_token: str, base_url: str | None = None, lang: Lang = "cs"
+) -> str:
+    base = (base_url or public_base_url()).rstrip("/")
+    if lang == "en":
+        # A plain file URL: only the Czech /verify and /reset have a server rewrite.
+        return f"{base}{site_prefix(lang)}/auth.html?action=verify&token={raw_token}"
+    return f"{base}/verify?token={raw_token}"
 
 
 async def send_verification_email(
-    mailer: Mailer, *, to: str, raw_token: str, base_url: str | None = None
+    mailer: Mailer,
+    *,
+    to: str,
+    raw_token: str,
+    base_url: str | None = None,
+    lang: Lang = "cs",
 ) -> None:
     await mailer.send_verification_email(
-        to=to, verification_url=build_verification_url(raw_token, base_url=base_url)
+        to=to,
+        verification_url=build_verification_url(raw_token, base_url=base_url, lang=lang),
+        lang=lang,
     )

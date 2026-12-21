@@ -37,10 +37,10 @@ def utc(*args) -> datetime:
 
 
 class _Mailer:
-    async def send_verification_email(self, *, to: str, verification_url: str) -> None:
+    async def send_verification_email(self, *, to: str, verification_url: str, lang: str = "cs") -> None:
         pass
 
-    async def send_password_reset_email(self, *, to: str, reset_url: str) -> None:
+    async def send_password_reset_email(self, *, to: str, reset_url: str, lang: str = "cs") -> None:
         pass
 
 
