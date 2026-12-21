@@ -85,6 +85,11 @@ def build_default_adapters() -> list[ShopAdapter]:
     # Disabled by default since 2026-12-12 (adapter kept, same way):
     # PlayinAdapter() - the shop's terms of sale (section 19.1) restrict
     # automated access and stock monitoring (owner decision).
+    # Disabled by default since 2026-12-21 (adapter kept, same way):
+    # MagicStoreAdapter() - the shop answers every request from the production
+    # server with HTTP 403 (and was unreachable from a test machine on
+    # 2026-12-12); paused until that is resolved (owner decision). The catalog
+    # marks it long_term_unavailable, so the web shows it greyed out.
     candidates: list[ShopAdapter] = [
         TolarieAdapter(),
         NajadaAdapter(),
@@ -96,7 +101,6 @@ def build_default_adapters() -> list[ShopAdapter]:
         MtgspotAdapter(),
         MagicCorporationAdapter(),
         TraderOnlineAdapter(),
-        MagicStoreAdapter(),
         ArcanaInnAdapter(),
         ThreeForOneAdapter(),
         FaraosAdapter(),
