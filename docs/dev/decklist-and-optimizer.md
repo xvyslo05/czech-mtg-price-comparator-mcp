@@ -217,6 +217,7 @@ Scryfall budgets and throttling, summarised (there is no "per minute" Scryfall b
 | Check: per-name requests after the batch | 25 names | `CHECK_FALLBACK_BUDGET` |
 | Check: suggestion requests | 20 per request | `CHECK_SUGGESTION_BUDGET` |
 | Optimize: per-name exact lookups | 25 names | `DECKLIST_RESOLVE_FALLBACK_BUDGET` |
+| Both: per-name lookups of one list queued at once | 8 | `service.LIST_LOOKUP_CONCURRENCY` |
 | Optimize: shorthand guesses | 40 requests | `BULK_SHORTHAND_BUDGET` |
 | Whole-step timeouts | 45 s (check and optimize resolution) | `CHECK_TIMEOUT_S`, `DECKLIST_RESOLVE_TIMEOUT_S` |
 

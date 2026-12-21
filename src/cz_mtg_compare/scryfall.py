@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .http_client import get_client, host_slot
+from .http_client import get_client, host_slot, pause_remaining
 
 log = logging.getLogger(__name__)
 
@@ -311,7 +311,10 @@ class ScryfallClient:
 
     async def _throttle(self) -> None:
         """Reserve the next request slot and wait for it. Raises ``ScryfallBusy``
-        when the slot is more than ``QUEUE_WAIT_MAX_S`` away."""
+        when the slot, or the end of a pause after a 429, is more than
+        ``QUEUE_WAIT_MAX_S`` away."""
+        if pause_remaining("api.scryfall.com") > QUEUE_WAIT_MAX_S:
+            raise ScryfallBusy("Scryfall asked us to wait")
         now = time.monotonic()
         start = max(now, self._next_request_at)
         if start - now > QUEUE_WAIT_MAX_S:

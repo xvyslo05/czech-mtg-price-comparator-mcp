@@ -53,6 +53,7 @@ from ..optimizer import DecklistOptimization, unique_decklist_entries
 from ..scryfall import CardInfo
 from ..service import (
     CHECK_SUGGESTION_MIN_RATIO,  # noqa: F401 — shared with the compare name resolution
+    LIST_LOOKUP_CONCURRENCY,
     CardCompareService,
     SuggestionUnavailable,
     default_service,
@@ -690,9 +691,12 @@ def create_app(
                     return DecklistCheckEntry(name=name, count=count, status="unknown")
                 return await suggestion(name, count, card)
 
+            slots = asyncio.Semaphore(LIST_LOOKUP_CONCURRENCY)
+
             async def one(name: str, count: int) -> DecklistCheckEntry:
                 try:
-                    return await verify(name, count)
+                    async with slots:
+                        return await verify(name, count)
                 except (httpx.HTTPError, ValueError, TimeoutError) as exc:
                     svc.start_scryfall_backoff(exc)
                     log.warning("scryfall name check failed: %s", type(exc).__name__)
@@ -1167,8 +1171,9 @@ def create_app(
         factory = request.app.state.session_factory
         # After too many wrong passwords for one e-mail (from anywhere), each client
         # address gets one attempt per window for it, so the owner is never locked out.
+        retry_key = f"{email}|{quota.ip_subject(request)}"
         if login_failures.full(email):
-            retry = login_retries.hit(f"{email}|{quota.ip_subject(request)}")
+            retry = login_retries.hit(retry_key)
             if retry:
                 return JSONResponse(
                     status_code=429,
@@ -1205,6 +1210,7 @@ def create_app(
             session = await create_session(db, auth, user_id=user.id)
             await db.commit()
             login_failures.forget(email)
+            login_retries.forget(retry_key)
 
             body = AuthenticatedUser(
                 user_id=user.id, email=user.email, email_verified=user.email_verified
@@ -1552,6 +1558,7 @@ def create_app(
             await invalidate_user_tokens(db, user.id)
             await db.execute(delete(Session).where(Session.user_id == user.id))
             await db.commit()
+            login_failures.forget(user.email.lower())  # the new password must work at once
         return JSONResponse(content={"ok": True})
 
     @app.post("/v1/auth/password/change", status_code=204, tags=["auth"])

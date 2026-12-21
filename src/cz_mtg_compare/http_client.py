@@ -147,6 +147,11 @@ def pause_host(host: str, seconds: float) -> None:
     _pause_recorded_at[key] = now
 
 
+def pause_remaining(host: str) -> float:
+    """Seconds until ``host_slot`` lets new requests to ``host`` start again after a 429."""
+    return max(0.0, _pause_until.get(normalize_host(host), 0.0) - _now())
+
+
 def pause_recorded(host: str) -> bool:
     """Whether a 429 pause was recorded for ``host`` recently."""
     at = _pause_recorded_at.get(normalize_host(host))
