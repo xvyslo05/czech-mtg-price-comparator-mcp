@@ -36,10 +36,11 @@ class RateLimitSettings:
     max_keys: int = 10000
     meta_per_minute: int = 120
     lists_per_minute: int = 10
+    images_per_minute: int = 30
 
     def __post_init__(self) -> None:
         if min(self.search_per_minute, self.auth_per_minute, self.optimize_per_minute,
-               self.max_keys, self.meta_per_minute, self.lists_per_minute) < 1:
+               self.max_keys, self.meta_per_minute, self.lists_per_minute, self.images_per_minute) < 1:
             raise ValueError("rate limits and max_keys must be positive")
 
     @classmethod
@@ -63,6 +64,7 @@ class RateLimitSettings:
             max_keys=read("CZ_MTG_RATE_MAX_KEYS", 10000),
             meta_per_minute=read("CZ_MTG_RATE_META_PER_MINUTE", 120),
             lists_per_minute=read("CZ_MTG_RATE_LISTS_PER_MINUTE", 10),
+            images_per_minute=read("CZ_MTG_RATE_IMAGES_PER_MINUTE", 30),
         )
 
 
@@ -128,6 +130,8 @@ class RateLimitMiddleware:
         path = path.rstrip("/")
         if method == "GET" and path in {"/v1/cards/search", "/v1/cards/compare", "/v1/cards/lookup", "/v1/cards/autocomplete", "/v1/cards/prints"}:
             return "search", self.settings.search_per_minute
+        if method == "POST" and path == "/v1/cards/images":
+            return "images", self.settings.images_per_minute
         if method == "POST" and path == "/v1/decklists/check":
             return "check", self.settings.optimize_per_minute
         if method == "POST" and path in {"/v1/decklists/optimize", "/v1/decklists/optimize/stream"}:

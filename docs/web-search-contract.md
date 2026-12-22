@@ -194,6 +194,33 @@ timeout answers `502 {"detail": "Lookup unavailable"}` without upstream
 detail and starts the backoff. During the backoff a name cached on disk is
 still answered; any other name gets the 502. The endpoint shares the `search` rate-limit bucket.
 
+## Card images
+
+`POST /v1/cards/images` with body `{"names": ["Lightning Bolt", "Sol Ring"]}`
+returns one image address per card, for showing a whole list at once:
+
+```json
+{"images": [
+  {"name": "Lightning Bolt", "card": "Lightning Bolt",
+   "image_url": "https://cards.scryfall.io/normal/...jpg"}
+]}
+```
+
+`names` holds 1-100 names of 1-120 characters each, counted after trimming
+(otherwise 422). Duplicates that differ only in case are collapsed. `images`
+keeps the request order; `name` is the first spelling asked (trimmed), `card`
+the name shops list the card under, and the image of a double-faced card is its
+front face. Only exact names are matched (case-insensitive): a name that is
+unknown, is a token or other non-game object, or has no image is left out, and
+`images` may be empty. The name of one face (`Delver of Secrets`) finds the
+card just as the full `A // B` name does.
+
+No login and no quota: nothing is reserved or charged. While Scryfall is backing
+off, or when it fails or takes too long, the answer is still `200` with what the
+disk cache has. A caller with a session cookie sends `X-CSRF-Token` as for
+other POSTs. The endpoint has its own rate-limit bucket `images`
+(`CZ_MTG_RATE_IMAGES_PER_MINUTE`, default 30).
+
 ## Card printings
 
 `GET /v1/cards/prints?name=<exact card name>` returns the paper printings of a

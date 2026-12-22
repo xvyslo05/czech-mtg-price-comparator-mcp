@@ -4,7 +4,7 @@ How accounts, sessions, CSRF, passwords, e-mail verification, password reset, Go
 
 Source files: `src/cz_mtg_compare/web/sessions.py`, `web/auth_config.py`, `web/auth_schemas.py`, `web/middleware.py`, `web/passwords.py`, `web/email_verification.py`, `web/password_reset.py`, `web/mailer.py`, `web/oauth_google.py`, `web/oauth_config.py`, `web/account.py`, `web/rate_limit.py`, `web/client_ip.py`, `web/hardening.py`, `web/startup_guard.py`, `web/main.py`, the auth routes and glue in `web/app.py` (`create_app`), `db/models.py` (`Session`, `User`, token and identity tables).
 
-Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
+Verified against commit a039938 and later changes on this branch, on 2026-12-23.
 
 Paths below are relative to `src/cz_mtg_compare/` unless they start with `tests/`, `docs/` or `scripts/`.
 
@@ -241,6 +241,7 @@ Buckets (`RateLimitMiddleware._classify`; defaults are `RateLimitSettings` field
 | `search` | 60 | `CZ_MTG_RATE_SEARCH_PER_MINUTE` | `GET /v1/cards/search`, `/compare`, `/lookup`, `/autocomplete`, `/prints` |
 | `csrf` | 60 (the search limit, own bucket) | same | `GET /v1/auth/csrf` |
 | `check` | 3 (`optimize_per_minute`) | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | `POST /v1/decklists/check` (own bucket) |
+| `images` | 30 | `CZ_MTG_RATE_IMAGES_PER_MINUTE` | `POST /v1/cards/images` (own bucket, up to 100 names per request) |
 | `optimize` | 3 | same | `POST /v1/decklists/optimize`, `/optimize/stream` (shared) |
 | `auth` | 10 | `CZ_MTG_RATE_AUTH_PER_MINUTE` | `GET /v1/auth/oauth/google/start`; `GET /v1/auth/oauth/google/callback`; `POST` `/v1/auth/login`, `/logout`, `/signup`, `/verify/request`, `/verify/confirm`, `/password/forgot`, `/password/reset`, `/password/change`, `/account/delete`, `/v1/billing/checkout`, `/v1/billing/checkout/confirm`, `/v1/billing/portal`, `/v1/feedback`; `GET /v1/auth/account/export` (one shared bucket) |
 | `lists` | 10 | `CZ_MTG_RATE_LISTS_PER_MINUTE` | `POST /v1/lists`, `PATCH /v1/lists/{id}`: each parses a text of up to 100 000 characters (about 0.4 s of CPU in a worker thread), so they are throttled harder than the cheap reads |
@@ -382,6 +383,7 @@ Controls of the web API added after this review, all guarded by `tests/test_web_
 | `CZ_MTG_MAIL_DAILY_BUDGET` | 500 | `mailer.MailBudget.from_env` |
 | `CZ_MTG_SIGNUP_PER_IP_PER_DAY` | 5 | `app.py` (via `quota.positive_int_env`) |
 | `CZ_MTG_RATE_SEARCH_PER_MINUTE`, `_AUTH_PER_MINUTE`, `_OPTIMIZE_PER_MINUTE`, `_META_PER_MINUTE`, `CZ_MTG_RATE_MAX_KEYS` | 60, 10, 3, 120, 10000 | `rate_limit.RateLimitSettings.from_env` |
+| `CZ_MTG_RATE_IMAGES_PER_MINUTE` | 30 | `rate_limit.RateLimitSettings.from_env` |
 | `CZ_MTG_TRUSTED_PROXIES` | `127.0.0.1` | `web/main.py` (and checked by the guard) |
 | `CZ_MTG_MAX_BODY_BYTES` | 524288 | `hardening.max_body_bytes_from_env` |
 | `CZ_MTG_OAUTH_GOOGLE_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI` | unset; redirect derived from the base URL | `oauth_config.GoogleOAuthSettings.from_env` |
