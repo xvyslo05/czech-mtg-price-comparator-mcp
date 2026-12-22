@@ -10,7 +10,7 @@ Source files:
 - `src/cz_mtg_compare/http_client.py`, `fx.py`, `scryfall.py`, `aggregator.py`, `optimizer.py`, `credentials.py`, `adapters/__init__.py`, `adapters/cardmarket.py`
 - `scripts/dev_web.py`, `scripts/beta_stats.py`, `scripts/stripe_setup.py`, `migrations/env.py`
 
-Verified against commit b164c43 on 2026-12-11.
+Verified against commit a039938 and later changes on this branch, on 2026-12-23.
 
 ## How values are read
 
@@ -63,6 +63,7 @@ Implicit, not read by this code: `httpx.AsyncClient` in `http_client.get_client`
 | `CZ_MTG_RATE_AUTH_PER_MINUTE` | int >= 1 | `10` | `auth` bucket (including the Google callback and logout). Strict. | same | optional |
 | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE` | int >= 1 | `3` | `optimize` and `check` buckets. Strict. | same | optional |
 | `CZ_MTG_RATE_META_PER_MINUTE` | int >= 1 | `120` | `meta` bucket (including `GET /v1/billing/plans` and `/v1/billing/subscription`). Strict. | same | optional |
+| `CZ_MTG_RATE_IMAGES_PER_MINUTE` | int >= 1 | `30` | `images` bucket (`POST /v1/cards/images`). Strict. | same | optional |
 | `CZ_MTG_RATE_MAX_KEYS` | int >= 1 | `10000` | Max tracked `(bucket, client)` keys. Strict. | same | optional |
 
 Buckets and routes: [http-api.md](http-api.md#rate-limiting).

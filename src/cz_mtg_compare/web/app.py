@@ -2,7 +2,7 @@
 
 The route list, request and response shapes and error codes are documented in
 ``docs/dev/http-api.md``. In short: ``/v1/cards/*`` (search, compare, lookup,
-autocomplete, prints), ``/v1/decklists/*`` (check, optimize, optimize/stream),
+autocomplete, prints, images), ``/v1/decklists/*`` (check, optimize, optimize/stream),
 ``/v1/shops*``, ``/v1/quota``, ``/v1/account/*``, ``/v1/auth/*``,
 ``/v1/billing/*`` and ``/v1/feedback``.
 """
@@ -131,6 +131,9 @@ from .rate_limit import RateLimitMiddleware, RateLimitSettings, UserWindowLimit
 from .saved_lists import register_saved_list_routes
 from .schemas import (
     AutocompleteResponse,
+    CardImage,
+    CardImagesRequest,
+    CardImagesResponse,
     CompareResponse,
     DecklistCheckEntry,
     DecklistCheckRequest,
@@ -151,6 +154,8 @@ AUTOCOMPLETE_LIMIT = 10
 HEALTH_DB_TIMEOUT_S = 2.0
 # Account data exports per user and hour.
 EXPORTS_PER_HOUR = 5
+# The collection lookup behind /v1/cards/images.
+IMAGES_TIMEOUT_S = 8.0
 # Whole name check (batched lookups plus per-name fallbacks).
 CHECK_TIMEOUT_S = 45.0
 # Names per check that may use per-name Scryfall requests after the batch missed.
@@ -613,6 +618,32 @@ def create_app(
                 content={"detail": "Prints unavailable"},
             )
         return PrintsResponse(prints=prints)
+
+    @app.post("/v1/cards/images", response_model=CardImagesResponse, tags=["cards"])
+    async def card_images(payload: CardImagesRequest) -> CardImagesResponse:
+        """Images for a list of exact card names. Open to everyone and never
+        charged; names without a game card image are left out."""
+        unique: dict[str, str] = {}  # lowercased -> first spelling
+        for name in payload.names:
+            unique.setdefault(name.lower(), name)
+        names = list(unique.values())
+        if svc.scryfall_backing_off():
+            cards = svc.scryfall.exact_cached(names)
+        else:
+            try:
+                cards = await asyncio.wait_for(svc.scryfall.exact_many(names), IMAGES_TIMEOUT_S)
+            except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                svc.start_scryfall_backoff(exc)
+                log.warning("scryfall card images failed: %s", type(exc).__name__)
+                # A timeout carries no partial; stale cache files count too.
+                cards = {**svc.scryfall.exact_cached(names), **getattr(exc, "partial", {})}
+        return CardImagesResponse(
+            images=[
+                CardImage(name=name, card=shop_listed_name(card), image_url=card.image_url)
+                for key, name in unique.items()
+                if is_game_card(card := cards.get(key)) and card.image_url
+            ]
+        )
 
     @app.post(
         "/v1/decklists/check",

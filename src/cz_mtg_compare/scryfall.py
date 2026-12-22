@@ -411,8 +411,8 @@ class ScryfallClient:
         Reads the exact on-disk cache first, then asks Scryfall's collection
         endpoint in batches of ``COLLECTION_BATCH_SIZE`` and caches the hits
         like :meth:`resolve`, so later ``resolve(exact=True)`` calls reuse them.
-        Misses are not cached (face names of double-faced cards miss here but
-        resolve exactly). Raises ``httpx.HTTPError`` on failure; the exception's
+        The name of one face finds the whole card, as in ``resolve(exact=True)``.
+        Misses are not cached. Raises ``httpx.HTTPError`` on failure; the exception's
         ``partial`` attribute holds what was found until then.
         """
         found, todo = self._read_exact_cache(names)
@@ -434,6 +434,10 @@ class ScryfallClient:
                     for c in resp.json().get("data") or []
                     if isinstance(c, dict) and isinstance(c.get("name"), str)
                 }
+                # Scryfall also finds a card by the name of one face and answers with "A // B".
+                for full_name, payload in list(by_name.items()):
+                    for face in full_name.split(" // "):
+                        by_name.setdefault(face, payload)
                 for name in batch:
                     if payload := by_name.get(name.lower()):
                         self._write_cache(self._cache_path("exact", name), payload)

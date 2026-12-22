@@ -14,7 +14,7 @@ Source files:
 - `src/cz_mtg_compare/web/hardening.py` (`BodySizeLimitMiddleware`, `UnhandledErrorMiddleware`, `SecurityHeadersMiddleware`, `validation_error_handler`)
 - `src/cz_mtg_compare/web/client_ip.py`, `web/main.py`, `web/sessions.py`, `web/plans.py`, `web/catalog.py`
 
-Verified against commit 349bea0 and later changes on this branch, on 2026-12-22.
+Verified against commit a039938 and later changes on this branch, on 2026-12-23.
 
 ## Process model
 
@@ -65,6 +65,7 @@ A rejected request answers `429 {"detail": "Too many requests"}` with `Retry-Aft
 |--------|----------------------|--------|
 | `search` | `CZ_MTG_RATE_SEARCH_PER_MINUTE`, 60 | `GET /v1/cards/search`, `/v1/cards/compare`, `/v1/cards/lookup`, `/v1/cards/autocomplete`, `/v1/cards/prints` (one shared bucket) |
 | `check` | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, 3 | `POST /v1/decklists/check` (own bucket, the optimize limit) |
+| `images` | `CZ_MTG_RATE_IMAGES_PER_MINUTE`, 30 | `POST /v1/cards/images` |
 | `optimize` | `CZ_MTG_RATE_OPTIMIZE_PER_MINUTE`, 3 | `POST /v1/decklists/optimize` and `POST /v1/decklists/optimize/stream` (one shared bucket) |
 | `csrf` | `CZ_MTG_RATE_SEARCH_PER_MINUTE`, 60 | `GET /v1/auth/csrf` (own bucket: the web client fetches a token before every write) |
 | `auth` | `CZ_MTG_RATE_AUTH_PER_MINUTE`, 10 | `GET /v1/auth/oauth/google/start` and `/v1/auth/oauth/google/callback`; `POST` of `/v1/auth/login`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/auth/verify/request`, `/v1/auth/verify/confirm`, `/v1/auth/password/forgot`, `/v1/auth/password/reset`, `/v1/auth/password/change`, `/v1/auth/account/delete`, `/v1/billing/checkout`, `/v1/billing/checkout/confirm`, `/v1/billing/portal`, `/v1/feedback`; `GET /v1/auth/account/export` |
@@ -116,6 +117,7 @@ An unverified account is treated as `anonymous` by the quota (keyed by IP). See 
 | GET | `/v1/cards/lookup` | any | n/a | search | no |
 | GET | `/v1/cards/autocomplete` | any | n/a | search | no |
 | GET | `/v1/cards/prints` | any | n/a | search | no |
+| POST | `/v1/cards/images` | any | required | images | no |
 | POST | `/v1/decklists/check` | login, bulk plan | required | check | never charges, no attempt |
 | POST | `/v1/decklists/optimize` | login, bulk plan | required | optimize | 1 unit per distinct list (every successful run, even with no offers), attempt counted |
 | POST | `/v1/decklists/optimize/stream` | login, bulk plan | required | optimize | same as optimize |
@@ -286,6 +288,9 @@ Query `q`, 2-120 chars (`AUTOCOMPLETE_MIN_LENGTH`, `MAX_NAME_LENGTH`; otherwise 
 
 ### `GET /v1/cards/prints`
 Query `name` (1-120). Strips the name; blank gives `{"prints": []}` without a Scryfall call. `200 {"prints": [CardPrint, ...]}` (`set_code`, `set_name`, `collector_number`, `released_at`, `image_url`, `thumb_url`; newest first, one per set). `httpx.HTTPError`, `ValueError` or `TimeoutError` gives `502 {"detail": "Prints unavailable"}`. A non-empty result is cached on disk for `PRINTS_CACHE_TTL_S` (7 days) by `ScryfallClient`; an empty result (unknown card) is remembered in memory only, never on disk.
+
+### `POST /v1/cards/images`
+Body `{"names": [...]}`: 1 to `MAX_IMAGE_NAMES` (100) strings of 1-120 characters after stripping (`web/schemas.py` `CardImagesRequest`, otherwise `422`); case-insensitive duplicates are collapsed. `200 {"images": [{"name", "card", "image_url"}]}` in request order; names without a game card (`is_game_card`) and image are left out. Looks names up with `scryfall.exact_many` (disk cache, then the collection endpoint; no per-name, fuzzy or autocomplete requests) within `IMAGES_TIMEOUT_S` (8 s). In the Scryfall back-off it reads `scryfall.exact_cached` only; a failure or timeout starts the back-off and still answers `200` from the cache. No login, no quota, no database writes; no `Cache-Control` of its own, like `lookup` and `prints`.
 
 ## Quota and plans
 
@@ -471,7 +476,7 @@ Behaviour details worth knowing before changing these routes:
 ## Gotchas
 
 - Every card route takes names up to `MAX_NAME_LENGTH` (120) and answers `422` above it; keep new routes on that constant.
-- Scryfall failures: `lookup`, `autocomplete` and `prints` answer `502` with a fixed `detail`; `/v1/decklists/check` fails open (never `502`). A lookup or check failure starts the service-wide Scryfall back-off (45 s), after which `lookup` answers `502` immediately.
+- Scryfall failures: `lookup`, `autocomplete` and `prints` answer `502` with a fixed `detail`; `/v1/decklists/check` and `/v1/cards/images` fail open (never `502`). A lookup, images or check failure starts the service-wide Scryfall back-off (45 s), after which `lookup` answers `502` immediately.
 - A `422` on any route never contains the submitted value; keep it that way when adding validators (do not put user input in a `ValueError` message either: it is replaced by `invalid request` anyway except for `DecklistError`).
 - Any new `ValueError` that should reach the client as a message must be a `DecklistError` (or be handled explicitly); otherwise it becomes `400 invalid request`.
 - CSRF only fires when a session cookie is present. A new unauthenticated POST route needs no special handling for anonymous curl-like clients, but a browser that has a session cookie must send the header. A new server-to-server or token-bearing POST route must be added to `CSRF_EXEMPT_PATHS` in `web/middleware.py` (and given its own proof).

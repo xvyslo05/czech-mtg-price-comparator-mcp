@@ -5,15 +5,16 @@ pydantic models (Offer, ShopStatus, DecklistOptimization) directly.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
-from ..models import SearchResult, ShopId
+from ..models import MAX_NAME_LENGTH, SearchResult, ShopId
 from ..optimizer import Strategy
 from ..scryfall import CardPrint
 
 MAX_DECKLIST_LENGTH = 100_000
+MAX_IMAGE_NAMES = 100
 
 
 class OptimizeDecklistRequest(BaseModel):
@@ -44,6 +45,22 @@ class DecklistCheckEntry(BaseModel):
 class DecklistCheckResponse(BaseModel):
     entries: list[DecklistCheckEntry]
     unparsed: list[str] = Field(default_factory=list)
+
+
+class CardImagesRequest(BaseModel):
+    names: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
+    ] = Field(min_length=1, max_length=MAX_IMAGE_NAMES)
+
+
+class CardImage(BaseModel):
+    name: str  # as asked (first spelling of a duplicate)
+    card: str  # the name shops list the card under
+    image_url: str
+
+
+class CardImagesResponse(BaseModel):
+    images: list[CardImage] = Field(default_factory=list)
 
 
 class AutocompleteResponse(BaseModel):

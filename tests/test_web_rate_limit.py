@@ -115,6 +115,17 @@ async def test_check_path_has_its_own_bucket(limiter):
     assert (await request(app, "/v1/cards/search")).status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_images_path_has_its_own_bucket(limiter):
+    app, _ = limiter
+    app.settings = RateLimitSettings(images_per_minute=1, search_per_minute=2)
+    path = "/v1/cards/images"
+    assert (await request(app, path, method="POST")).status_code == 200
+    rejected = await request(app, path, method="POST")
+    assert rejected.status_code == 429 and rejected.headers["retry-after"] == "60"
+    assert (await request(app, "/v1/cards/search")).status_code == 200
+
+
 def test_user_window_limit_expires_and_evicts():
     from cz_mtg_compare.web.rate_limit import UserWindowLimit
 
