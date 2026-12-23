@@ -468,7 +468,7 @@ def test_user_agent_contact(monkeypatch):
     monkeypatch.delenv("CZ_MTG_CONTACT", raising=False)
     ua = build_user_agent()
     assert ua.startswith("CardTutor/") and "your-org" not in ua
-    assert "github.com/xvyslo05/czech-mtg-price-comparator" in ua
+    assert "github.com/cardtutor/czech-mtg-price-comparator-mcp" in ua
     monkeypatch.setenv("CZ_MTG_CONTACT", "ops@cardtutor.example")
     assert build_user_agent().endswith("(+ops@cardtutor.example)")
 
@@ -584,7 +584,7 @@ def test_user_agent_ignores_contact_with_control_characters(monkeypatch):
         monkeypatch.setenv("CZ_MTG_CONTACT", bad)
         ua = build_user_agent()
         assert "\n" not in ua and "\r" not in ua and "\t" not in ua
-        assert "github.com/xvyslo05/czech-mtg-price-comparator" in ua
+        assert "github.com/cardtutor/czech-mtg-price-comparator-mcp" in ua
         httpx.Headers({"User-Agent": ua}).raw  # a valid header value
 
 

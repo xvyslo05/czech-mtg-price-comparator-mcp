@@ -92,7 +92,7 @@ This triggers `.github/workflows/publish.yml`. The build job runs unattended (~3
 Print the URL the user needs to open and explicitly tell them what to do:
 
 ```
-https://github.com/xvyslo05/czech-mtg-price-comparator/actions
+https://github.com/cardtutor/czech-mtg-price-comparator-mcp/actions
 ```
 
 > Open the latest run, click **Review deployments** → tick `pypi` → **Approve and deploy**.

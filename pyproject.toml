@@ -48,10 +48,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/xvyslo05/czech-mtg-price-comparator"
-Repository = "https://github.com/xvyslo05/czech-mtg-price-comparator"
-Issues = "https://github.com/xvyslo05/czech-mtg-price-comparator/issues"
-Changelog = "https://github.com/xvyslo05/czech-mtg-price-comparator/releases"
+Homepage = "https://github.com/cardtutor/czech-mtg-price-comparator-mcp"
+Repository = "https://github.com/cardtutor/czech-mtg-price-comparator-mcp"
+Issues = "https://github.com/cardtutor/czech-mtg-price-comparator-mcp/issues"
+Changelog = "https://github.com/cardtutor/czech-mtg-price-comparator-mcp/releases"
 
 [project.optional-dependencies]
 web = [

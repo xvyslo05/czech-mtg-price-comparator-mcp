@@ -246,8 +246,8 @@ To **upgrade** later: `python3 -m pip install --user --upgrade cz-mtg-compare-mc
 Use this when you've cloned the repo and want to run the server from your working copy — useful for developing on the server, testing PRs, or running an unreleased commit.
 
 ```bash
-git clone https://github.com/xvyslo05/czech-mtg-price-comparator.git
-cd czech-mtg-price-comparator
+git clone https://github.com/cardtutor/czech-mtg-price-comparator-mcp.git
+cd czech-mtg-price-comparator-mcp
 python3 -m venv .venv
 source .venv/bin/activate          # macOS / Linux
 # .venv\Scripts\activate           # Windows PowerShell
@@ -964,8 +964,8 @@ The project ships a `Publish to PyPI` GitHub Actions workflow at `.github/workfl
 
 1. Create the project on PyPI by going to https://pypi.org/manage/account/publishing/ and adding a new "pending" Trusted Publisher with:
    - **PyPI Project Name**: `cz-mtg-compare-mcp`
-   - **Owner**: `xvyslo05`
-   - **Repository name**: `czech-mtg-price-comparator`
+   - **Owner**: `cardtutor`
+   - **Repository name**: `czech-mtg-price-comparator-mcp`
    - **Workflow filename**: `publish.yml`
    - **Environment name**: `pypi`
 2. In the GitHub repo, go to **Settings → Environments → New environment** and create one named `pypi`. (Optional: add required reviewers as a release-gate.)
