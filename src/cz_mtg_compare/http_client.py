@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _PACKAGE = "cz-mtg-compare-mcp"
-_FALLBACK_HOMEPAGE = "https://github.com/xvyslo05/czech-mtg-price-comparator"
+_FALLBACK_HOMEPAGE = "https://github.com/cardtutor/czech-mtg-price-comparator-mcp"
 
 
 def build_user_agent() -> str:
