@@ -891,7 +891,7 @@ implements all of these. If you ever use another proxy, it must too.
   reachable even if enabled), cap request bodies (`request_body max_size 512KB`
   on both `/v1` handlers), and set the security headers (HSTS, CSP, `X-Frame-Options`,
   `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, no `Server`).
-- `Cache-Control: no-cache` for every static response (`/` and the rewritten `/verify`, `/reset` included); `encode zstd gzip` for the
+- `Cache-Control: public, max-age=31536000, immutable` for existing files in `/assets/<version>/` (the web build changes the address with the content) and `no-cache` for every other static response (`/`, the rewritten `/verify`, `/reset` and a missing file in `/assets/` included); `encode zstd gzip` for the
   static files and for `/v1/*` except the stream; unknown paths return `404.html`
   with status 404.
 - Do not log the `token` query parameter of the e-mail links, the `code` and

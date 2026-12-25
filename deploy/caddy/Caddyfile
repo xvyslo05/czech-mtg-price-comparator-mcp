@@ -80,9 +80,22 @@
 		rewrite /verify /auth.html
 		rewrite /reset /auth.html
 
-		# Every static response revalidates ("/" and the rewritten /verify and
-		# /reset included), so markup and scripts of one deploy always match.
-		header Cache-Control no-cache
+		# Scripts, stylesheet and fonts: the web build puts them under a new
+		# /assets/<version>/ whenever one changes, so a browser may keep them
+		# without asking. A missing file there must not be kept.
+		@versioned {
+			path /assets/*
+			file
+		}
+		header @versioned Cache-Control "public, max-age=31536000, immutable"
+
+		# Every other static response revalidates ("/" and the rewritten /verify
+		# and /reset included), so a page always names the scripts of its deploy.
+		@revalidated not {
+			path /assets/*
+			file
+		}
+		header @revalidated Cache-Control no-cache
 
 		encode zstd gzip
 		file_server
