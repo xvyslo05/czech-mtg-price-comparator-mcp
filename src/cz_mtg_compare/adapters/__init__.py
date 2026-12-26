@@ -90,6 +90,14 @@ def build_default_adapters() -> list[ShopAdapter]:
     # server with HTTP 403 (and was unreachable from a test machine on
     # 2026-12-12); paused until that is resolved (owner decision). The catalog
     # marks it long_term_unavailable, so the web shows it greyed out.
+    # Disabled by default since 2026-12-26 (adapters kept, same way):
+    # AxionNowAdapter() and ThreeForOneAdapter() - both shops answer product
+    # pages with HTTP 429 (Retry-After: 60) to our client on the first request
+    # (verified 2026-12-26 from the production server and a second network;
+    # Axion Now rate-limited since at least the 2026-11-26 health audit), and
+    # the search suggest endpoint alone has no per-variant price, condition or
+    # foil. Re-enable after the shop agrees. The catalog marks both
+    # long_term_unavailable.
     candidates: list[ShopAdapter] = [
         TolarieAdapter(),
         NajadaAdapter(),
@@ -97,12 +105,10 @@ def build_default_adapters() -> list[ShopAdapter]:
         CernyRytirAdapter(),
         RishadaAdapter(),
         UntapAdapter(),
-        AxionNowAdapter(),
         MtgspotAdapter(),
         MagicCorporationAdapter(),
         TraderOnlineAdapter(),
         ArcanaInnAdapter(),
-        ThreeForOneAdapter(),
         FaraosAdapter(),
         ManaleakAdapter(),
     ]

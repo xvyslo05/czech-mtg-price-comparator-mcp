@@ -1,5 +1,10 @@
 # Three for One Trading (AT, EUR, Shopify) - adapter contract
 
+> Status: built, **disabled by default since 2026-12-26**: the shop answers product
+> pages with HTTP 429 (`Retry-After: 60`) to our client on the first request, and
+> the suggest endpoint alone has no per-variant price, condition or foil.
+> Re-enable after the shop agrees. See [`../dev/adapters.md`](../dev/adapters.md).
+
 Adapter: `src/cz_mtg_compare/adapters/threeforone.py` (`ThreeForOneAdapter`, shop_id `threeforone`).
 Fixtures: `tests/fixtures/threeforone_*` (captured 2026-11-26 with the then project UA `cz-mtg-compare-mcp/0.1`; the current agent is `CardTutor/<version> (+<contact>)`).
 

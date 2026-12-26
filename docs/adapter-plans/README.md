@@ -24,7 +24,7 @@ shops that actually sell MTG singles on a server-rendered or JSON surface that t
 
 | Plan file | Shop | Country | Cur | Tier | Effort | Extraction mechanism | #1 risk |
 |-----------|------|---------|-----|------|--------|----------------------|---------|
-| [uk-axion-now.md](uk-axion-now.md) | Axion Now | 🇬🇧 | GBP | **HIGH** | 0.5–1d | Shopify `suggest.json` → `/products/{handle}.js` JSON | pence-int vs pound-string price; stock is binary |
+| [uk-axion-now.md](uk-axion-now.md) | Axion Now (built; disabled by default since 2026-12-26, HTTP 429) | 🇬🇧 | GBP | **HIGH** | 0.5–1d | Shopify `suggest.json` → `/products/{handle}.js` JSON | pence-int vs pound-string price; stock is binary |
 | [pl-mtgspot.md](pl-mtgspot.md) | MTGSpot | 🇵🇱 | PLN | **HIGH** | ~0.5d | Clean JSON API `gateway.mtgspot.pl/api/shop/articles` (X-Api-Key) | embedded API key may rotate |
 | [fr-magiccorporation.md](fr-magiccorporation.md) | MagicCorporation | 🇫🇷 | EUR | **HIGH** | 4–6h | 1 GET; `select[name=variant] option[data-max]` per row | only in-stock NEW rows render; used copies deferred |
 | [de-jk-entertainment.md](de-jk-entertainment.md) | JK Entertainment | 🇩🇪 | EUR | **HIGH** | ~1–2d | Shopware in-page `onEventDataLayer` JSON → `ecommerce.items[]` | dataLayer exposes only the default variant/listing |
@@ -48,7 +48,7 @@ of every shop that day.
 | Doc | Subject |
 |-----|---------|
 | [ro-arcana-inn.md](ro-arcana-inn.md) | Arcana Inn (RO, RON) - Shopify suggest, built |
-| [at-three-for-one.md](at-three-for-one.md) | Three for One Trading (AT, EUR) - Shopify, built; HTTP 429 rate limit |
+| [at-three-for-one.md](at-three-for-one.md) | Three for One Trading (AT, EUR) - Shopify, built; disabled by default since 2026-12-26 because of HTTP 429 |
 | [dk-faraos-cigarer.md](dk-faraos-cigarer.md) | Faraos Cigarer (DK, DKK) - JSON API, built |
 | [uk-manaleak.md](uk-manaleak.md) | Manaleak (UK, GBP) - OpenCart HTML, built |
 | [fr-playin-magicbazar.md](fr-playin-magicbazar.md) | Play-in (FR, EUR) - built; disabled by default since 2026-12-12 because of terms s.19.1 (there is no `CZ_MTG_ENABLE_PLAYIN` variable) |

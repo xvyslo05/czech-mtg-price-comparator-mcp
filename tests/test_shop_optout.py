@@ -18,12 +18,10 @@ UNCONDITIONAL_SHOPS = {
     "cernyrytir",
     "rishada",
     "untap",
-    "axionnow",
     "mtgspot",
     "magiccorporation",
     "traderonline",
     "arcanainn",
-    "threeforone",
     "faraos",
     "manaleak",
 }
@@ -126,13 +124,13 @@ async def test_optimizer_exclude_shops_does_not_change_total_when_excluded_shop_
 def test_build_default_adapters_drops_disabled_via_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv(
         "CZ_MTG_DISABLED_SHOPS",
-        "blacklotus,untap,axionnow,spellenwinkel",
+        "blacklotus,untap,mtgspot,spellenwinkel",
     )
     adapters = build_default_adapters()
     shops = {a.shop_id for a in adapters}
     assert "blacklotus" not in shops
     assert "untap" not in shops
-    assert "axionnow" not in shops
+    assert "mtgspot" not in shops
     assert "spellenwinkel" not in shops
     # Other shops still present.
     assert "tolarie" in shops
@@ -190,7 +188,9 @@ def test_paused_shops_not_in_default_set(monkeypatch: pytest.MonkeyPatch):
     """Paused 2026-12-11: bazaarofmagic (Cloudflare 429s the honest User-Agent),
     spellenwinkel (no Magic singles). Paused 2026-12-12: playin (its terms of
     sale restrict automated access). Paused 2026-12-21: magicstore (HTTP 403
-    to every request from the production server)."""
+    to every request from the production server). Paused 2026-12-26: axionnow
+    and threeforone (HTTP 429 on product pages from the first request)."""
     monkeypatch.delenv("CZ_MTG_DISABLED_SHOPS", raising=False)
     shops = {a.shop_id for a in build_default_adapters()}
-    assert not {"bazaarofmagic", "spellenwinkel", "playin", "magicstore"} & shops
+    paused = {"bazaarofmagic", "spellenwinkel", "playin", "magicstore", "axionnow", "threeforone"}
+    assert not paused & shops

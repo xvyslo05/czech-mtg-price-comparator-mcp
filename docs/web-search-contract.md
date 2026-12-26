@@ -92,7 +92,7 @@ Clients that send no such header are served.
 `GET /v1/shops/catalog` returns one entry per supported shop id with
 `shop`, `label`, ISO `country`, ISO `currency`, `home_url`, `enabled`, and `notice`.
 `notice` is `"long_term_unavailable"` for a shop that is paused for a long time
-(currently `bazaarofmagic` and `magicstore`) while it is not enabled, otherwise
+(currently `bazaarofmagic`, `magicstore`, `axionnow` and `threeforone`) while it is not enabled, otherwise
 `null`; an operator who enables the shop gets `null`. Clients may show such a
 shop greyed out instead of hiding it. Disabled shops without a notice (for
 example `spellenwinkel`, which has no Magic singles) can be hidden.
