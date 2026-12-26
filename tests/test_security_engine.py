@@ -12,7 +12,7 @@ from cz_mtg_compare import scryfall
 from cz_mtg_compare import service as service_mod
 from cz_mtg_compare.aggregator import Aggregator
 from cz_mtg_compare.decklist import parse_decklist
-from cz_mtg_compare.http_client import pause_host
+from cz_mtg_compare.http_client import HostPaused, pause_host
 from cz_mtg_compare.models import SearchQuery
 from cz_mtg_compare.optimizer import DecklistOptimizer, ResolvedName
 from cz_mtg_compare.scryfall import CardInfo, ScryfallBusy, ScryfallClient
@@ -97,6 +97,19 @@ async def test_busy_printed_names_is_not_remembered(tmp_path):
 async def test_busy_queue_does_not_back_off():
     service = _service(_Scryfall(ScryfallBusy("full")))
     assert await service.resolve_card("Sol Ring") is None
+    assert not service.scryfall_backing_off()
+
+
+async def test_host_paused_printed_names_is_not_remembered_and_starts_no_backoff(tmp_path):
+    client = ScryfallClient(cache_dir=tmp_path)
+    service = _service(client)
+
+    async def paused(name):
+        raise HostPaused("wait")
+
+    client._fetch_printed_names = paused
+    assert await service._printed_names(CardInfo(name="Sol Ring")) == set()
+    assert not client._is_miss("printed-names-failed", "Sol Ring")
     assert not service.scryfall_backing_off()
 
 

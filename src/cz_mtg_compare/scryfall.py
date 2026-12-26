@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .http_client import get_client, host_slot, pause_remaining
+from .http_client import HostPaused, get_client, host_slot, pause_remaining
 
 log = logging.getLogger(__name__)
 
@@ -56,10 +56,10 @@ QUEUE_WAIT_MAX_S = 3.0
 REQUEST_TIMEOUT = httpx.Timeout(4.0)
 
 
-class ScryfallBusy(httpx.HTTPError):
-    """Our own request queue is too long, the lookup was not sent. It is an
-    ``httpx.HTTPError`` so every caller that already degrades on a failed lookup
-    handles it; it never starts the backoff."""
+class ScryfallBusy(HostPaused):
+    """Our own request queue is too long, the lookup was not sent. It is a
+    ``HostPaused`` (an ``httpx.HTTPError``) so every caller that already degrades
+    on a failed lookup handles it; it never starts the backoff."""
 
 
 def _default_cache_dir() -> Path:
@@ -468,7 +468,7 @@ class ScryfallClient:
             return set()
         try:
             names = await asyncio.wait_for(self._fetch_printed_names(name), PRINTED_NAMES_TIMEOUT_S)
-        except ScryfallBusy:
+        except HostPaused:
             raise  # nothing was sent: not a failure to remember
         except Exception:
             self._remember_miss("printed-names-failed", name, FAILURE_MEMORY_TTL_S)

@@ -57,12 +57,32 @@ HOST_MIN_INTERVAL_ENV = "CZ_MTG_HOST_MIN_INTERVAL"
 RETRY_AFTER_DEFAULT_S = 5.0
 RETRY_AFTER_MAX_S = 30.0
 _PAUSE_RECORD_TTL_S = 120.0
+# A request facing a longer 429 pause than this is not sent (``HostPaused``).
+PAUSE_WAIT_MAX_S = 5.0
 
 
 class UnsafeResponse(httpx.HTTPError):
     """Raised by the shared client's hooks for a response above
     ``MAX_RESPONSE_BYTES`` or a request that leaves https or the site it started
     at. It is not an ``httpx.TransportError``."""
+
+
+class HostPaused(httpx.HTTPError):
+    """Raised by ``host_slot`` when the host's 429 pause has more than
+    ``PAUSE_WAIT_MAX_S`` left: the request was not sent. It is not an
+    ``httpx.TransportError``. ``remaining`` is the rest of the pause in seconds."""
+
+    def __init__(self, message: str, remaining: float = 0.0) -> None:
+        super().__init__(message)
+        self.remaining = remaining
+
+
+def describe_error(exc: BaseException) -> str:
+    """``exc`` for a log line: the class name, plus status code and host of an
+    HTTP status error. Never the URL's path or query (searched card names)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} {exc.response.status_code} {exc.request.url.host}"
+    return type(exc).__name__
 
 
 def normalize_host(host: str) -> str:
@@ -140,7 +160,8 @@ def _retry_after_s(header: str | None) -> float:
 
 
 def pause_host(host: str, seconds: float) -> None:
-    """Hold new requests to ``host`` (host_slot waits) for ``seconds``."""
+    """Hold new requests to ``host`` for ``seconds``: host_slot waits, or raises
+    ``HostPaused`` while more than ``PAUSE_WAIT_MAX_S`` is left."""
     key = normalize_host(host)
     now = _now()
     _pause_until[key] = max(_pause_until.get(key, 0.0), now + seconds)
@@ -175,10 +196,11 @@ async def _on_request(request: httpx.Request) -> None:
 
 async def _on_response(response: httpx.Response) -> None:
     if response.status_code == 429:
-        pause_host(
-            response.request.url.host,
-            _retry_after_s(response.headers.get("Retry-After")),
-        )
+        host = response.request.url.host
+        header = response.headers.get("Retry-After")
+        seconds = _retry_after_s(header)
+        pause_host(host, seconds)
+        log.warning("429 from %s (Retry-After %.40r), pausing %.1f s", host, header, seconds)
     # Read the body here, decoded and capped; redirect responses included.
     chunks: list[bytes] = []
     size = 0
@@ -250,7 +272,9 @@ def _host_sem(host: str) -> asyncio.Semaphore:
 async def _pace(key: str) -> None:
     """Wait until a new request to ``key`` may start (min interval, 429 pause),
     then reserve the next start time. Sleeps under a per-host lock so concurrent
-    callers queue up one interval apart; never blocks the event loop."""
+    callers queue up one interval apart; never blocks the event loop. Raises
+    ``HostPaused`` while the 429 pause has more than ``PAUSE_WAIT_MAX_S`` left,
+    also for a caller already waiting; the interval queue is never cut."""
     interval = HOST_MIN_INTERVAL_S.get(key, 0.0)
     lock = _host_locks.get(key)
     if lock is None:
@@ -258,6 +282,9 @@ async def _pace(key: str) -> None:
     async with lock:
         while True:
             now = _now()
+            # Compared this way round so a pause of exactly the limit is waited out.
+            if _pause_until.get(key, 0.0) > now + PAUSE_WAIT_MAX_S:
+                raise HostPaused(f"{key} asked us to wait", _pause_until[key] - now)
             ready = max(_pause_until.get(key, 0.0), _next_start.get(key, 0.0))
             if ready <= now:
                 break

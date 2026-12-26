@@ -11,7 +11,7 @@ from typing import Any
 from selectolax.parser import HTMLParser, Node
 
 from ..credentials import CredentialError, credentials_for, has_credentials
-from ..http_client import get_client, host_slot
+from ..http_client import HostPaused, get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
     is_stock_lower_bound,
@@ -77,6 +77,8 @@ class RishadaAdapter(ShopAdapter):
         if has_credentials("rishada") and time.monotonic() >= self._login_retry_at:
             try:
                 await self._ensure_auth()
+            except HostPaused:
+                raise  # not sent: not a failed login
             except Exception as exc:  # noqa: BLE001 — a failed login must not fail the search
                 self._login_retry_at = time.monotonic() + LOGIN_RETRY_AFTER_S
                 log.warning(

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Iterable
 from contextvars import ContextVar
 from typing import Any
 
+from ..http_client import HostPaused
 from ..models import Offer, SearchQuery, ShopId
 
 # Seconds after the start of ``adapter.search()`` past which an adapter stops
@@ -88,7 +89,8 @@ class Deadline:
         results = [
             DeadlineExceeded() if t.cancelled() else (t.exception() or t.result()) for t in tasks
         ]
-        if any(isinstance(r, DeadlineExceeded) for r in results):
+        # HostPaused: a fetch was never sent, so the result is incomplete too.
+        if any(isinstance(r, (DeadlineExceeded, HostPaused)) for r in results):
             _mark_partial()
         return results
 

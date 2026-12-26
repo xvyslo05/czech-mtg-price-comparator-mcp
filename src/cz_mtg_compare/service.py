@@ -23,6 +23,7 @@ from .adapters.base import AccountFeatureNotSupported
 from .aggregator import Aggregator
 from .credentials import has_credentials
 from .editions import edition_matches, edition_tokens
+from .http_client import HostPaused, describe_error
 from .models import Condition, Offer, SearchQuery, SearchResult, ShopId, ShopStatus
 from .name_match import normalize_name, offer_matches, unresolved_offer_matches
 from .optimizer import (
@@ -32,7 +33,7 @@ from .optimizer import (
     ResolvedName,
     Strategy,
 )
-from .scryfall import CardInfo, ScryfallBusy, ScryfallClient
+from .scryfall import CardInfo, ScryfallClient
 
 log = logging.getLogger(__name__)
 
@@ -161,8 +162,9 @@ class CardCompareService:
 
     def start_scryfall_backoff(self, exc: BaseException | None = None) -> None:
         """Skip Scryfall lookups for ``SCRYFALL_BACKOFF_S`` seconds. A full local
-        queue (``ScryfallBusy``) says nothing about Scryfall and is ignored."""
-        if isinstance(exc, ScryfallBusy):
+        queue or an earlier 429 pause (``HostPaused``, nothing was sent) says
+        nothing new about Scryfall and is ignored."""
+        if isinstance(exc, HostPaused):
             return
         self._scryfall_down_until = time.monotonic() + SCRYFALL_BACKOFF_S
 
@@ -321,7 +323,7 @@ class CardCompareService:
         except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
             if not budget.expired():
                 self.start_scryfall_backoff(exc)
-            log.warning("scryfall lookup failed, using typed name unfiltered: %s", type(exc).__name__)
+            log.warning("scryfall lookup failed, using typed name unfiltered: %s", describe_error(exc))
             return self._cached_card(name)
         if card is None or not card.name or not is_game_card(card):
             return None
@@ -400,7 +402,7 @@ class CardCompareService:
         try:
             return await self.scryfall.printed_names(card.name)
         except Exception as exc:  # noqa: BLE001 - Scryfall is best effort
-            log.warning("scryfall printed-names lookup failed, using English names only: %s", type(exc).__name__)
+            log.warning("scryfall printed-names lookup failed, using English names only: %s", describe_error(exc))
             return set()
 
     async def _exact_game_card(self, name: str) -> CardInfo | None:

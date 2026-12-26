@@ -54,8 +54,9 @@ remain after the default non-playable-card filter and the exact-name filter
 (see below), so a shop whose offers were all filtered out is `success` with
 `offer_count` 0. `duration_ms` measures that
 shop's request including cache lookup. Error codes are stable public categories
-(`timeout`, `adapter_error` or `unavailable`: the shop's circuit breaker is
-open and it was not contacted); public messages are generic and must not expose
+(`timeout`: the shop did not answer in time, `adapter_error`: the request
+failed or was held back after the shop asked us to slow down, or `unavailable`:
+the shop's circuit breaker is open and it was not contacted); public messages are generic and must not expose
 exception detail, credentials, tracebacks, or upstream URLs.
 
 ## Cross-site requests
@@ -548,7 +549,7 @@ carries `shop_status`: one `{"shop", "status", "failed_cards"}` per shop queried
 during the run. `status` is `unavailable` when the shop's circuit breaker
 skipped it for at least one card, else `error` when it failed for at least one
 card, else `success`; `failed_cards` counts cards for which it errored or was
-unavailable, as the list stands after one retry: a shop that failed for a card but answered for others is asked about that card once more after the first pass (never after a timeout), and a card whose retry succeeded no longer counts. A shop that hit the 20 s per-shop timeout for two cards of a list
+unavailable, as the list stands after one retry: a shop that failed for a card but answered for others is asked about that card once more after the first pass (never after a timeout), and a card whose retry succeeded no longer counts. A shop that timed out for two cards of a list
 is not asked about the cards started afterwards (only cached answers are used);
 those cards count as failed too, so `failed_cards` can include cards the shop
 was never asked about. Use it to tell why totals differ between runs.
