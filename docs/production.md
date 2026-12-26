@@ -364,10 +364,12 @@ The timer is `Persistent=true` with a randomized delay, so a missed run happens
 after a reboot. The recovery point is therefore at most about one hour of data
 (plus the dead-man grace time before you notice a stopped backup).
 
-A failing `cardtutor-backup.service` (`systemctl --failed`) means there is **no
-off-server copy** of the database. Until `backup.env` exists and the repository
-is initialised the hourly run fails like this: see
-[Setting it up](#setting-it-up-once-before-launch).
+Until `backup.env` exists the hourly run makes only the local copy, ends
+successfully and logs a `WARNING ... LOCAL-ONLY` line: there is then **no
+off-server copy** of the database, and the last 3 local copies reach back only
+about 3 hours. See [Setting it up](#setting-it-up-once-before-launch). A failing
+`cardtutor-backup.service` (`systemctl --failed`) means that a copy, its
+integrity check or the upload failed.
 
 ### Setting it up (once, before launch)
 

@@ -1,5 +1,10 @@
 # Adapter plan: Axion Now (axionnow)
 
+> Status: built, **disabled by default since 2026-12-26**: the shop answers product
+> pages with HTTP 429 (`Retry-After: 60`) to our client on the first request, and
+> the suggest endpoint alone has no per-variant price, condition or foil.
+> Re-enable after the shop agrees. See [`../dev/adapters.md`](../dev/adapters.md).
+
 Verdict: **HIGH** feasibility. Clean, unauthenticated Shopify JSON. No JS/headless
 needed. Only real friction is (a) GBP currency and (b) per-variant stock only being
 exposed as a binary `available` flag via the AJAX `.js` endpoint, not the `.json` one.

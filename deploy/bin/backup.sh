@@ -23,8 +23,8 @@ Usage: backup.sh [--local-only] [--prune] [--help]
 Back up /var/lib/cardtutor/app.db. Run as root on the server.
 
   --local-only  only make the verified local copy; do not touch restic and do
-                not send the dead-man ping. Used by deploy when
-                /etc/cardtutor/backup.env does not exist yet.
+                not send the dead-man ping. Also what happens, with a warning,
+                while /etc/cardtutor/backup.env does not exist.
   --prune       run "restic forget --prune" now even if it already ran today.
   --wait        wait (up to 15 minutes) for a running backup instead of skipping;
                 used before a deploy migration, which needs a copy made now.
@@ -59,11 +59,12 @@ fi
 
 # --- dead-man ping ----------------------------------------------------------
 HEALTHCHECK_URL=""
+if [ "$local_only" -eq 0 ] && [ ! -e "$BACKUP_ENV" ]; then
+  # Off-server backups are not set up yet: a local copy is better than none.
+  log "WARNING: $BACKUP_ENV is missing, making a LOCAL-ONLY copy; there is no off-server backup"
+  local_only=1
+fi
 if [ "$local_only" -eq 0 ]; then
-  if [ ! -r "$BACKUP_ENV" ]; then
-    echo "backup.sh: $BACKUP_ENV is missing; create it from deploy/backup.env.example (or use --local-only)" >&2
-    exit 1
-  fi
   set -a
   # shellcheck disable=SC1090
   . "$BACKUP_ENV"

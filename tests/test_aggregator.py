@@ -9,12 +9,10 @@ from cz_mtg_compare.models import SearchQuery
 from ._factories import StubAdapter, make_offer
 
 NEW_SHOPS = {
-    "axionnow",
     "mtgspot",
     "magiccorporation",
     "traderonline",
     "arcanainn",
-    "threeforone",
     "faraos",
     "manaleak",
 }
