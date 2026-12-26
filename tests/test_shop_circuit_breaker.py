@@ -834,7 +834,7 @@ def _http_429(host="tolarie.cz"):
 
 
 @pytest.mark.asyncio
-async def test_429_with_recorded_pause_does_not_count(monkeypatch):
+async def test_429_with_recorded_pause_counts(monkeypatch):
     monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
     monkeypatch.setattr(http_client, "_pause_until", {})
     monkeypatch.setattr(http_client, "_pause_recorded_at", {})
@@ -842,12 +842,50 @@ async def test_429_with_recorded_pause_does_not_count(monkeypatch):
     adapter = StubAdapter("tolarie", raise_exc=_http_429())
     clock = _Clock()
     agg = _agg([adapter], clock)
-    for i in range(6):
+    for i in range(3):
         clock.now += 6
         await _search(agg, f"c{i}")
-    assert adapter.call_count == 6
     result = await _search(agg, "after")
+    assert result.shops[0].error.code == "unavailable"
+    assert adapter.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_host_paused_never_opens(monkeypatch):
+    monkeypatch.setattr(aggregator_mod, "BREAKER_BURST_WINDOW_S", 5.0)
+    adapter = StubAdapter("tolarie", raise_exc=http_client.HostPaused("wait"))
+    clock = _Clock()
+    agg = _agg([adapter], clock, threshold=1)
+    for i in range(6):
+        clock.now += 6
+        result = await _search(agg, f"c{i}")
+        assert result.shops[0].error.code == "adapter_error"
+    assert adapter.call_count == 6
+
+
+@pytest.mark.asyncio
+async def test_read_timeout_has_its_own_message_and_counts():
+    adapter = StubAdapter("tolarie", raise_exc=httpx.ReadTimeout("slow"))
+    agg = _agg([adapter], _Clock(), threshold=1)
+    result = await _search(agg, "a")
     assert result.shops[0].error.code == "adapter_error"
+    assert result.shops[0].error.message == aggregator_mod.READ_TIMEOUT_MESSAGE
+    assert agg.status()[0].last_error == "ReadTimeout"
+    assert (await _search(agg, "b")).shops[0].error.code == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_connect_timeout_stays_adapter_error():
+    agg = _agg([StubAdapter("tolarie", raise_exc=httpx.ConnectTimeout("t"))], _Clock())
+    assert (await _search(agg, "a")).shops[0].error.code == "adapter_error"
+
+
+@pytest.mark.asyncio
+async def test_failure_log_line_has_status_and_host_but_no_path(caplog):
+    agg = _agg([StubAdapter("tolarie", raise_exc=_http_429())], _Clock())
+    await _search(agg, "Sol Ring")
+    assert "adapter tolarie failed: HTTPStatusError 429 tolarie.cz" in caplog.messages
+    assert "/x" not in caplog.text and "Sol Ring" not in caplog.text
 
 
 @pytest.mark.asyncio

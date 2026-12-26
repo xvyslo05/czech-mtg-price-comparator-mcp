@@ -74,12 +74,72 @@ async def test_unpaced_host_is_not_delayed(clock):
 
 
 async def test_429_pause_delays_host_slot(clock):
-    http_client.pause_host("www.free.example", 7.0)
+    http_client.pause_host("www.free.example", 4.0)
     async with host_slot("free.example"):
-        assert clock.now == pytest.approx(107.0)
+        assert clock.now == pytest.approx(104.0)
     async with host_slot("other.example"):
         pass  # other hosts unaffected
-    assert clock.sleeps == [pytest.approx(7.0)]
+    assert clock.sleeps == [pytest.approx(4.0)]
+
+
+@pytest.mark.parametrize("pause", [4.0, 5.0])
+async def test_short_429_pause_is_waited_out(clock, pause):
+    http_client.pause_host("free.example", pause)
+    async with host_slot("free.example"):
+        assert clock.now == pytest.approx(100.0 + pause)
+
+
+async def test_long_429_pause_raises_without_waiting_and_frees_the_slot(clock):
+    http_client.pause_host("free.example", 7.0)
+    for _ in range(http_client.PER_HOST_CONCURRENCY + 1):
+        with pytest.raises(http_client.HostPaused):
+            async with host_slot("free.example"):
+                pytest.fail("the request must not be sent")
+    assert clock.sleeps == []
+    assert http_client._host_semaphores["free.example"]._value == http_client.PER_HOST_CONCURRENCY
+    assert not isinstance(http_client.HostPaused("x"), httpx.TransportError)
+
+
+async def test_sleeping_waiter_raises_when_a_longer_pause_arrives(clock, monkeypatch):
+    async def sleep_then_pause(seconds):
+        await clock.sleep(seconds)
+        http_client.pause_host("free.example", 30.0)
+
+    monkeypatch.setattr(http_client.asyncio, "sleep", sleep_then_pause)
+    http_client.pause_host("free.example", 4.0)
+    with pytest.raises(http_client.HostPaused):
+        async with host_slot("free.example"):
+            pass
+    assert clock.sleeps == [pytest.approx(4.0)]
+
+
+async def test_pacing_queue_is_not_cut(clock, monkeypatch):
+    monkeypatch.setattr(http_client, "HOST_MIN_INTERVAL_S", {"paced.example": 20.0})
+    for _ in range(2):
+        async with host_slot("paced.example"):
+            pass
+    assert clock.sleeps == [pytest.approx(20.0)]
+
+
+async def test_429_log_line_has_host_and_pause_but_no_path(clock, caplog):
+    request = httpx.Request("GET", "https://free.example/cards/Sol-Ring?q=Sol+Ring")
+    for status in (200, 503):
+        await http_client._on_response(httpx.Response(status, request=request))
+    assert not caplog.records
+    header = "60" + "x" * 500
+    await http_client._on_response(httpx.Response(429, headers={"Retry-After": header}, request=request))
+    [record] = caplog.records
+    message = record.getMessage()
+    assert record.levelname == "WARNING"
+    assert "free.example" in message and "'60xxx" in message and "pausing 5.0 s" in message
+    assert "Sol" not in message and "cards" not in message and len(message) < 120
+
+
+def test_describe_error_has_status_and_host_but_no_path():
+    request = httpx.Request("GET", "https://free.example/cards/Sol-Ring?q=Sol+Ring")
+    error = httpx.HTTPStatusError("x", request=request, response=httpx.Response(503, request=request))
+    assert http_client.describe_error(error) == "HTTPStatusError 503 free.example"
+    assert http_client.describe_error(httpx.ReadTimeout("slow")) == "ReadTimeout"
 
 
 def test_retry_after_seconds_date_cap_and_missing():

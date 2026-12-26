@@ -9,13 +9,22 @@ import httpx
 import pytest
 import respx
 
+from cz_mtg_compare import http_client
 from cz_mtg_compare.adapters import base, cernyrytir
-from cz_mtg_compare.adapters.base import Deadline, DeadlineExceeded
+from cz_mtg_compare.adapters.base import (
+    Deadline,
+    DeadlineExceeded,
+    PartialMarker,
+    partial_marker,
+)
+from cz_mtg_compare.adapters.blacklotus import BlackLotusAdapter
 from cz_mtg_compare.adapters.cernyrytir import CernyRytirAdapter
 from cz_mtg_compare.adapters.manaleak import ManaleakAdapter
 from cz_mtg_compare.adapters.threeforone import ThreeForOneAdapter
 from cz_mtg_compare.adapters.untap import UntapAdapter
 from cz_mtg_compare.models import Condition, SearchQuery
+
+from ._factories import make_offer
 
 
 class Clock:
@@ -332,3 +341,24 @@ def test_ttl_cache_entry_ttl_is_never_longer_than_the_cache_ttl(monkeypatch):
     assert c.get("short") is None and c.get("long") == 2
     t[0] = 11
     assert c.get("long") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shop", ["blacklotus", "manaleak"])
+async def test_detail_fetch_held_back_by_a_429_pause_marks_the_result_partial(shop):
+    """The listing offer stays, but the result must not be cached for the full 10 minutes."""
+    host = {"blacklotus": "www.blacklotus.cz", "manaleak": "www.manaleak.com"}[shop]
+    offer = make_offer(shop, "Sol Ring").model_copy(update={"url": f"https://{host}/sol-ring", "condition": Condition.UNKNOWN})
+    http_client.pause_host(host, 30.0)
+    marker = PartialMarker()
+    token = partial_marker.set(marker)
+    try:
+        if shop == "blacklotus":
+            offers = [offer]
+            await BlackLotusAdapter()._enrich_offers(offers)
+        else:
+            async with httpx.AsyncClient() as client:
+                offers = await ManaleakAdapter(gbp_to_czk=30.0)._enrich(client, [offer], 30.0)
+    finally:
+        partial_marker.reset(token)
+    assert offers == [offer] and marker.partial

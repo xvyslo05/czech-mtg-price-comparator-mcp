@@ -15,7 +15,7 @@ from .adapters import ShopAdapter, build_default_adapters
 from .adapters.base import PartialMarker, partial_marker
 from .cache import TTLCache
 from .filters import filter_playable
-from .http_client import is_same_site, pause_recorded
+from .http_client import HostPaused, describe_error, is_same_site, pause_recorded
 from .models import (
     Offer,
     SearchError,
@@ -27,6 +27,10 @@ from .models import (
 )
 
 log = logging.getLogger(__name__)
+
+# Message of an ``adapter_error`` that was an ``httpx.ReadTimeout`` (a slow shop
+# or a stalled network); the optimizer tells it from other errors by this.
+READ_TIMEOUT_MESSAGE = "Shop did not answer in time"
 
 PER_SHOP_TIMEOUT_S = 20.0
 # A request that finds the half-open trial in flight waits at most this long
@@ -103,7 +107,7 @@ def _is_shop_fault(exc: BaseException) -> bool:
 
 def _is_paused_429(exc: BaseException) -> bool:
     """True if ``exc`` is an HTTP 429 whose host got a Retry-After pause in
-    http_client: the pause throttles that host, so it is not a shop fault."""
+    http_client. Not used: such a 429 counts as a shop fault like any other."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
@@ -204,6 +208,12 @@ class Aggregator:
         # When any shop last gave an HTTP answer (any status). Without one since
         # a request was sent, transport faults point at our own network.
         self._last_answer_at: float | None = None
+        # End of the 429 pause that last held back a request to the shop.
+        self._paused_until: dict[ShopId, float] = {}
+
+    def pause_remaining(self, shop_id: ShopId) -> float:
+        """Seconds left of the 429 pause that last held back a request to the shop."""
+        return max(0.0, self._paused_until.get(shop_id, 0.0) - self._time())
 
     @property
     def shop_ids(self) -> list[ShopId]:
@@ -579,18 +589,21 @@ class Aggregator:
         except Exception as exc:  # noqa: BLE001 - adapters must never crash a search
             if _got_http_response(exc):
                 self._last_answer_at = self._time()
-            if _is_shop_fault(exc) and not _is_paused_429(exc):
+            if _is_shop_fault(exc):
                 # "transport_fault": no HTTP response at all (see _search_shop).
                 outcome = "transport_fault" if _is_transport_fault(exc) else "fault"
             # Keep exception detail in local logs only. Adapter exceptions may
             # contain URLs, response snippets, or credentials.
-            log.warning("adapter %s failed: %s", adapter.shop_id, type(exc).__name__)
+            log.warning("adapter %s failed: %s", adapter.shop_id, describe_error(exc))
+            if isinstance(exc, HostPaused):
+                self._paused_until[adapter.shop_id] = self._time() + exc.remaining
+            message = READ_TIMEOUT_MESSAGE if isinstance(exc, httpx.ReadTimeout) else "Shop request failed"
             status = ShopSearchResult(
                 shop=adapter.shop_id,
                 status="error",
                 offer_count=0,
                 duration_ms=elapsed_ms(started),
-                error=SearchError(code="adapter_error", message="Shop request failed"),
+                error=SearchError(code="adapter_error", message=message),
             )
             return adapter, status, [], 0, type(exc).__name__
         finally:

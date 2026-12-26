@@ -6,7 +6,9 @@ import asyncio
 import httpx
 import pytest
 
+from cz_mtg_compare import optimizer as optimizer_mod
 from cz_mtg_compare.aggregator import Aggregator
+from cz_mtg_compare.http_client import HostPaused
 from cz_mtg_compare.models import SearchQuery
 from cz_mtg_compare.name_match import unresolved_offer_matches
 from cz_mtg_compare.optimizer import DecklistOptimizer
@@ -152,6 +154,79 @@ async def test_slow_shop_is_skipped_for_the_rest_of_the_list(monkeypatch):
     assert status["najada"].status == "error" and status["najada"].failed_cards == 6
     assert status["tolarie"].status == "success"
     assert result.unique_cards == 6 and not result.cheapest_split_missing
+
+
+async def test_two_read_timeouts_cut_the_shop_off_without_a_retry(monkeypatch):
+    class _ReadTimesOut(StubAdapter):
+        def __init__(self):
+            super().__init__("najada")
+            self.asked = []
+
+        async def search(self, query):
+            self.asked.append(query.name)
+            if query.name != "A":  # answered once, so other errors would be retried
+                raise httpx.ReadTimeout("slow")
+            return [make_offer("najada", query.name)]
+
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")
+    slow = _ReadTimesOut()
+    aggregator = Aggregator([_SlowFor("tolarie", set()), slow], failure_threshold=99)
+    result = await DecklistOptimizer(aggregator).optimize(DECK)
+    assert slow.asked == ["A", "B", "C"]
+    status = {s.shop: s for s in result.shop_status}
+    assert status["najada"].failed_cards == 5
+
+
+async def test_one_stall_of_all_requests_in_flight_does_not_cut_healthy_shops_off():
+    """Six cards run at once; a stall hits them all, everything later answers."""
+
+    class _Stalls(StubAdapter):
+        def __init__(self, shop):
+            super().__init__(shop)
+            self.asked = 0
+
+        async def search(self, query):
+            self.asked += 1
+            if self.asked <= 6:
+                await asyncio.sleep(0.02)
+                raise httpx.ReadTimeout("stalled")
+            return [make_offer(self.shop_id, query.name)]
+
+    deck = "\n".join(f"1 {n}" for n in "ABCDEFGHIJKL")
+    result = await DecklistOptimizer(Aggregator([_Stalls("najada"), _Stalls("tolarie")])).optimize(deck)
+    assert {s.shop: s.failed_cards for s in result.shop_status} == {"najada": 0, "tolarie": 0}
+
+
+@pytest.mark.parametrize(("pause", "waited", "failed"), [(6.0, 6.0, 0), (30.0, 0.0, 4)])
+async def test_retry_waits_out_a_short_429_pause(monkeypatch, pause, waited, failed):
+    now = [1000.0]
+    slept = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds):
+        if seconds:
+            slept.append(seconds)
+            now[0] += seconds
+        await real_sleep(0)
+
+    class _Paused(StubAdapter):
+        until = None
+
+        async def search(self, query):
+            if query.name in "AB":
+                return [make_offer("najada", query.name)]
+            if self.until is None:
+                self.until = now[0] + pause
+            if now[0] < self.until:
+                raise HostPaused("wait", self.until - now[0])
+            return [make_offer("najada", query.name)]
+
+    monkeypatch.setenv("CZ_MTG_OPTIMIZE_CONCURRENCY", "1")
+    monkeypatch.setattr(optimizer_mod.asyncio, "sleep", sleep)
+    aggregator = Aggregator([_SlowFor("tolarie", set()), _Paused("najada")], time_func=lambda: now[0])
+    result = await DecklistOptimizer(aggregator).optimize(DECK)
+    assert sum(slept) == pytest.approx(waited)
+    assert {s.shop: s.failed_cards for s in result.shop_status}["najada"] == failed
 
 
 async def test_one_timeout_or_other_errors_keep_the_shop_in_the_list(monkeypatch):

@@ -5,13 +5,14 @@ import inspect
 import logging
 import os
 import threading
+import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .aggregator import Aggregator
+from .aggregator import READ_TIMEOUT_MESSAGE, Aggregator
 from .decklist import DecklistEntry, DecklistParseResult, DeckSection, parse_decklist
 from .filters import is_tournament_illegal
 from .models import Condition, Offer, SearchQuery, ShopId
@@ -37,18 +38,23 @@ Strategy = Literal["cheapest", "fewest_shops"]
 MAX_CONCURRENT_CARDS = 6
 OPTIMIZE_CONCURRENCY_ENV = "CZ_MTG_OPTIMIZE_CONCURRENCY"
 
-# A shop that hits the aggregator's per-shop timeout for this many cards of one
-# optimization is not asked about the remaining cards of that run: only cached
-# answers are used, the other cards count as timed out. Each card waits for its
-# slowest shop, so one shop answering in 20 s held a 92-card list for about
-# five minutes (measured 2026-12-12). The circuit breaker does not cover this:
-# a timeout is neutral there.
+# A shop that times out for this many cards of one optimization is not asked
+# about the remaining cards of that run: only cached answers are used, the other cards
+# count as timed out. Each card waits for its slowest shop, so one shop
+# answering in 20 s held a 92-card list for about five minutes (measured
+# 2026-12-12). The circuit breaker does not cover the per-shop timeout: it is
+# neutral there. httpx read timeouts of searches that overlapped count as one:
+# a single stall of our own network hits every request in flight.
 SLOW_SHOP_TIMEOUTS = 2
 
 # Error codes of a per-card shop failure the optimizer tries once more after
 # the first pass, when the shop answered for other cards of the same list.
 # "timeout" is never retried: the shop is slow, not briefly cut off.
 RETRY_CODES = ("adapter_error", "unavailable")
+
+# Before that retry the optimizer waits out a shop's 429 pause of at most this
+# long, once: a held-back request fails at once, and so would the retry.
+RETRY_PAUSE_MAX_S = 20.0
 
 
 def _max_concurrent_cards() -> int:
@@ -515,6 +521,7 @@ class DecklistOptimizer:
         card_failures: dict[str, dict[ShopId, str]] = {}
         answered_shops: set[ShopId] = set()  # returned success for at least one card
         shop_timeouts: dict[ShopId, int] = {}  # cards that hit the per-shop timeout
+        last_read_timeout: dict[ShopId, float] = {}  # when one last counted in shop_timeouts
         slow_shops: list[ShopId] = []  # skipped for the rest of this run
 
         async def _filter_offers(
@@ -556,6 +563,7 @@ class DecklistOptimizer:
                     if card is not None and card.more_targets is not None:
                         more = asyncio.ensure_future(card.more_targets())
                     skipped = list(slow_shops)
+                    started = time.monotonic()
                     result = await self._aggregator.search_with_status(
                         SearchQuery(
                             name=card.search_name if card else entry.name,
@@ -577,7 +585,14 @@ class DecklistOptimizer:
                     if shop_result.status == "error":
                         code = shop_result.error.code if shop_result.error else "error"
                         failures[shop_result.shop] = code
-                        if code == "timeout":
+                        read_timeout = (
+                            shop_result.error is not None
+                            and shop_result.error.message == READ_TIMEOUT_MESSAGE
+                            and started >= last_read_timeout.get(shop_result.shop, 0.0)
+                        )
+                        if read_timeout:
+                            last_read_timeout[shop_result.shop] = time.monotonic()
+                        if code == "timeout" or read_timeout:
                             count = shop_timeouts.get(shop_result.shop, 0) + 1
                             shop_timeouts[shop_result.shop] = count
                             if count >= SLOW_SHOP_TIMEOUTS and shop_result.shop not in slow_shops:
@@ -664,6 +679,8 @@ class DecklistOptimizer:
                 len(retries),
                 len({shop for _, shops_ in retries for shop in shops_}),
             )
+            pauses = [self._aggregator.pause_remaining(s) for s in {s for _, shops_ in retries for s in shops_}]
+            await asyncio.sleep(max((p for p in pauses if p <= RETRY_PAUSE_MAX_S), default=0.0))
             retried = await _run_tasks([asyncio.create_task(_retry(e, s)) for e, s in retries])
             extra_offers = {e.name.lower(): offers for e, offers in retried}
             results = [(e, offers + extra_offers.get(e.name.lower(), [])) for e, offers in results]

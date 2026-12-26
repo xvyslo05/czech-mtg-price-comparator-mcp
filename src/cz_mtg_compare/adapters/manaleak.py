@@ -9,7 +9,7 @@ from selectolax.parser import HTMLParser, Node
 
 from .. import fx
 from ..filters import filter_playable
-from ..http_client import get_client, host_slot
+from ..http_client import HostPaused, get_client, host_slot
 from ..models import Condition, Offer, SearchQuery
 from .base import Deadline, ShopAdapter
 
@@ -220,6 +220,8 @@ class ManaleakAdapter(ShopAdapter):
             async with host_slot(HOST):
                 response = await client.get(offer.url)
             response.raise_for_status()
+        except HostPaused:
+            raise  # not sent: deadline.gather marks the result partial
         except Exception:  # noqa: BLE001 - listing offer remains a valid fallback
             return []
         return self.parse_product(response.text, offer, gbp_to_czk)

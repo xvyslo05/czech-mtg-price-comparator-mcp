@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -8,8 +9,11 @@ import respx
 
 from cz_mtg_compare import fx
 from cz_mtg_compare.adapters.axionnow import (
+    MAX_HANDLES,
+    SUGGEST_ENDPOINT,
     AxionNowAdapter,
 )
+from cz_mtg_compare.http_client import HostPaused
 from cz_mtg_compare.models import Condition, SearchQuery
 
 
@@ -185,3 +189,38 @@ def test_invalid_gbp_env_falls_back(
     monkeypatch.setenv("CZ_MTG_GBP_TO_CZK", "not-a-number")
     adapter = AxionNowAdapter()
     assert adapter._gbp_to_czk == fx.STATIC_DEFAULTS["GBP"]
+
+
+@respx.mock
+async def test_429_with_long_retry_after_surfaces_at_once_and_stops_requests(monkeypatch, adapter):
+    monkeypatch.setattr(fx, "rate_to_czk", lambda code: _rate())
+    products = [
+        {
+            "title": f"Lightning Bolt (146) - M11 {i}",
+            "handle": f"bolt-{i}",
+            "type": "Singles",
+            "tags": ["Magic"],
+        }
+        for i in range(MAX_HANDLES)
+    ]
+    suggest = respx.get(SUGGEST_ENDPOINT).respond(
+        200, json={"resources": {"results": {"products": products}}}
+    )
+    product = respx.get(url__regex=r".*/products/.*\.js").respond(429, headers={"Retry-After": "60"})
+    query = SearchQuery(name="Lightning Bolt")
+
+    async with asyncio.timeout(2):  # no sleeping out the pause
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            await adapter.search(query)
+    assert error.value.response.status_code == 429
+    sent = product.call_count
+    assert 1 <= sent <= 3
+
+    async with asyncio.timeout(2):
+        with pytest.raises(HostPaused):
+            await adapter.search(query)
+    assert (suggest.call_count, product.call_count) == (1, sent)
+
+
+async def _rate() -> float:
+    return 30.0

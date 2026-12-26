@@ -10,7 +10,7 @@ from typing import Any
 from selectolax.parser import HTMLParser, Node
 
 from ..credentials import CredentialError, credentials_for
-from ..http_client import get_client, host_slot, is_same_site
+from ..http_client import HostPaused, get_client, host_slot, is_same_site
 from ..models import Condition, Offer, SearchQuery
 from ..normalize import (
     is_stock_lower_bound,
@@ -151,6 +151,8 @@ class BlackLotusAdapter(ShopAdapter):
                     non_mtg.append(offer)
                 elif _is_mtg_category(resp.text):
                     confirmed.append(offer)
+            except HostPaused:
+                raise  # not sent: deadline.gather marks the result partial
             except Exception:  # noqa: BLE001 — enrichment is best-effort
                 return
 
