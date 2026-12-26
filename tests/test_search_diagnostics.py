@@ -115,6 +115,9 @@ def test_shop_catalog_notice_only_for_paused_shops_that_are_not_enabled():
     assert entries["bazaarofmagic"].notice == "long_term_unavailable"
     # magicstore is paused (HTTP 403 to every request from the server).
     assert entries["magicstore"].notice == "long_term_unavailable"
+    # axionnow and threeforone are paused (HTTP 429 on product pages).
+    assert entries["axionnow"].notice == "long_term_unavailable"
+    assert entries["threeforone"].notice == "long_term_unavailable"
     # spellenwinkel has no Magic singles at all: hidden by the web, no notice.
     assert entries["spellenwinkel"].notice is None
     assert entries["tolarie"].notice is None
